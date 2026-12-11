@@ -73,6 +73,12 @@ unsafe impl Send for Map {}
 unsafe impl Sync for Map {}
 
 impl Map {
+    /// Gives the mapping back. A `Map` is not unmapped when it is dropped (a producer keeps its own for good), so whoever
+    /// attaches again and again calls this. Nothing may use `base` afterwards.
+    pub fn unmap(self) {
+        // SAFETY: a live mapping of `len` bytes, and `self` is gone after this.
+        unsafe { libc::munmap(self.base as *mut libc::c_void, self.len) };
+    }
     pub fn header(&self) -> &Header {
         // SAFETY: base is a live mapping of at least HDR bytes laid out as Header.
         unsafe { &*(self.base as *const Header) }
@@ -144,8 +150,41 @@ pub fn total_len(cap_log2: u32) -> usize {
     HDR + MAX_RINGS * (CTL + (REC << cap_log2))
 }
 
+/// Whether `pid` names no live process.
+fn pid_dead(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing.
+    pid != 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 /// Create the object (or reuse an uninitialised one) and write the header.
+///
+/// An object left by a process that is gone is not reused as is: if it never produced (no ring registered: a
+/// short-lived helper that shared the environment) this process takes it over (its pid, clock base and an empty meta
+/// area, so an attached collector keeps following it); if it holds a dead run's rings it is unlinked and made afresh.
 pub fn create(name: &str, cap_log2: u32) -> io::Result<Map> {
+    if let Ok(old) = attach(name) {
+        let h = old.header();
+        let me = std::process::id();
+        if h.pid != me && pid_dead(h.pid) {
+            if h.next_ring.load(Acquire) == 0 && h.cap_log2 == cap_log2 && old.len >= total_len(cap_log2) {
+                // SAFETY: nobody produces into it (its creator is gone, no ring registered); header fields only.
+                unsafe {
+                    let hp = old.base as *mut Header;
+                    (*hp).start_ticks = crate::clock::ticks();
+                    (*hp).pid = me;
+                    (*hp).meta_len.store(0, Release);
+                    (*hp).state.store(ST_READY, Release);
+                }
+                return Ok(old);
+            }
+            // SAFETY: our own mapping of `old`, not used after this.
+            unsafe { libc::munmap(old.base as *mut libc::c_void, old.len) };
+            unlink(name);
+        } else {
+            // SAFETY: as above; the normal path maps the object again below.
+            unsafe { libc::munmap(old.base as *mut libc::c_void, old.len) };
+        }
+    }
     let len = total_len(cap_log2);
     let fd = open_obj(name, true)?;
     // SAFETY: zeroed stat is a valid out struct.

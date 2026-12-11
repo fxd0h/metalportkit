@@ -4,6 +4,8 @@
 
 ### Added
 
+- `ringtrace-collect`: `--stale-secs` (an object left by a process that produced nothing is waited out and taken over),
+  `--flush-ms` (a live reader sees data), and SIGTERM/SIGINT finish the file.
 - `runkit-critpath stretches`: when few threads of a pool run, how much of that time is no core, a wake on its way, or no
   work given.
 - dcap-replay: an end mark behind every commit and the kernel's GPU restarts over the run; a run that the GPU did not finish exits 4 with no
