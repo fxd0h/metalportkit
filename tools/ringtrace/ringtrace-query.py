@@ -12,6 +12,10 @@
   --group F[,F]          one row per distinct value(s): count (weighted) and --agg OP:F (min max mean sum nan)
   --fields F,F           columns to print (default all); --sort F (prefix - for descending); --limit N
   --schema FILE          extra schema lines `ID=name|f:type,...` (for a trace written without its meta)
+  --after EVENT[:K]      measurement window: keep only rows at or after the K-th (default 1st) record of EVENT (a
+                         typed event name, or any record id, e.g. 0x2 for FRAME marks). EVENT absent: exit 4 (the
+                         window never started: the run is void for this question, not "zero events")
+  --window-s S           with --after: also drop rows more than S seconds after the window start
 
 Implicit columns: _t_ns (since the first record), _ring, _frame (the number of the first FRAME mark at or after the
 event, on any ring; -1 after the last one). Schemas come from the trace's meta lines `schema.<id>=...` that
@@ -145,6 +149,8 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--csv", action="store_true")
     ap.add_argument("--schema")
+    ap.add_argument("--after")
+    ap.add_argument("--window-s", type=float)
     a = ap.parse_args()
     sep = "," if a.csv else "\t"
 
@@ -198,6 +204,26 @@ def main():
         types[c] = "i64"
 
     m = where_mask(cols, a.where)
+    if a.window_s is not None and not a.after:
+        sys.exit("--window-s needs --after")
+    if a.after:
+        ev, _, k = a.after.partition(":")
+        k = int(k) if k else 1
+        byname = {n: i for i, (n, _) in schemas.items()}
+        try:
+            wid = byname[ev] if ev in byname else int(ev, 0)
+        except ValueError:
+            sys.exit("--after: no event %r; have: %s" % (ev, ", ".join(n for n, _ in schemas.values())))
+        wts = np.sort(r["ts"][r["id"] == wid])
+        if k < 1 or len(wts) < k:
+            print("# --after %s: %d record(s) of it in the file, window start #%d missing: VOID" % (ev, len(wts), k), file=sys.stderr)
+            sys.exit(4)
+        start = wts[k - 1]
+        m &= ts >= start
+        if a.window_s is not None:
+            m &= ts <= start + np.uint64(int(a.window_s * freq))
+        print("# window: from %s #%d at _t_ns=%d%s" % (ev, k, int((int(start) - t0) * (1e9 / freq)),
+              "" if a.window_s is None else " for %gs" % a.window_s), file=sys.stderr)
     if a.box:
         m &= box_mask(cols, a.box, a.box_fields)
     cols = {c: v[m] for c, v in cols.items()}
