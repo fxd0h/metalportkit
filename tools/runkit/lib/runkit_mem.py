@@ -1,0 +1,124 @@
+"""Memory fit checks for wired-memory-heavy jobs (macOS). Shared by runkit-memfit and runkit-guard.
+
+Why: on a machine with unified memory, buffers a GPU job keeps resident (Metal no-copy wraps, residency sets) are WIRED:
+the kernel cannot page them out. A 24 GB Mac that reaches ~22.5 GB wired with 900 free pages stops answering and the
+kernel watchdog panics it ("no checkins from watchdogd"). Compressor and swap being fine does not help.
+
+Two decisions, both pure functions of a snapshot (so they are tested with fake numbers):
+  fits(snap, need)      before the job: will `need` more wired bytes leave the system its floor?
+  runtime_low(snap)     while it runs: is the system closer to the edge than the runtime floor?
+Floors: pre-flight keeps max(margin_gb, margin_pct of RAM) unwired; runtime aborts below max(rt_gb, rt_pct of RAM)
+unwired, or when available memory (free + inactive + speculative + purgeable) is below rt_avail_mb.
+Settings (env MPK_RUNKIT_MEMGUARD_<KEY>, or [memguard] in runkit.toml): margin_gb 3, margin_pct 10, rt_gb 2, rt_pct 4,
+rt_avail_mb 256, poll_ms 250, gpu_pct 95 (GPU in-use above this share of the GPU limit counts as not fitting).
+Test hook: MPK_RUNKIT_MEM_FAKE=memsize_mb=..,wired_mb=..,avail_mb=..,gpu_limit_mb=..,gpu_inuse_mb=.. (fields not given
+come from the machine), or MPK_RUNKIT_MEM_FAKE_FILE=F with the same pairs, re-read at every sample."""
+import os, re, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import runkit_config as cfg
+
+MIB = 1 << 20
+GIB = 1 << 30
+EXIT_REFUSE = 75   # pre-flight: does not fit
+EXIT_ABORT = 76    # runtime: below the floor, stopped
+
+
+def _run(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def settings():
+    g = lambda k, d: float(cfg.get("memguard", k, d))
+    return dict(margin_gb=g("margin_gb", 3), margin_pct=g("margin_pct", 10), rt_gb=g("rt_gb", 2), rt_pct=g("rt_pct", 4),
+                rt_avail_mb=g("rt_avail_mb", 256), poll_ms=g("poll_ms", 250), gpu_pct=g("gpu_pct", 95))
+
+
+def _fake():
+    txt = os.environ.get("MPK_RUNKIT_MEM_FAKE", "")
+    f = os.environ.get("MPK_RUNKIT_MEM_FAKE_FILE")
+    if f:
+        try:
+            txt = open(f).read()
+        except OSError:
+            pass
+    d = {}
+    for m in re.finditer(r"(\w+)=(\d+)", txt):
+        d[m.group(1)] = int(m.group(2))
+    return d
+
+
+def _gpu_inuse_mb():
+    m = re.search(r'"In use system memory"=(\d+)', _run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"]))
+    return int(m.group(1)) // MIB if m else 0
+
+
+def snapshot():
+    """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable), gpu_limit, gpu_inuse."""
+    fk = _fake()
+    s = {}
+    if "memsize_mb" in fk:
+        s["memsize"] = fk["memsize_mb"] * MIB
+    else:
+        try:
+            s["memsize"] = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
+        except ValueError:
+            s["memsize"] = 0
+    if "wired_mb" in fk and "avail_mb" in fk:
+        s["wired"], s["avail"] = fk["wired_mb"] * MIB, fk["avail_mb"] * MIB
+    else:
+        out = _run(["vm_stat"])
+        ps = re.search(r"page size of (\d+) bytes", out)
+        ps = int(ps.group(1)) if ps else 16384
+        pg = lambda name: int((re.search(r"Pages %s:\s+(\d+)" % name, out) or [0, 0])[1])
+        s["wired"] = pg("wired down") * ps
+        s["avail"] = (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps
+        if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
+        if "avail_mb" in fk: s["avail"] = fk["avail_mb"] * MIB
+    if "gpu_limit_mb" in fk:
+        s["gpu_limit"] = fk["gpu_limit_mb"] * MIB
+    else:
+        try:
+            lim = int(_run(["sysctl", "-n", "iogpu.wired_limit_mb"]).strip() or 0)
+        except ValueError:
+            lim = 0
+        ms = s["memsize"] // MIB
+        # macOS default (0): 2/3 of RAM up to 36 GB, else 3/4 (the device's recommendedMaxWorkingSetSize is the exact
+        # number; callers that can ask Metal pass it with gpu_limit_mb in the fake/override).
+        s["gpu_limit"] = (lim if lim > 0 else (ms * 2 // 3 if ms <= 36864 else ms * 3 // 4)) * MIB
+    s["gpu_inuse"] = (fk["gpu_inuse_mb"] if "gpu_inuse_mb" in fk else (_gpu_inuse_mb() if "gpu_limit_mb" not in fk else 0)) * MIB
+    return s
+
+
+def floor_bytes(memsize, gb, pct):
+    return max(int(gb * GIB), int(memsize * pct / 100))
+
+
+def fits(snap, need, st=None):
+    """-> (ok, reason, detail). `need`: bytes the job will wire. Two limits: system (RAM minus floor) and GPU (limit)."""
+    st = st or settings()
+    fl = floor_bytes(snap["memsize"], st["margin_gb"], st["margin_pct"])
+    sys_room = snap["memsize"] - fl - snap["wired"]
+    gpu_room = int(snap["gpu_limit"] * st["gpu_pct"] / 100) - snap["gpu_inuse"]
+    d = dict(need_mb=need // MIB, memsize_mb=snap["memsize"] // MIB, wired_mb=snap["wired"] // MIB, floor_mb=fl // MIB,
+             system_room_mb=sys_room // MIB, gpu_limit_mb=snap["gpu_limit"] // MIB, gpu_inuse_mb=snap["gpu_inuse"] // MIB,
+             gpu_room_mb=gpu_room // MIB)
+    if need > sys_room:
+        return False, "wired %d MB + need %d MB leaves less than the %d MB floor of %d MB RAM" % (d["wired_mb"], d["need_mb"], d["floor_mb"], d["memsize_mb"]), d
+    if need > gpu_room:
+        return False, "need %d MB exceeds the GPU room %d MB (limit %d MB, in use %d MB)" % (d["need_mb"], d["gpu_room_mb"], d["gpu_limit_mb"], d["gpu_inuse_mb"]), d
+    return True, "fits", d
+
+
+def runtime_low(snap, st=None):
+    """-> reason string when the system is under the runtime floor, else ''."""
+    st = st or settings()
+    fl = floor_bytes(snap["memsize"], st["rt_gb"], st["rt_pct"])
+    head = snap["memsize"] - snap["wired"]
+    if head < fl:
+        return "unwired headroom %d MB < runtime floor %d MB (wired %d MB of %d MB)" % (head // MIB, fl // MIB, snap["wired"] // MIB, snap["memsize"] // MIB)
+    if snap["avail"] < st["rt_avail_mb"] * MIB:
+        return "available memory %d MB < %d MB" % (snap["avail"] // MIB, st["rt_avail_mb"])
+    return ""

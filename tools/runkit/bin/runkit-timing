@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""runkit-timing: the timing lock of a machine, and pause/resume of whatever else is running while it is held.
+
+  runkit-timing hold [--label L] [--wait S] -- COMMAND...   take the lock for the life of COMMAND (a measured run)
+  runkit-timing status [--quiet]                            exit 0 = free, 1 = held (prints the holder)
+  runkit-timing job [--wait S] [--poll S] [--no-pause] -- COMMAND...
+                                                            wait while the lock is held (exit 75 after --wait), then
+                                                            run COMMAND in its own process group and register the
+                                                            group, so `pause` can stop it by group
+  runkit-timing pause [--pause-re ERE] [--exempt-re ERE]    now: SIGSTOP registered jobs (by group) and processes whose
+                                                            name matches --pause-re (a process that leads its own group
+                                                            is stopped as a group, unless that group holds the timing
+                                                            run; any other process alone)
+  runkit-timing resume                                      SIGCONT everything `pause` stopped (and only that)
+  runkit-timing guard [--once] [--poll S] [--hook-hold CMD] [--hook-free CMD] [--busy-re ERE]
+                                                            watch the lock: pause when it is held, resume when it is
+                                                            free; run the hooks at each transition (a farm tool uses
+                                                            them to pause other machines)
+
+Why groups: a build tool's children keep running when only the parent is stopped. Why only some processes: stopping the
+group of a shell or a launcher freezes the terminal or the batch that started the measurement.
+Every STOP, CONT and GONE is appended to the events file, with the holder's label, so a result taken while something
+was paused can be marked contended afterwards.
+Config (env MPK_RUNKIT_TIMING_<KEY> or [runkit.timing]): dir (default $MPK_HOME/runkit/timing), pause_re, exempt_re,
+busy_exe (comma list of process names of a measured run that did not take the lock: lib/runkit_app.py,
+exact process name, preferred), busy_pattern (legacy pgrep -f ERE), wait_max (3600), poll (2).
+Exit codes: the command's own; 75 gave up waiting; 124 never; 128+N died of signal N; 1 held (status)."""
+import argparse, os, re, shlex, signal, subprocess, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+import mpk_config as cfg
+import mpk_exit as ex
+
+ME = "runkit-timing"
+VERSION = "0.1.0"
+EV_HDR = ["time", "event", "pid", "pgid", "what", "holder"]
+PH = ["pid", "pgid", "comm", "group"]
+DEFAULT_RE = r"^(cargo|rustc|clang|clang\+\+|cc1|cc1plus|ld|swift-frontend|metal|metallib|make|ninja)$"
+
+
+def die(msg, code=ex.USAGE):
+    sys.stderr.write("%s: %s\n" % (ME, msg))
+    sys.exit(code)
+
+
+def S():
+    d = cfg.get_path("runkit", "timing.dir", os.path.join(cfg.state_dir("runkit"), "timing"))
+    os.makedirs(os.path.join(d, "jobs"), exist_ok=True)
+    return d
+
+
+def lock_dir():
+    return os.path.join(S(), "lock.d")
+
+
+def stamp():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def tsv_write(path, magic, hdr, rows):
+    tmp = "%s.new.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        f.write("# %s 1\n%s\n" % (magic, "\t".join(hdr)))
+        for r in rows:
+            f.write("\t".join(str(r[h]).replace("\t", " ").replace("\n", " ") for h in hdr) + "\n")
+    os.replace(tmp, path)
+
+
+def tsv_read(path, hdr):
+    try:
+        lines = [l for l in open(path).read().splitlines() if l and not l.startswith("#")]
+    except IOError:
+        return []
+    return [dict(zip(hdr, (l.split("\t") + [""] * len(hdr))[:len(hdr)])) for l in lines[1:]]
+
+
+def event(ev, pid, pgid, what, holder):
+    p = os.path.join(S(), "events.tsv")
+    new = not os.path.exists(p)
+    with open(p, "a") as f:
+        if new:
+            f.write("# runkit.timing-events 1\n%s\n" % "\t".join(EV_HDR))
+        f.write("\t".join(str(x) for x in (stamp(), ev, pid, pgid, what, holder)) + "\n")
+    print("%s %s %s %s" % (stamp(), ev, pid, what), flush=True)
+
+
+def alive(p):
+    try:
+        os.kill(int(p), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def holder():
+    d = lock_dir()
+    try:
+        pid = open(os.path.join(d, "pid")).read().strip()
+    except IOError:
+        return None
+    if not alive(pid):
+        return None
+    try:
+        label = open(os.path.join(d, "label")).read().strip()
+    except IOError:
+        label = ""
+    return int(pid), label
+
+
+def held(busy_re=""):
+    h = holder()
+    if h:
+        return h
+    exes = [x for x in str(cfg.get("runkit", "timing.busy_exe", "") or "").split(",") if x]
+    if exes:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        import runkit_app
+        app = runkit_app.running(exes)
+        if app:
+            return app[0][0], "busy_exe"
+    if busy_re:
+        r = subprocess.run(["pgrep", "-f", busy_re], stdout=subprocess.PIPE, universal_newlines=True)
+        if r.stdout.split():
+            return int(r.stdout.split()[0]), "busy_pattern"
+    return None
+
+
+def cmd_hold(a):
+    d = lock_dir()
+    t0 = time.time()
+    while True:
+        try:
+            os.mkdir(d)
+            break
+        except OSError:
+            if not holder():  # a dead holder, or a lock dir whose pid file is not written yet (older than 5 s)
+                try:
+                    if os.path.exists(os.path.join(d, "pid")) or time.time() - os.path.getmtime(d) > 5:
+                        os.replace(d, d + ".stale.%d" % os.getpid())
+                except OSError:
+                    pass
+                time.sleep(0.1)
+                continue
+            if time.time() - t0 > a.wait:
+                die("timing lock busy: %s" % (holder(),), ex.BUSY)
+            time.sleep(1)
+    open(os.path.join(d, "pid"), "w").write(str(os.getpid()))  # the holder is this wrapper; the job is its child
+    open(os.path.join(d, "label"), "w").write(a.label or a.cmd[0])
+    try:
+        p = subprocess.Popen(a.cmd)
+        rc = p.wait()
+    except KeyboardInterrupt:
+        p.terminate()
+        rc = 130
+    except OSError as e:
+        sys.stderr.write("%s: cannot run %s: %s\n" % (ME, a.cmd[0], e))
+        rc = 127
+    for f in ("pid", "label"):
+        try:
+            os.remove(os.path.join(d, f))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+    return -rc + 128 if rc < 0 else rc  # Popen reports death by signal N as -N
+
+
+def cmd_status(a):
+    h = held(a.busy_re)
+    if not a.quiet:
+        print("timing lock: %s" % (("held by pid %d (%s)" % h) if h else "free"))
+    return 1 if h else 0
+
+
+def cmd_job(a):
+    t0 = time.time()
+    while held(a.busy_re):
+        if time.time() - t0 >= a.wait:
+            die("gave up waiting for the timing run", ex.BUSY)
+        time.sleep(a.poll)
+    jid = "%d-%d" % (int(time.time()), os.getpid())
+    try:
+        p = subprocess.Popen(a.cmd, preexec_fn=lambda: os.setpgid(0, 0))
+    except OSError as e:
+        die("cannot run %s: %s" % (a.cmd[0], e), 127)
+    jf = os.path.join(S(), "jobs", jid)
+    with open(jf, "w") as f:
+        f.write("%d\t%d\t%s\n" % (p.pid, 0 if a.no_pause else 1, a.cmd[0]))  # the group id equals the child's pid
+
+    def relay(sig, _frame):
+        try:
+            os.killpg(p.pid, sig)
+        except OSError:
+            pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, relay)
+    rc = p.wait()
+    try:
+        os.remove(jf)
+    except OSError:
+        pass
+    return 128 - rc if rc < 0 else rc
+
+
+def procs():
+    out = []
+    for l in subprocess.run(["ps", "-Ao", "pid=,ppid=,pgid=,comm="], stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines():
+        f = l.split(None, 3)
+        if len(f) == 4:
+            out.append((int(f[0]), int(f[1]), int(f[2]), os.path.basename(f[3].strip())))
+    return out
+
+
+def descendants(ps, root):
+    kids, seen, todo = {}, {root}, [root]
+    for pid, pp, _, _ in ps:
+        kids.setdefault(pp, []).append(pid)
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in seen:
+                seen.add(k)
+                todo.append(k)
+    return seen
+
+
+def ancestors(ps, pid):
+    par = {p: pp for p, pp, _, _ in ps}
+    out = set()
+    while pid in par and pid not in out:
+        out.add(pid)
+        pid = par[pid]
+    return out
+
+
+def pstate():
+    return os.path.join(S(), "paused.tsv")
+
+
+def do_pause(a, why):
+    pat = re.compile(a.pause_re or cfg.get("runkit", "timing.pause_re", DEFAULT_RE))
+    exempt = re.compile(a.exempt_re or cfg.get("runkit", "timing.exempt_re", "^$"))
+    paused = tsv_read(pstate(), PH)
+    ps = procs()
+    h = holder()
+    skip = ancestors(ps, os.getpid()) | (descendants(ps, h[0]) | ancestors(ps, h[0]) if h else set())
+    have = {(int(r["pid"]), r["comm"]) for r in paused}
+    for f in sorted(os.listdir(os.path.join(S(), "jobs"))):  # registered jobs: whole groups
+        try:
+            pg, pa, comm = (open(os.path.join(S(), "jobs", f)).read().rstrip("\n").split("\t") + ["", "", ""])[:3]
+            pg = int(pg)
+        except (IOError, ValueError):
+            continue
+        if pa != "1" or (pg, "job:" + comm) in have or not alive(pg):
+            continue
+        try:
+            os.killpg(pg, signal.SIGSTOP)
+        except OSError:
+            continue
+        paused.append(dict(pid=pg, pgid=pg, comm="job:" + comm, group=1))
+        event("STOP", pg, pg, "job " + comm, why)
+    for pid, pp, pg, comm in ps:
+        if pid in skip or (pid, comm) in have or not pat.search(comm) or exempt.search(comm):
+            continue
+        if any(str(r["pgid"]) == str(pg) and r["comm"].startswith("job:") for r in paused):
+            continue  # already stopped with its group
+        grp = pg == pid and not any(g2 == pg and p2 in skip for p2, _, g2, _ in ps)
+        try:
+            os.killpg(pg, signal.SIGSTOP) if grp else os.kill(pid, signal.SIGSTOP)
+        except OSError:
+            continue
+        paused.append(dict(pid=pid, pgid=pg, comm=comm, group=int(grp)))
+        event("STOP", pid, pg, comm, why)
+    tsv_write(pstate(), "runkit.timing-paused", PH, paused)
+
+
+def do_resume():
+    paused = tsv_read(pstate(), PH)
+    live = {(p[0], p[3]) for p in procs()}
+    for r in paused:
+        pid, pg = int(r["pid"]), int(r["pgid"])
+        if r["comm"].startswith("job:"):
+            if not alive(pg):
+                event("GONE", pid, pg, r["comm"], "")
+                continue
+        elif (pid, r["comm"]) not in live:
+            event("GONE", pid, pg, r["comm"], "")
+            continue
+        try:
+            os.killpg(pg, signal.SIGCONT) if r["group"] == "1" else os.kill(pid, signal.SIGCONT)
+        except OSError:
+            pass
+        event("CONT", pid, pg, r["comm"], "")
+    tsv_write(pstate(), "runkit.timing-paused", PH, [])
+
+
+def cmd_pause(a):
+    do_pause(a, "manual")
+    return 0
+
+
+def cmd_resume(a):
+    do_resume()
+    return 0
+
+
+def run_hook(cmd, env_extra):
+    if cmd:
+        subprocess.run(["sh", "-c", cmd], env=dict(os.environ, **env_extra))
+
+
+def cmd_guard(a):
+    busy = a.busy_re or cfg.get("runkit", "timing.busy_pattern", "")
+    state = {"held": False}
+
+    def cycle(release=False):
+        h = None if release else held(busy)
+        if h:
+            do_pause(a, h[1])
+            if not state["held"]:
+                state["held"] = True
+                run_hook(a.hook_hold, {"MPK_RUNKIT_TIMING_HOLDER": h[1]})
+        else:
+            do_resume()
+            if state["held"]:
+                state["held"] = False
+                run_hook(a.hook_free, {})
+    if a.once:
+        # one-shot: the hooks fire on the transition recorded in the state file, not in this process
+        was = os.path.exists(os.path.join(S(), "guard-held"))
+        h = held(busy)
+        state["held"] = was
+        cycle()
+        if h:
+            open(os.path.join(S(), "guard-held"), "w").close()
+        elif was:
+            os.remove(os.path.join(S(), "guard-held"))
+        return 0
+    try:
+        while True:
+            cycle()
+            time.sleep(a.poll)
+    except KeyboardInterrupt:  # never leave anything stopped
+        cycle(release=True)
+        return 0
+
+
+def main(argv):
+    cmd = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    p = argparse.ArgumentParser(prog=ME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version="%s %s" % (ME, VERSION))
+    sp = p.add_subparsers(dest="c", required=True)
+    wait = cfg.get_int("runkit", "timing.wait_max", 3600)
+    poll = cfg.get_int("runkit", "timing.poll", 2)
+    s = sp.add_parser("hold"); s.add_argument("--label"); s.add_argument("--wait", type=int, default=wait); s.set_defaults(f=cmd_hold)
+    s = sp.add_parser("status"); s.add_argument("--quiet", action="store_true"); s.add_argument("--busy-re", default=""); s.set_defaults(f=cmd_status)
+    s = sp.add_parser("job"); s.add_argument("--wait", type=int, default=wait); s.add_argument("--poll", type=int, default=poll)
+    s.add_argument("--no-pause", action="store_true"); s.add_argument("--busy-re", default=""); s.set_defaults(f=cmd_job)
+    for n, f in (("pause", cmd_pause), ("resume", cmd_resume), ("guard", cmd_guard)):
+        s = sp.add_parser(n); s.set_defaults(f=f)
+        s.add_argument("--pause-re"); s.add_argument("--exempt-re")
+        if n == "guard":
+            s.add_argument("--once", action="store_true"); s.add_argument("--poll", type=int, default=poll)
+            s.add_argument("--hook-hold", default=""); s.add_argument("--hook-free", default=""); s.add_argument("--busy-re", default="")
+    a = p.parse_args(argv)
+    a.cmd = cmd
+    if a.c in ("hold", "job") and not cmd:
+        die("%s needs -- COMMAND" % a.c)
+    sys.exit(a.f(a) or 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

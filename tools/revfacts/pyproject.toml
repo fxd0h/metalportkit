@@ -1,0 +1,19 @@
+[project]
+name = "revfacts"
+version = "0.1.0"
+description = "A findings database for reverse engineering: one sqlite file per target binary with symbols, facts, negative results (searched X, found nothing) and provenance. Python standard library only."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "fxd0h" }]
+requires-python = ">=3.9"
+keywords = ["reverse-engineering", "sqlite", "notes", "ghidra"]
+
+[project.scripts]
+revfacts = "revfacts.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["revfacts"]

@@ -1,0 +1,8 @@
+{"result":"READY|PARTIAL|BLOCKED|PENDING",
+ "commit":"",
+ "micro_test":"<name and result>",
+ "micro_bench":"<name and numbers, before/after>",
+ "numbers":{"<label>":{"value":0,"source":"live|bench|replay|estimate","n":1,"machine":"","contended":false,"coverage":""}},
+ "not_proven":["<each claim that is still a hypothesis>"],
+ "request":"<arm label | switches | what to read>",
+ "files":[]}

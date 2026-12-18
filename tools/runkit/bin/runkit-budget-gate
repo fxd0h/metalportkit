@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""runkit-budget-gate: is every scene inside a frame-time budget? PASS / FAIL / VOID (tools/lib/mpk_verdict.py).
+
+  runkit-budget-gate [--budget-ms 33.3] [--pct 90,99] [--min-n 300] [--contention FILE]... [--contended] FILE...
+
+Input: TSV files with a header line, then `scene<TAB>frame_ms` rows (other columns ignored; a file with one column is
+one scene named after the file). Per scene: n, the percentiles asked (nearest rank), verdict:
+  VOID  n < --min-n (default 300 frames), or any frame time that is not a positive number
+  FAIL  a percentile above the budget
+  PASS  every percentile at or below the budget
+The whole run is VOID when it was contended: --contended, or a --contention FILE whose summary line is not
+`CONTENTION verdict=CLEAN` (the output of runkit-contention over the same window; a missing file is VOID too).
+One line per scene `BUDGET scene=S n=N p90=.. p99=.. verdict=..`, then `BUDGET verdict=PASS|FAIL|VOID n=SCENES ...`.
+Exit 0 PASS, 1 FAIL, 3 VOID, 2 usage. Settings: [runkit.budget] budget_ms, pct, min_n (env MPK_RUNKIT_BUDGET_<KEY>).
+"""
+import math, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_verdict as V
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+
+
+def pctl(xs, p):
+    xs = sorted(xs)
+    k = max(1, int(math.ceil(p / 100.0 * len(xs))))
+    return xs[k - 1]
+
+
+def main(a):
+    budget = float(cfg.get("budget", "budget_ms", 33.3))
+    pcts = [float(x) for x in str(cfg.get("budget", "pct", "90,99")).split(",")]
+    min_n = int(cfg.get("budget", "min_n", 300))
+    conts, contended, files = [], False, []
+    i = 0
+    try:
+        while i < len(a):
+            x = a[i]
+            if x in ("-h", "--help"):
+                print(__doc__); return 0
+            if x == "--budget-ms": budget = float(a[i + 1]); i += 1
+            elif x == "--pct": pcts = [float(p) for p in a[i + 1].split(",")]; i += 1
+            elif x == "--min-n": min_n = int(a[i + 1]); i += 1
+            elif x == "--contention": conts.append(a[i + 1]); i += 1
+            elif x == "--contended": contended = True
+            elif x.startswith("--"): raise ValueError(x)
+            else: files.append(x)
+            i += 1
+    except (IndexError, ValueError) as e:
+        print("runkit-budget-gate: bad argument %s" % e, file=sys.stderr); return 2
+    if not files:
+        print(__doc__, file=sys.stderr); return 2
+    why = []
+    if contended:
+        why.append("contended")
+    for c in conts:
+        try:
+            last = [l for l in open(c).read().splitlines() if l.startswith("CONTENTION ")][-1:]
+        except OSError:
+            last = []
+        if not last or "verdict=CLEAN" not in last[0]:
+            why.append("contention:%s" % (os.path.basename(c) if last else "missing-" + os.path.basename(c)))
+    scenes, bad = {}, []
+    for f in files:
+        try:
+            rows = open(f, encoding="utf8").read().splitlines()
+        except OSError as e:
+            why.append("unreadable:%s" % os.path.basename(f)); continue
+        for r in rows[1:]:
+            if not r.strip() or r.startswith("#"):
+                continue
+            c = r.split("\t")
+            scene, v = (c[0], c[1]) if len(c) >= 2 else (os.path.splitext(os.path.basename(f))[0], c[0])
+            try:
+                ms = float(v)
+                if not (ms > 0 and math.isfinite(ms)):
+                    raise ValueError
+            except ValueError:
+                bad.append(scene); continue
+            scenes.setdefault(scene, []).append(ms)
+    words = []
+    for s in sorted(set(scenes) | set(bad)):
+        xs = scenes.get(s, [])
+        ps = {("p%g" % p): ("%.2f" % pctl(xs, p) if xs else "-") for p in pcts}
+        w = V.need(len(xs), min_n) or (V.VOID if s in bad else None)
+        if w is None:
+            w = V.FAIL if any(pctl(xs, p) > budget for p in pcts) else V.PASS
+        words.append(w)
+        print(V.line("budget", w, len(xs), scene=s, **ps) + ("" if s not in bad else " bad_values=1"))
+    word = V.VOID if why else V.worst(words)
+    return V.finish("budget", word, len(words), budget_ms=budget, min_n=min_n, **({"void": ",".join(why)} if why else {}))
+
+
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,4 @@
+#!/bin/bash
+# runkit-remote-guard: see lib/runkit_remoteguard.py (run with -h)
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+exec python3 "$(cd "$(dirname "$self")/.." && pwd)/lib/runkit_remoteguard.py" "$@"

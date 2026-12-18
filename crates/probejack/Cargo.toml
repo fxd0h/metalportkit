@@ -1,0 +1,25 @@
+[package]
+name = "probejack"
+description = "One thin connection layer for any game, engine, emulator or port: events, frames, passes, GPU times, digests, counters and run identity, free when off."
+keywords = ["tracing", "profiling", "instrumentation", "gamedev", "shared-memory"]
+categories = ["development-tools::profiling", "game-development"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+# Run init_from_env when the library is loaded (a C program that links libprobejack needs no init call).
+autoinit = []
+
+[dependencies]
+libc = "0.2"
+mpk-base = { path = "../mpk-base", version = "0.1.0" }
+ringtrace = { path = "../ringtrace", version = "0.1.0" }

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Tests for the hooks. Run: python3 tests/test_hooks.py   Uses a scratch dir under tests/ (git-ignored), stub gate and timing commands."""
+import json, os, stat, subprocess, sys, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOOKS = os.path.join(HERE, "..")
+WS = os.path.join(HERE, "scratch", "ws-%d" % os.getpid())
+
+
+def stub(name, body):
+    p = os.path.join(WS, name)
+    with open(p, "w") as f:
+        f.write(body)
+    os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
+    return p
+
+
+def hook(script, command, cfg=None, env=None):
+    cp = os.path.join(WS, "hooks.json")
+    with open(cp, "w") as f:
+        json.dump(cfg or {}, f)
+    e = dict(os.environ, MPK_HOOKS_CONFIG=cp, MPK_RUNKIT_HOME=os.path.join(WS, "rk"), **(env or {}))
+    p = subprocess.run([sys.executable, os.path.join(HOOKS, script)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                       capture_output=True, text=True, env=e)
+    return p.returncode, p.stdout, p.stderr
+
+
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.makedirs(WS)
+        cls.gate = stub("gate", '#!/bin/sh\n[ -f "%s/refuse" ] && { echo "stale cache"; exit 78; }\nexit 0\n' % WS)
+        cls.timing = stub("timing", '#!/bin/sh\n[ -f "%s/held" ] && { echo "timing lock held by pid 9"; exit 1; }\nexit 0\n' % WS)
+
+    def flag(self, n, on):
+        p = os.path.join(WS, n)
+        if on:
+            open(p, "w").close()
+        elif os.path.exists(p):
+            os.rename(p, p + ".off.%d" % len(os.listdir(WS)))
+
+    def test_block_rm(self):
+        for c in ["rm -rf build", "sudo rm x", "cd a && rm -f b", "nice -n 19 rm x", "find . -name '*.o' -delete", "find . -exec rm {} +",
+                  "bash -c 'cd a; rm x'", "ls | xargs rm", "git clean -fd", "FOO=1 rm x", "/bin/rm x"]:
+            rc, _, err = hook("block-rm.py", c)
+            self.assertEqual(rc, 2, c)
+            self.assertIn("discard", err)
+        for c in ["ls -la", 'git commit -m "fix; rm stuff"', "echo rm x", "cat <<'EOF'\nrm -rf /\nEOF", "mv a ~/discard/", "grep -rn 'rm ' src", "python3 -c 'import os'"]:
+            self.assertEqual(hook("block-rm.py", c)[0], 0, c)
+
+    def test_gate(self):
+        cfg = {"gate_cmd": self.gate + " --wrap --", "run_pattern": r"^(\./)?bench\.sh"}
+        self.flag("refuse", False)
+        self.assertEqual(hook("fresh-gate-before-run.py", "./bench.sh -s scene", cfg)[0], 0)
+        self.flag("refuse", True)
+        rc, _, err = hook("fresh-gate-before-run.py", "./bench.sh -s scene", cfg)
+        self.assertEqual(rc, 2); self.assertIn("stale cache", err)
+        self.assertEqual(hook("fresh-gate-before-run.py", "ls", cfg)[0], 0)  # not a run
+        self.flag("refuse", False)
+        rc, _, err = hook("fresh-gate-before-run.py", "./bench.sh", {"gate_cmd": "/nonexistent/gate --", "run_pattern": r"bench"})
+        self.assertEqual(rc, 2); self.assertIn("could not run", err)
+
+    def test_timing(self):
+        cfg = {"timing_check_cmd": self.timing}
+        self.flag("held", False)
+        self.assertEqual(hook("refuse-heavy-while-timing.py", "cargo build --release", cfg)[0], 0)
+        self.flag("held", True)
+        rc, _, err = hook("refuse-heavy-while-timing.py", "cargo build --release", cfg)
+        self.assertEqual(rc, 2); self.assertIn("runkit-heavy", err)
+        self.assertEqual(hook("refuse-heavy-while-timing.py", "runkit-heavy -- cargo build", cfg)[0], 0)
+        self.assertEqual(hook("refuse-heavy-while-timing.py", "ls", cfg)[0], 0)
+        self.assertEqual(hook("refuse-heavy-while-timing.py", "nice -n 19 make -j8", cfg)[0], 2)
+        self.flag("held", False)
+
+    def test_role(self):
+        cfg = {"local_roles": ["timing"], "hosts": {"buildbox": ["build"], "lab": ["analysis"]}}
+        rc, out, _ = hook("warn-machine-role.py", "cargo build", cfg)  # build job on the timing machine
+        self.assertEqual(rc, 0); self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(hook("warn-machine-role.py", "ssh buildbox cargo build", cfg), (0, "", ""))
+        self.assertEqual(hook("warn-machine-role.py", "ssh buildbox ./bench.sh", cfg)[1] != "", True)  # timing job on a build box
+        rc, _, err = hook("warn-machine-role.py", "python3 ringtrace-read.py x --stats", dict(cfg, role_mode="block"))
+        self.assertEqual(rc, 2)
+        self.assertEqual(hook("warn-machine-role.py", "ls", cfg), (0, "", ""))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -1,0 +1,43 @@
+# dcap: capture one compute dispatch, replay it, judge a rewrite
+
+For ports whose compute programs run through Metal Shader Converter's binding model (resource heap at buffer 0, sampler
+heap at 1, top-level argument buffer at 2). `dcap.h` (header only, Objective-C, ARC) goes into the backend's encoder:
+at the Nth dispatch of a chosen pipeline it copies, on the GPU timeline in the same command buffer, everything the
+dispatch can read right before it, and the buffers and writable textures right after it, then writes a bundle.
+`dcap-replay` runs the bundle again: the captured program must reproduce the captured outputs (that proves the capture
+is complete), a candidate MSL kernel is diffed against it (bit-exact or ulp per channel), and both are timed on the GPU.
+
+## Spec (`dcap_init`)
+
+`group[;group...]`, group = `[label=]hex[,hex...]:n[@present]`. `hex` is a prefix of the 16-digit FNV-1a of the
+pipeline's DXIL (what the backend logs). `n` counts dispatches (1-based) of any pipeline of the group from present
+number `present` on. Bundle: `<out>/<label>-<n>/`.
+
+## What is captured
+
+- the resource heap and sampler heap buffers, whole; the top-level arguments (`tlab.bin`)
+- every buffer that an argument-buffer word or a heap entry's address falls in, whole (sparse: all-zero 64 KiB chunks
+  left out); after the dispatch, the 4 KiB pages that changed
+- every texture a heap entry names (views: their parent, all levels, slices and planes; texture buffers: their buffer);
+  after the dispatch, writable textures' subresources that changed
+- samplers named by either heap (their descriptor fields, from `dcap_note_sampler`)
+- the program: the converter's output file (`pipeline.ir`, VMIR: magic, entry, reflection, metallib) or MSL source
+  (`pipeline.metal`), and the DXIL
+- indirect dispatches: the argument records the encoder read (groups resolved in the manifest)
+- `manifest.json`: everything above, plus counts of heap words that named nothing known (`unmapped`)
+
+Not captured: acceleration structures, MSAA and memoryless textures, formats outside the table in `dcap_block`
+(listed with `skip`), pointers stored inside buffer data (not relocated by the replayer; a MATCH shows whether it matters).
+
+## Replay
+
+    tools/dcap/build.sh OUT && OUT/dcap-replay BUNDLE [--msl F --entry E] [--time --n 20] [--json R.json]
+
+Exit 0 MATCH/EQUAL, 2 mismatch, 1 error, 3 unsupported (`--gfx10-oracle`: a bundle holds Metal-side state only).
+Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
+
+## Test
+
+`tools/dcap/test/run.sh WORK_DIR` (needs a Metal GPU): direct and indirect capture of a synthetic program between work
+that changes its inputs and clobbers its outputs; MATCH; positive controls (tampered input -> MISMATCH, 1-ulp candidate
+-> ulp 1); timing n=20.

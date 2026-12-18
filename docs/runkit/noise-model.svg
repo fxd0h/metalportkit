@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 520" width="940" height="520" role="img" aria-labelledby="t2">
+<title id="t2">runkit-compare noise model: repeated runs of the unchanged program set the per-key noise, a change counts only beyond noise plus the floor</title>
+<style>
+ .bg{fill:#f6f8fa;stroke:#d0d7de}
+ text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
+ .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+ .t{font-size:15px;font-weight:600}
+ .s{font-size:11.5px;fill:#57606a}
+ .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
+ .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
+ .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
+ .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
+ .ln{stroke:#57606a;stroke-width:1.6;fill:none}
+ .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
+ </style>
+ <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
+<rect class="bg" x="0.5" y="0.5" width="939" height="519" rx="8"/>
+<text class="t" x="24" y="30">runkit-compare: a change counts only outside the run-to-run noise</text>
+<rect class="p" x="24" y="54" width="170" height="58" rx="5"/>
+<text class="m" x="33" y="74">OFF1</text>
+<text class="s" x="33" y="92">unchanged program, run 1</text>
+<rect class="p" x="24" y="124" width="170" height="58" rx="5"/>
+<text class="m" x="33" y="144">OFF2</text>
+<text class="s" x="33" y="162">unchanged program, run 2 (and more: OFFn)</text>
+<rect class="g" x="24" y="214" width="170" height="58" rx="5"/>
+<text class="m" x="33" y="234">ON</text>
+<text class="s" x="33" y="252">changed program, run 3</text>
+<rect class="o" x="250" y="54" width="250" height="128" rx="5"/>
+<text class="m" x="259" y="74">noise(key)</text>
+<text class="s" x="259" y="92">largest distance between any two OFF runs</text>
+<text class="s" x="259" y="107">how much this item moves when</text>
+<text class="s" x="259" y="122">nothing was changed</text>
+<text class="s" x="259" y="137">digest mode: key is STABLE only</text>
+<text class="s" x="259" y="152">when every OFF run agrees</text>
+<rect class="g" x="250" y="214" width="250" height="58" rx="5"/>
+<text class="m" x="259" y="234">shift(key)</text>
+<text class="s" x="259" y="252">distance(OFF1, ON)</text>
+<path class="ln" marker-end="url(#ar)" d="M194 83H246"/>
+<path class="ln" marker-end="url(#ar)" d="M194 153H246"/>
+<path class="ln" marker-end="url(#ar)" d="M194 98C222 98 222 243 246 243" style="stroke-dasharray:4 3"/>
+<path class="ln" marker-end="url(#ar)" d="M194 243H246"/>
+<rect class="box" x="556" y="54" width="360" height="218" rx="5"/>
+<text class="m" x="565" y="74">CHANGED when</text>
+<text class="m" x="568" y="100">sig:    shift &gt; noise + floor</text>
+<text class="s" x="568" y="120">distance = largest |x - y| over the positions</text>
+<text class="s" x="568" y="136">floor = --floor F (default 12, an example for a</text>
+<text class="s" x="568" y="152">0..255 scale; measure your own)</text>
+<text class="m" x="568" y="184">digest: key stable and ON differs</text>
+<text class="s" x="568" y="204">keys that differ across the OFF runs are</text>
+<text class="s" x="568" y="220">noisy; ON inside the OFF range = noise</text>
+<text class="s" x="568" y="244">exit 1 when anything changed; 0 when not</text>
+<text class="t" x="24" y="312">Two keys, same ON run (sig mode, floor 12, distance units as in your signatures)</text>
+<text class="m" x="24" y="358">key A</text>
+<rect x="190" y="342" width="70" height="26" fill="#ffd8a8" stroke="#bc4c00"/>
+<rect x="260" y="342" width="168" height="26" fill="#eaeef2" stroke="#57606a"/>
+<text class="s" x="225.0" y="359" text-anchor="middle">noise 5</text>
+<text class="s" x="344" y="359" text-anchor="middle">floor 12</text>
+<path d="M316 336 V374" stroke="#1a7f37" stroke-width="3"/>
+<text class="m" x="324" y="388" style="fill:#1a7f37">shift 9: inside (limit 17), not changed</text>
+<text class="m" x="24" y="434">key B</text>
+<rect x="190" y="418" width="168" height="26" fill="#eaeef2" stroke="#57606a"/>
+<text class="s" x="274" y="435" text-anchor="middle">floor 12</text>
+<path d="M610 412 V450" stroke="#cf222e" stroke-width="3"/>
+<text class="m" x="602" y="464" text-anchor="end" style="fill:#cf222e">shift 30: outside (limit 12), CHANGED</text>
+<text class="s" x="24" y="486">Noise is per key: a key that jitters gets a wide band, a quiet one a narrow band. It comes from one pair of unchanged runs,</text><text class="s" x="24" y="504">so it is a small sample. Repeat the unchanged run yourself before you trust a floor.</text></svg>

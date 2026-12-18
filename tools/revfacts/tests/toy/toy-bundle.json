@@ -1,0 +1,891 @@
+{
+ "artifacts": [
+  {
+   "architecture": "x86_64",
+   "digest": {
+    "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+   },
+   "format": "elf"
+  }
+ ],
+ "captures": [],
+ "environments": [],
+ "evidence_format": 2,
+ "providers": [
+  {
+   "id": "ghidra",
+   "name": "Ghidra",
+   "version": "12.2"
+  },
+  {
+   "id": "rea-analysis-view",
+   "name": "REA analysis view projection",
+   "version": "1"
+  },
+  {
+   "id": "rea-workflow",
+   "name": "REA composed investigation workflow",
+   "version": "1"
+  }
+ ],
+ "records": [
+  {
+   "analysis_profile": {
+    "digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "parameters": {
+     "analysis_options": {
+      "disabled_analyzers": [
+       "Decompiler Parameter ID",
+       "Demangler GNU",
+       "Demangler Microsoft",
+       "Aggressive Instruction Finder",
+       "Windows x86 PE Exception Handling",
+       "Embedded Media",
+       "Non-Returning Functions - Discovered",
+       "Call-Fixup Installer"
+      ]
+     },
+     "analyzer_preset": "ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft,Aggressive Instruction Finder,Windows x86 PE Exception Handling,Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer",
+     "annotation_policy": "atomic-function-entry-metadata",
+     "architecture": "x86_64",
+     "available_architectures": [
+      "x86_64"
+     ],
+     "compiler_spec_id": "auto-default",
+     "decompiler_jump_loads": true,
+     "function_coordinate_context": {
+      "kind": "native-function-coordinate-context-v1",
+      "mapping_sha256": "55a7964dc0bcdf067484a281c658e6ca8457a49405e0ea9dbd080366ee4c3198",
+      "selected_image": null
+     },
+     "import_mode": "ephemeral-source-immutable",
+     "language_id": "auto-from-header",
+     "loader": "auto-from-header",
+     "loader_relocation_semantics": "volatile-unapplied-relocation-destinations",
+     "no_return_repair": "returning-imports-decoded-return",
+     "process_launch": "inspected-jvm-launch-support",
+     "producer": {
+      "rea_version": "7.0.0",
+      "sources_sha256": "421293b926bfa9813211da076b29f501b53c382db659370dd71c812e1b7b2ead"
+     },
+     "target_format": "elf",
+     "target_kind": "executable"
+    },
+    "provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    }
+   },
+   "authority": "shipped-artifact",
+   "confidence": "observed",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a",
+   "evidence_links": [],
+   "limitations": [
+    "The session serves operations only after Ghidra reports default auto-analysis complete; incomplete analysis does not expose partial results.",
+    "Ghidra Program checkpoint mode is disabled: closing discards metadata edits; original executable bytes are unchanged. For stock ELF/PE/Mach-O on Linux/macOS, set REA_GHIDRA_CHECKPOINT_DIR to a private absolute directory before starting REA (restart MCP after changing its startup environment).",
+    "Cancelling an active Ghidra read request stops only that request when Ghidra answers it within 2000 ms, as a decompilation does (REA_GHIDRA_CANCEL_GRACE_MS, default). Cancelling an active edit (annotate_native_function, define_native_data_types, set_address_name, set_addresses_names), or a read Ghidra does not answer in time, terminates the ephemeral database and discards session annotations; the selected target remains open and the next provider query imports the original artifact again.",
+    "Default-space addresses use lowercase 0x-prefixed hexadecimal; other address spaces use <percent-encoded-space>:0x<hex>.",
+    "Applied analyzer preset: ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft(n/a),Aggressive Instruction Finder,Windows x86 PE Exception Handling(n/a),Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer. Ghidra did not register the (n/a) analyzers for this program, so REA_GHIDRA_DISABLED_ANALYZERS had nothing to disable for them; the analysis profile still commits every configured name."
+   ],
+   "locations": [],
+   "normalized_result": {
+    "limitations": [
+     "The session serves operations only after Ghidra reports default auto-analysis complete; incomplete analysis does not expose partial results.",
+     "Ghidra Program checkpoint mode is disabled: closing discards metadata edits; original executable bytes are unchanged. For stock ELF/PE/Mach-O on Linux/macOS, set REA_GHIDRA_CHECKPOINT_DIR to a private absolute directory before starting REA (restart MCP after changing its startup environment).",
+     "Cancelling an active Ghidra read request stops only that request when Ghidra answers it within 2000 ms, as a decompilation does (REA_GHIDRA_CANCEL_GRACE_MS, default). Cancelling an active edit (annotate_native_function, define_native_data_types, set_address_name, set_addresses_names), or a read Ghidra does not answer in time, terminates the ephemeral database and discards session annotations; the selected target remains open and the next provider query imports the original artifact again.",
+     "Default-space addresses use lowercase 0x-prefixed hexadecimal; other address spaces use <percent-encoded-space>:0x<hex>.",
+     "Applied analyzer preset: ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft(n/a),Aggressive Instruction Finder,Windows x86 PE Exception Handling(n/a),Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer. Ghidra did not register the (n/a) analyzers for this program, so REA_GHIDRA_DISABLED_ANALYZERS had nothing to disable for them; the analysis profile still commits every configured name."
+    ]
+   },
+   "operation": "health",
+   "parameters": {
+    "facet": "session-limitations"
+   },
+   "predicate_type": "rea.analysis",
+   "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.2"
+   },
+   "provider_selection": {
+    "candidates": [
+     {
+      "availability": "available",
+      "provider": {
+       "id": "ghidra",
+       "name": "Ghidra",
+       "version": "12.2"
+      },
+      "rejection_codes": [],
+      "selected": true,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "hopper",
+       "name": "Hopper Disassembler",
+       "version": null
+      },
+      "rejection_codes": [
+       "executable_missing"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "ida",
+       "name": "IDA MCP adapter",
+       "version": "1"
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "kuna",
+       "name": "Kuna",
+       "version": null
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     }
+    ],
+    "selection_source": "auto-single-candidate"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  },
+  {
+   "analysis_profile": {
+    "digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "parameters": {
+     "analysis_options": {
+      "disabled_analyzers": [
+       "Decompiler Parameter ID",
+       "Demangler GNU",
+       "Demangler Microsoft",
+       "Aggressive Instruction Finder",
+       "Windows x86 PE Exception Handling",
+       "Embedded Media",
+       "Non-Returning Functions - Discovered",
+       "Call-Fixup Installer"
+      ]
+     },
+     "analyzer_preset": "ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft,Aggressive Instruction Finder,Windows x86 PE Exception Handling,Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer",
+     "annotation_policy": "atomic-function-entry-metadata",
+     "architecture": "x86_64",
+     "available_architectures": [
+      "x86_64"
+     ],
+     "compiler_spec_id": "auto-default",
+     "decompiler_jump_loads": true,
+     "function_coordinate_context": {
+      "kind": "native-function-coordinate-context-v1",
+      "mapping_sha256": "55a7964dc0bcdf067484a281c658e6ca8457a49405e0ea9dbd080366ee4c3198",
+      "selected_image": null
+     },
+     "import_mode": "ephemeral-source-immutable",
+     "language_id": "auto-from-header",
+     "loader": "auto-from-header",
+     "loader_relocation_semantics": "volatile-unapplied-relocation-destinations",
+     "no_return_repair": "returning-imports-decoded-return",
+     "process_launch": "inspected-jvm-launch-support",
+     "producer": {
+      "rea_version": "7.0.0",
+      "sources_sha256": "421293b926bfa9813211da076b29f501b53c382db659370dd71c812e1b7b2ead"
+     },
+     "target_format": "elf",
+     "target_kind": "executable"
+    },
+    "provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    }
+   },
+   "authority": "shipped-artifact",
+   "confidence": "observed",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_503204ac8f5073fc9cb5f3fa702c6a10281ddd0300652be184aeaca613dff385",
+   "evidence_links": [],
+   "limitations": [
+    "The session serves operations only after Ghidra reports default auto-analysis complete; incomplete analysis does not expose partial results.",
+    "Ghidra Program checkpoint mode is disabled: closing discards metadata edits; original executable bytes are unchanged. For stock ELF/PE/Mach-O on Linux/macOS, set REA_GHIDRA_CHECKPOINT_DIR to a private absolute directory before starting REA (restart MCP after changing its startup environment).",
+    "Cancelling an active Ghidra read request stops only that request when Ghidra answers it within 2000 ms, as a decompilation does (REA_GHIDRA_CANCEL_GRACE_MS, default). Cancelling an active edit (annotate_native_function, define_native_data_types, set_address_name, set_addresses_names), or a read Ghidra does not answer in time, terminates the ephemeral database and discards session annotations; the selected target remains open and the next provider query imports the original artifact again.",
+    "Default-space addresses use lowercase 0x-prefixed hexadecimal; other address spaces use <percent-encoded-space>:0x<hex>.",
+    "Applied analyzer preset: ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft(n/a),Aggressive Instruction Finder,Windows x86 PE Exception Handling(n/a),Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer. Ghidra did not register the (n/a) analyzers for this program, so REA_GHIDRA_DISABLED_ANALYZERS had nothing to disable for them; the analysis profile still commits every configured name.",
+    "Known provider defect ghidra-9996 (jump-table-flow-references-omitted): Ghidra 12.2 can omit jump-table flow references and emit incorrect decompiler output for clang -O0 x86-64 switches whose case labels start above zero. Upstream issue https://github.com/NationalSecurityAgency/ghidra/issues/9996 is closed by c93917a622211349998f641de54cfdbe0e0e5bee, milestone 12.2.1, which is not yet released. This limitation is recorded for parsed 12.2 releases whose patch is below 12.2.1, including a zero patch and a suffix, and clears on 12.2.1. REA's verified switch lane compiles with -O2 and does not cover this shape."
+   ],
+   "locations": [],
+   "normalized_result": {
+    "limitations": [
+     "The session serves operations only after Ghidra reports default auto-analysis complete; incomplete analysis does not expose partial results.",
+     "Ghidra Program checkpoint mode is disabled: closing discards metadata edits; original executable bytes are unchanged. For stock ELF/PE/Mach-O on Linux/macOS, set REA_GHIDRA_CHECKPOINT_DIR to a private absolute directory before starting REA (restart MCP after changing its startup environment).",
+     "Cancelling an active Ghidra read request stops only that request when Ghidra answers it within 2000 ms, as a decompilation does (REA_GHIDRA_CANCEL_GRACE_MS, default). Cancelling an active edit (annotate_native_function, define_native_data_types, set_address_name, set_addresses_names), or a read Ghidra does not answer in time, terminates the ephemeral database and discards session annotations; the selected target remains open and the next provider query imports the original artifact again.",
+     "Default-space addresses use lowercase 0x-prefixed hexadecimal; other address spaces use <percent-encoded-space>:0x<hex>.",
+     "Applied analyzer preset: ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft(n/a),Aggressive Instruction Finder,Windows x86 PE Exception Handling(n/a),Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer. Ghidra did not register the (n/a) analyzers for this program, so REA_GHIDRA_DISABLED_ANALYZERS had nothing to disable for them; the analysis profile still commits every configured name.",
+     "Known provider defect ghidra-9996 (jump-table-flow-references-omitted): Ghidra 12.2 can omit jump-table flow references and emit incorrect decompiler output for clang -O0 x86-64 switches whose case labels start above zero. Upstream issue https://github.com/NationalSecurityAgency/ghidra/issues/9996 is closed by c93917a622211349998f641de54cfdbe0e0e5bee, milestone 12.2.1, which is not yet released. This limitation is recorded for parsed 12.2 releases whose patch is below 12.2.1, including a zero patch and a suffix, and clears on 12.2.1. REA's verified switch lane compiles with -O2 and does not cover this shape."
+    ]
+   },
+   "operation": "health",
+   "parameters": {
+    "facet": "session-limitations"
+   },
+   "predicate_type": "rea.analysis",
+   "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.2"
+   },
+   "provider_selection": {
+    "candidates": [
+     {
+      "availability": "available",
+      "provider": {
+       "id": "ghidra",
+       "name": "Ghidra",
+       "version": "12.2"
+      },
+      "rejection_codes": [],
+      "selected": true,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "hopper",
+       "name": "Hopper Disassembler",
+       "version": null
+      },
+      "rejection_codes": [
+       "executable_missing"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "ida",
+       "name": "IDA MCP adapter",
+       "version": "1"
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "kuna",
+       "name": "Kuna",
+       "version": null
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     }
+    ],
+    "selection_source": "auto-single-candidate"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  },
+  {
+   "analysis_profile": {
+    "digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "parameters": {
+     "analysis_options": {
+      "disabled_analyzers": [
+       "Decompiler Parameter ID",
+       "Demangler GNU",
+       "Demangler Microsoft",
+       "Aggressive Instruction Finder",
+       "Windows x86 PE Exception Handling",
+       "Embedded Media",
+       "Non-Returning Functions - Discovered",
+       "Call-Fixup Installer"
+      ]
+     },
+     "analyzer_preset": "ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft,Aggressive Instruction Finder,Windows x86 PE Exception Handling,Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer",
+     "annotation_policy": "atomic-function-entry-metadata",
+     "architecture": "x86_64",
+     "available_architectures": [
+      "x86_64"
+     ],
+     "compiler_spec_id": "auto-default",
+     "decompiler_jump_loads": true,
+     "function_coordinate_context": {
+      "kind": "native-function-coordinate-context-v1",
+      "mapping_sha256": "55a7964dc0bcdf067484a281c658e6ca8457a49405e0ea9dbd080366ee4c3198",
+      "selected_image": null
+     },
+     "import_mode": "ephemeral-source-immutable",
+     "language_id": "auto-from-header",
+     "loader": "auto-from-header",
+     "loader_relocation_semantics": "volatile-unapplied-relocation-destinations",
+     "no_return_repair": "returning-imports-decoded-return",
+     "process_launch": "inspected-jvm-launch-support",
+     "producer": {
+      "rea_version": "7.0.0",
+      "sources_sha256": "421293b926bfa9813211da076b29f501b53c382db659370dd71c812e1b7b2ead"
+     },
+     "target_format": "elf",
+     "target_kind": "executable"
+    },
+    "provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    }
+   },
+   "authority": "shipped-artifact",
+   "confidence": "observed",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_c4a6008f762f453f265954c0eb9c4c028c7255e89ceffb3cf904977a2c38a76b",
+   "evidence_links": [
+    "ev_503204ac8f5073fc9cb5f3fa702c6a10281ddd0300652be184aeaca613dff385"
+   ],
+   "limitations": [
+    "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values.",
+    "6 session limitations also apply; they are stated once in linked Evidence ev_503204ac8f5073fc9cb5f3fa702c6a10281ddd0300652be184aeaca613dff385. Read them with get_evidence_bundle detail records."
+   ],
+   "locations": [],
+   "normalized_result": [
+    {
+     "address": "0x101191",
+     "procedure": {
+      "external": false,
+      "thunk": false,
+      "thunk_target": null
+     },
+     "symbol": {
+      "dynamic": false,
+      "external": false,
+      "primary": true,
+      "source": "imported",
+      "type": "function"
+     },
+     "value": "add_scaled"
+    }
+   ],
+   "operation": "search_procedures",
+   "parameters": {
+    "pattern": "add_scaled"
+   },
+   "predicate_type": "rea.analysis",
+   "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.2"
+   },
+   "provider_selection": {
+    "candidates": [
+     {
+      "availability": "available",
+      "provider": {
+       "id": "ghidra",
+       "name": "Ghidra",
+       "version": "12.2"
+      },
+      "rejection_codes": [],
+      "selected": true,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "hopper",
+       "name": "Hopper Disassembler",
+       "version": null
+      },
+      "rejection_codes": [
+       "executable_missing"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "ida",
+       "name": "IDA MCP adapter",
+       "version": "1"
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "kuna",
+       "name": "Kuna",
+       "version": null
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     }
+    ],
+    "selection_source": "auto-single-candidate"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  },
+  {
+   "analysis_profile": {
+    "digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "parameters": {
+     "analysis_options": {
+      "disabled_analyzers": [
+       "Decompiler Parameter ID",
+       "Demangler GNU",
+       "Demangler Microsoft",
+       "Aggressive Instruction Finder",
+       "Windows x86 PE Exception Handling",
+       "Embedded Media",
+       "Non-Returning Functions - Discovered",
+       "Call-Fixup Installer"
+      ]
+     },
+     "analyzer_preset": "ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft,Aggressive Instruction Finder,Windows x86 PE Exception Handling,Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer",
+     "annotation_policy": "atomic-function-entry-metadata",
+     "architecture": "x86_64",
+     "available_architectures": [
+      "x86_64"
+     ],
+     "compiler_spec_id": "auto-default",
+     "decompiler_jump_loads": true,
+     "function_coordinate_context": {
+      "kind": "native-function-coordinate-context-v1",
+      "mapping_sha256": "55a7964dc0bcdf067484a281c658e6ca8457a49405e0ea9dbd080366ee4c3198",
+      "selected_image": null
+     },
+     "import_mode": "ephemeral-source-immutable",
+     "language_id": "auto-from-header",
+     "loader": "auto-from-header",
+     "loader_relocation_semantics": "volatile-unapplied-relocation-destinations",
+     "no_return_repair": "returning-imports-decoded-return",
+     "process_launch": "inspected-jvm-launch-support",
+     "producer": {
+      "rea_version": "7.0.0",
+      "sources_sha256": "421293b926bfa9813211da076b29f501b53c382db659370dd71c812e1b7b2ead"
+     },
+     "target_format": "elf",
+     "target_kind": "executable"
+    },
+    "provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    }
+   },
+   "authority": "shipped-artifact",
+   "confidence": "observed",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_e4ed0d8c8d0d30cb87575c5c643fd6a4c7b130aa67da5a032986e3864bc670b6",
+   "evidence_links": [
+    "ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a"
+   ],
+   "limitations": [
+    "Only Ghidra-defined string Data is observed; packed or undefined string bytes may be absent. Completeness applies to that inventory, and an empty search does not establish that text is absent from the artifact. If an address is known, use read_bytes and xrefs to inspect bytes and references.",
+    "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values.",
+    "5 session limitations also apply; they are stated once in linked Evidence ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a. Read them with get_evidence_bundle detail records."
+   ],
+   "locations": [],
+   "normalized_result": [],
+   "operation": "search_strings",
+   "parameters": {
+    "pattern": "no-such-string-xyz"
+   },
+   "predicate_type": "rea.analysis",
+   "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.2"
+   },
+   "provider_selection": {
+    "candidates": [
+     {
+      "availability": "available",
+      "provider": {
+       "id": "ghidra",
+       "name": "Ghidra",
+       "version": "12.2"
+      },
+      "rejection_codes": [],
+      "selected": true,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "hopper",
+       "name": "Hopper Disassembler",
+       "version": null
+      },
+      "rejection_codes": [
+       "executable_missing"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "ida",
+       "name": "IDA MCP adapter",
+       "version": "1"
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "kuna",
+       "name": "Kuna",
+       "version": null
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     }
+    ],
+    "selection_source": "auto-single-candidate"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  },
+  {
+   "analysis_profile": {
+    "digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "parameters": {
+     "analysis_options": {
+      "disabled_analyzers": [
+       "Decompiler Parameter ID",
+       "Demangler GNU",
+       "Demangler Microsoft",
+       "Aggressive Instruction Finder",
+       "Windows x86 PE Exception Handling",
+       "Embedded Media",
+       "Non-Returning Functions - Discovered",
+       "Call-Fixup Installer"
+      ]
+     },
+     "analyzer_preset": "ghidra-default+disabled:Decompiler Parameter ID,Demangler GNU,Demangler Microsoft,Aggressive Instruction Finder,Windows x86 PE Exception Handling,Embedded Media,Non-Returning Functions - Discovered,Call-Fixup Installer",
+     "annotation_policy": "atomic-function-entry-metadata",
+     "architecture": "x86_64",
+     "available_architectures": [
+      "x86_64"
+     ],
+     "compiler_spec_id": "auto-default",
+     "decompiler_jump_loads": true,
+     "function_coordinate_context": {
+      "kind": "native-function-coordinate-context-v1",
+      "mapping_sha256": "55a7964dc0bcdf067484a281c658e6ca8457a49405e0ea9dbd080366ee4c3198",
+      "selected_image": null
+     },
+     "import_mode": "ephemeral-source-immutable",
+     "language_id": "auto-from-header",
+     "loader": "auto-from-header",
+     "loader_relocation_semantics": "volatile-unapplied-relocation-destinations",
+     "no_return_repair": "returning-imports-decoded-return",
+     "process_launch": "inspected-jvm-launch-support",
+     "producer": {
+      "rea_version": "7.0.0",
+      "sources_sha256": "421293b926bfa9813211da076b29f501b53c382db659370dd71c812e1b7b2ead"
+     },
+     "target_format": "elf",
+     "target_kind": "executable"
+    },
+    "provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    }
+   },
+   "authority": "shipped-artifact",
+   "confidence": "observed",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_f6cb43eb64a65f2171b063f07d836c9c707c711bc14cbd702bc234a40d64f99f",
+   "evidence_links": [
+    "ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a"
+   ],
+   "limitations": [
+    "Only Ghidra-defined string Data is observed; packed or undefined string bytes may be absent. Completeness applies to that inventory, and an empty search does not establish that text is absent from the artifact. If an address is known, use read_bytes and xrefs to inspect bytes and references.",
+    "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values.",
+    "5 session limitations also apply; they are stated once in linked Evidence ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a. Read them with get_evidence_bundle detail records."
+   ],
+   "locations": [],
+   "normalized_result": [
+    {
+     "address": "0x102004",
+     "string": {
+      "byte_length": 17,
+      "encoding": "US-ASCII",
+      "termination": "present_or_not_required"
+     },
+     "value": "toy-binary-hello"
+    }
+   ],
+   "operation": "search_strings",
+   "parameters": {
+    "pattern": "toy-binary"
+   },
+   "predicate_type": "rea.analysis",
+   "provider": {
+    "id": "ghidra",
+    "name": "Ghidra",
+    "version": "12.2"
+   },
+   "provider_selection": {
+    "candidates": [
+     {
+      "availability": "available",
+      "provider": {
+       "id": "ghidra",
+       "name": "Ghidra",
+       "version": "12.2"
+      },
+      "rejection_codes": [],
+      "selected": true,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "hopper",
+       "name": "Hopper Disassembler",
+       "version": null
+      },
+      "rejection_codes": [
+       "executable_missing"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "ida",
+       "name": "IDA MCP adapter",
+       "version": "1"
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     },
+     {
+      "availability": "unavailable",
+      "provider": {
+       "id": "kuna",
+       "name": "Kuna",
+       "version": null
+      },
+      "rejection_codes": [
+       "not_configured"
+      ],
+      "selected": false,
+      "target_support": "supported"
+     }
+    ],
+    "selection_source": "auto-single-candidate"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  },
+  {
+   "analysis_profile": null,
+   "authority": "shipped-artifact",
+   "confidence": "derived",
+   "environment": null,
+   "evidence_format": 2,
+   "evidence_id": "ev_f8499267dd964b9f8d1feb1156892c6fbe0f5d6f0647e33604b1964168eda6d0",
+   "evidence_links": [
+    "ev_e4ed0d8c8d0d30cb87575c5c643fd6a4c7b130aa67da5a032986e3864bc670b6"
+   ],
+   "limitations": [
+    "5 session limitations also apply; they are stated once in linked Evidence ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a. Read them with get_evidence_bundle detail records.",
+    "Only Ghidra-defined string Data is observed; packed or undefined string bytes may be absent. Completeness applies to that inventory, and an empty search does not establish that text is absent from the artifact. If an address is known, use read_bytes and xrefs to inspect bytes and references.",
+    "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values."
+   ],
+   "locations": [
+    {
+     "kind": "artifact-path",
+     "path": "/srv/toy/toy"
+    }
+   ],
+   "normalized_result": {
+    "artifact": {
+     "path": "/srv/toy/toy",
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "coverage": {
+     "examined": 0,
+     "exhausted": true,
+     "next_offset": null,
+     "status": "complete-within-view",
+     "total": 0
+    },
+    "kind": "summary",
+    "limitations": [
+     "5 session limitations also apply; they are stated once in linked Evidence ev_0c3b66dd10830ec432494ea0f24882d46457bd23b642cdf09adef207748a5a9a. Read them with get_evidence_bundle detail records.",
+     "Only Ghidra-defined string Data is observed; packed or undefined string bytes may be absent. Completeness applies to that inventory, and an empty search does not establish that text is absent from the artifact. If an address is known, use read_bytes and xrefs to inspect bytes and references.",
+     "Regex mode uses Java Pattern semantics. Matcher or compiler stack exhaustion returns a resource constraint without closing the session; literal mode avoids regex recursion and returns complete matching values."
+    ],
+    "parent_digest": "e4ed0d8c8d0d30cb87575c5c643fd6a4c7b130aa67da5a032986e3864bc670b6",
+    "parent_evidence_id": "ev_e4ed0d8c8d0d30cb87575c5c643fd6a4c7b130aa67da5a032986e3864bc670b6",
+    "parent_operation": "search_strings",
+    "source_analysis_profile_digest": "303d0a799f9a490bf926135d3c9f0e55bfbe508f0ed87da0a1a51b7377b32c1c",
+    "source_parameters": {
+     "pattern": "no-such-string-xyz"
+    },
+    "source_provider": {
+     "id": "ghidra",
+     "name": "Ghidra",
+     "version": "12.2"
+    },
+    "summary": {
+     "collection": "strings",
+     "discovery_coverage": "unknown",
+     "row_count": 0,
+     "selectable_fields": [
+      "address",
+      "value",
+      "symbol",
+      "objc_class_label",
+      "procedure",
+      "string",
+      "matched_aliases",
+      "provider_value",
+      "decoding"
+     ]
+    },
+    "unknowns": [
+     "Counts and paging describe the retained provider-reported rows, not complete discovery of every program object. Missing matches do not establish absence outside that observation."
+    ],
+    "view": {
+     "kind": "summary"
+    },
+    "view_digest": "18e421818dffa3921212e68bc23c23689f82a6a33d1d1999c83e517159d7e456"
+   },
+   "operation": "inspect_analysis_view",
+   "parameters": {
+    "parent_evidence_id": "ev_e4ed0d8c8d0d30cb87575c5c643fd6a4c7b130aa67da5a032986e3864bc670b6",
+    "view": {
+     "kind": "summary"
+    }
+   },
+   "predicate_type": "rea.analysis-view",
+   "provider": {
+    "id": "rea-analysis-view",
+    "name": "REA analysis view projection",
+    "version": "1"
+   },
+   "raw_result": null,
+   "relationship_coverage": null,
+   "subject": {
+    "identity": {
+     "architecture": "x86_64",
+     "format": "elf",
+     "kind": "file",
+     "selection": null,
+     "sha256": "b9e978a2b02fbcdae8444eeab169c08a3624a8a2cd621cb6f1393d9b38ae8109"
+    },
+    "local_path": "/srv/toy/toy",
+    "name": "toy"
+   }
+  }
+ ],
+ "scenarios": [],
+ "unknowns": []
+}

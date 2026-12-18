@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""runkit-guard: run COMMAND and stop it when it hangs, runs too long or the machine runs short of memory.
+
+  runkit-guard [--idle-s S] [--max-s S] [--min-free PCT] [--swap-grow-mb MB] [--activity-re ERE] [--helper-cpu P]
+               [--gpu-busy P] [--tsv FILE] [--log FILE] [--grace S] -- COMMAND...
+
+Once per second it samples the process tree of COMMAND (the command and all its descendants) and aborts it with SIGTERM
+(SIGKILL after --grace seconds, default 5) when one of these holds:
+  - IDLE   the tree used less than 2 % CPU for more than --idle-s seconds in a row (a hung tool, a deadlock, an idle
+           server holding a lock). Off when --idle-s is 0 (default). Work done on the job's behalf OUTSIDE its tree
+           counts as activity, so a job waiting for a helper service is not "idle":
+             --activity-re ERE   processes whose command name matches (summed %CPU >= --helper-cpu, default 20), e.g.
+                                 "MTLCompilerService" for a program that compiles shaders (its own CPU is ~0 while the
+                                 system compiler service works for it);
+             --gpu-busy P        GPU device utilisation (ioreg, macOS) >= P % counts too (default 5; 0 = ignore).
+  - TIME   the command has run longer than --max-s seconds (default 0 = no limit).
+  - MEMORY system free memory below --min-free % (macOS memory_pressure) or swap grown by more than --swap-grow-mb since
+           the start, for 3 samples in a row (defaults: 0 = off).
+  - WIRED  --wired-guard: wired memory leaves less than the runtime floor unwired, or available memory is under its floor
+           (lib/runkit_mem.py: MPK_RUNKIT_MEMGUARD_*), 2 samples in a row, sampled every poll_ms (default 250 ms). Wired memory
+           cannot be paged out: a GPU job that wires too much panics the machine (kernel watchdog) however healthy swap is.
+           Exit 76. Test hook: MPK_RUNKIT_MEM_FAKE / MPK_RUNKIT_MEM_FAKE_FILE.
+Output: one line "RUNKIT-GUARD abort ... reason" when it fires, and a summary line at the end
+  RUNKIT-GUARD cpu_p50=.. samples=.. aborted=0|1   (also appended to --log).
+--tsv FILE writes one row per sample: t_s rss_mb cpu_pct helper_cpu gpu free_pct.
+Exit code: the command's own; 97 when the guard aborted it (idle, time or memory); 76 for the wired guard.
+Test hook: MPK_RUNKIT_GUARD_FREE_FILE=F reads the free-memory percentage from the first line of F."""
+import argparse, os, re, signal, subprocess, sys, threading, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_mem
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+
+def tree(root):
+    """-> (pids, rss_kb, cpu_seconds) of root and all descendants."""
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,time="], capture_output=True, text=True).stdout.splitlines()
+    rows = {}
+    for l in out:
+        f = l.split()
+        if len(f) == 4 and f[0].isdigit():
+            rows[int(f[0])] = (int(f[1]), int(f[2]), secs(f[3]))
+    inn = {root}
+    changed = True
+    while changed:
+        changed = False
+        for p, (pp, _, _) in rows.items():
+            if p not in inn and pp in inn:
+                inn.add(p); changed = True
+    live = [p for p in inn if p in rows]
+    return live, sum(rows[p][1] for p in live), sum(rows[p][2] for p in live)
+
+def secs(t):
+    d = 0
+    if "-" in t:
+        d, t = t.split("-", 1)
+    v = 0.0
+    for x in t.split(":"):
+        v = v * 60 + float(x)
+    return v + int(d) * 86400
+
+def helper_cpu(rx):
+    if not rx:
+        return 0.0
+    # macOS: `comm` is the program path; Linux: `comm` is the kernel's 15-character name, so match the first word of the command line
+    linux = sys.platform.startswith("linux")
+    out = subprocess.run(["ps", "-Ao", "pcpu=,args=" if linux else "pcpu=,comm="], capture_output=True, text=True).stdout.splitlines()
+    s = 0.0
+    for l in out:
+        p, _, c = l.strip().partition(" ")
+        if linux:
+            c = c.strip().split(" ")[0]
+        try:
+            if re.search(rx, c):
+                s += float(p)
+        except ValueError:
+            pass
+    return s
+
+def gpu_busy():
+    try:
+        o = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    m = re.search(r'"Device Utilization %"=(\d+)', o)
+    return int(m.group(1)) if m else 0
+
+def free_pct():
+    f = os.environ.get("MPK_RUNKIT_GUARD_FREE_FILE")
+    if f:
+        try:
+            return int(open(f).readline().strip())
+        except (OSError, ValueError):
+            return 100
+    try:
+        o = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 100
+    m = re.search(r"free percentage:\s*(\d+)", o)
+    return int(m.group(1)) if m else 100
+
+def swap_used_mb():
+    try:
+        o = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    m = re.search(r"used = ([\d.]+)M", o)
+    return int(float(m.group(1))) if m else 0
+
+def wired_watch(p, a, out):
+    """WIRED guard: every poll_ms, stop the command when wired memory leaves too little unwired (2 samples in a row)."""
+    st = runkit_mem.settings(); bad = 0
+    while p.poll() is None:
+        time.sleep(st["poll_ms"] / 1000.0)
+        why = runkit_mem.runtime_low(runkit_mem.snapshot(), st)
+        bad = bad + 1 if why else 0
+        if bad >= 2:
+            out["reason"] = why
+            line = "RUNKIT-GUARD abort wired: %s (SIGTERM, exit %d)" % (why, runkit_mem.EXIT_ABORT)
+            print(line, file=sys.stderr)
+            if a.log:
+                open(a.log, "a").write(time.strftime("%F %T ") + line + "\n")
+            pids = tree(p.pid)[0]
+            for q in pids:
+                try: os.kill(q, signal.SIGTERM)
+                except OSError: pass
+            try:
+                p.wait(timeout=a.grace)
+            except subprocess.TimeoutExpired:
+                for q in tree(p.pid)[0]:
+                    try: os.kill(q, signal.SIGKILL)
+                    except OSError: pass
+            return
+
+def main():
+    argv = sys.argv[1:]
+    if "--" not in argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    i = argv.index("--"); opts, prog = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--idle-s", type=float, default=0)
+    ap.add_argument("--max-s", type=float, default=0)
+    ap.add_argument("--min-free", type=float, default=0)
+    ap.add_argument("--swap-grow-mb", type=float, default=0)
+    ap.add_argument("--activity-re", default="")
+    ap.add_argument("--helper-cpu", type=float, default=20)
+    ap.add_argument("--gpu-busy", type=float, default=5)
+    ap.add_argument("--grace", type=float, default=5)
+    ap.add_argument("--wired-guard", action="store_true")
+    ap.add_argument("--tsv"); ap.add_argument("--log")
+    a = ap.parse_args(opts)
+    if not prog:
+        print(__doc__); return 2
+    p = subprocess.Popen(prog)
+    wired = {"reason": ""}
+    if a.wired_guard:
+        threading.Thread(target=wired_watch, args=(p, a, wired), daemon=True).start()
+    t0 = time.time(); prev_cpu = None; prev_t = t0; idle = 0; bad = 0; reason = ""; cpus = []; n = 0
+    swap0 = swap_used_mb() if a.swap_grow_mb else 0
+    tsv = open(a.tsv, "w") if a.tsv else None
+    if tsv:
+        tsv.write("t_s\trss_mb\tcpu_pct\thelper_cpu\tgpu\tfree_pct\n")
+    while p.poll() is None:
+        time.sleep(1)
+        if p.poll() is not None:
+            break
+        now = time.time()
+        pids, rss, cs = tree(p.pid)
+        cpu = 0.0
+        if prev_cpu is not None and now > prev_t:
+            cpu = max(0.0, 100.0 * (cs - prev_cpu) / (now - prev_t))
+        prev_cpu, prev_t = cs, now
+        hc = helper_cpu(a.activity_re); gb = gpu_busy() if (a.idle_s and a.gpu_busy) else 0
+        fr = free_pct() if (a.min_free or tsv) else 100
+        n += 1; cpus.append(cpu)
+        if tsv:
+            tsv.write("%.1f\t%.0f\t%.0f\t%.0f\t%d\t%d\n" % (now - t0, rss / 1024, cpu, hc, gb, fr)); tsv.flush()
+        if a.idle_s:
+            active = cpu >= 2 or (a.activity_re and hc >= a.helper_cpu) or (a.gpu_busy and gb >= a.gpu_busy)
+            idle = 0 if active else idle + 1
+            if idle > a.idle_s:
+                reason = "job idle (<2 %% CPU, no helper activity) for %gs (hung tool, deadlock or idle server)" % a.idle_s
+        if a.max_s and now - t0 > a.max_s:
+            reason = "wall-clock limit %gs exceeded" % a.max_s
+        if a.min_free or a.swap_grow_mb:
+            grow = swap_used_mb() - swap0 if a.swap_grow_mb else 0
+            bad = bad + 1 if ((a.min_free and fr < a.min_free) or (a.swap_grow_mb and grow > a.swap_grow_mb)) else 0
+            if bad >= 3:
+                reason = "memory: free %d%% (< %g%%) or swap grew %d MB (> %g MB) for 3 samples" % (fr, a.min_free, grow, a.swap_grow_mb)
+        if reason:
+            line = "RUNKIT-GUARD abort %s: SIGTERM pids %s at t=%.0fs" % (reason, " ".join(map(str, pids[:8])), now - t0)
+            print(line, file=sys.stderr)
+            if a.log:
+                open(a.log, "a").write(time.strftime("%F %T ") + line + "\n")
+            for q in pids:
+                try: os.kill(q, signal.SIGTERM)
+                except OSError: pass
+            try:
+                p.wait(timeout=a.grace)
+            except subprocess.TimeoutExpired:
+                for q in tree(p.pid)[0]:
+                    try: os.kill(q, signal.SIGKILL)
+                    except OSError: pass
+                p.wait()
+            break
+    rc = p.wait()
+    cpus.sort()
+    summ = "RUNKIT-GUARD cpu_p50=%d%% samples=%d aborted=%d" % (cpus[len(cpus) // 2] if cpus else 0, n, 1 if reason else 0)
+    print(summ, file=sys.stderr)
+    if a.log:
+        open(a.log, "a").write(time.strftime("%F %T ") + summ + "\n")
+    if wired["reason"]:
+        return runkit_mem.EXIT_ABORT
+    return 97 if reason else rc
+
+sys.exit(main())

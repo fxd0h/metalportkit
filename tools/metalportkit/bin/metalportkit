@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""metalportkit: the umbrella command.
+
+  metalportkit doctor [--json] [--prefix DIR]   check every dependency, version and installed tool; say how to fix
+  metalportkit version
+
+doctor ends with `DOCTOR verdict=PASS|WARN|FAIL ok=N warn=N fail=N`. Exit 0 for PASS and WARN, 1 for FAIL
+(something required is missing), 2 for usage."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+VERSION = "0.1.0"
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "lib"))
+import mpk_exit  # noqa: E402
+
+MAC = sys.platform == "darwin"
+BINS = ["labfarm", "framediff", "revfacts", "runkit-compare", "runkit-speed-gate", "runkit-budget-gate", "ringtrace-read.py", "metalportkit"]
+RUST_BINS = ["ringtrace-collect", "ringtrace-bench", "cachekey-gate"]
+
+
+def ver(s):
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", s or "")
+    return tuple(int(x or 0) for x in m.groups()) if m else (0, 0, 0)
+
+
+def run(cmd):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def msrv():
+    try:
+        for line in open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8"):
+            m = re.match(r'\s*rust-version\s*=\s*"([\d.]+)"', line)
+            if m:
+                return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def checks(prefix):
+    for d in ("/opt/homebrew/bin", "/usr/local/bin"):  # often missing from non-interactive PATHs: look there last
+        if os.path.isdir(d) and d not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + d
+    out = []  # (status, name, detail, fix)
+
+    def add(status, name, detail, fix=""):
+        out.append((status, name, detail, fix))
+
+    plat = "%s %s" % (sys.platform, os.uname().machine)
+    if MAC and os.uname().machine == "arm64":
+        add("ok", "platform", plat)
+    elif MAC:
+        add("warn", "platform", plat + ": Apple Silicon is the target; Intel builds are not tested")
+    elif sys.platform.startswith("linux"):
+        add("ok", "platform", plat + " (the platform-neutral crates and the tools; no Metal)")
+    else:
+        add("fail", "platform", plat, "supported: macOS (Apple Silicon) and Linux")
+
+    v = sys.version_info
+    pv = "%d.%d.%d" % v[:3]
+    if v >= (3, 9):
+        add("ok", "python", "%s at %s" % (pv, sys.executable))
+    else:
+        add("fail", "python", pv + " is older than 3.9", "macOS: brew install python@3.12 ; Linux: apt install python3 python3-venv")
+    private = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    if private:
+        add("ok", "venv", "running inside a private venv: " + sys.prefix)
+    else:
+        add("warn", "venv", "running on a system Python (the installed commands use the venv; this run does not)",
+            "run install.sh again to create the private venv")
+    try:
+        import numpy
+        add("ok", "numpy", numpy.__version__ + " (framediff pictures, ringtrace-read)")
+    except ImportError:
+        add("fail", "numpy", "not importable from this Python", "install.sh installs it in the venv; or: python3 -m pip install -r tools/requirements.txt")
+
+    z = shutil.which("zstd")
+    if z:
+        add("ok", "zstd", run([z, "--version"])[1].split("\n")[0] or z)
+    else:
+        add("fail", "zstd", "not found (ringtrace-read and the collector's files need it)",
+            "macOS: brew install zstd ; Linux: apt install zstd (or dnf install zstd)")
+
+    cargo, rustc = shutil.which("cargo"), shutil.which("rustc")
+    need = msrv()
+    if cargo and rustc:
+        have = run([rustc, "--version"])[1]
+        if need and ver(have) < ver(need):
+            add("fail", "rust", "%s is older than the workspace rust-version %s" % (have, need), "rustup update stable")
+        else:
+            add("ok", "rust", "%s (needs >= %s)" % (have, need or "?"))
+    else:
+        add("fail", "rust", "cargo/rustc not found", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal   (install.sh offers this)")
+
+    if MAC:
+        rc, p = run(["xcode-select", "-p"])
+        if rc == 0:
+            add("ok", "xcode-tools", p)
+        else:
+            add("fail", "xcode-tools", "command line tools not installed (the Rust linker needs them)", "xcode-select --install")
+        rc, p = run(["xcrun", "--find", "metal"])
+        if rc == 0:
+            add("ok", "metal-compiler", p)
+        else:
+            add("warn", "metal-compiler", "no `metal` compiler (only needed to build Metal shaders, not for these tools)",
+                "install Xcode, then: xcodebuild -downloadComponent MetalToolchain")
+    else:
+        cc = shutil.which("cc") or shutil.which("gcc")
+        if cc:
+            add("ok", "c-compiler", cc)
+        else:
+            add("fail", "c-compiler", "cc not found (the Rust linker needs it)", "apt install build-essential ; dnf groupinstall 'Development Tools'")
+
+    add("ok" if shutil.which("git") else "warn", "git", shutil.which("git") or "not found (needed to fetch updates)", "" if shutil.which("git") else "install git")
+
+    path = os.pathsep.join([os.path.join(prefix, "bin"), os.environ.get("PATH", "")])
+    missing = [b for b in BINS + RUST_BINS if not shutil.which(b, path=path)]
+    if not missing:
+        add("ok", "installed-tools", "%d commands found in %s/bin or PATH" % (len(BINS) + len(RUST_BINS), prefix))
+    else:
+        add("warn", "installed-tools", "not found: " + " ".join(missing), "run install.sh (prefix %s)" % prefix)
+    if os.path.join(prefix, "bin") not in os.environ.get("PATH", "").split(os.pathsep):
+        add("warn", "path", "%s/bin is not on PATH" % prefix, 'add to your shell profile: export PATH="%s/bin:$PATH"' % prefix)
+
+    home = os.path.expanduser(os.environ.get("MPK_HOME", "~/.metalportkit"))
+    cands = [os.environ.get("MPK_CONFIG"), "metalportkit.toml", os.path.join(home, "metalportkit.toml")]
+    found = next((c for c in cands if c and os.path.isfile(c)), None)
+    if found:
+        # read it with THIS Python: tomllib (3.11+), tomli, or the shared subset parser (3.9/3.10)
+        import mpk_config
+        try:
+            t = mpk_config.parse_file(found)
+            add("ok", "config", "%s (%d tables, read by Python %d.%d)" % (os.path.abspath(found), len(t), sys.version_info[0], sys.version_info[1]))
+        except SystemExit as e:
+            add("fail", "config", str(e), "use Python >= 3.11, or pip install tomli, or keep the file to [tables], one-line strings, arrays")
+    else:
+        add("warn", "config", "no metalportkit.toml (defaults apply)", "install.sh writes %s/metalportkit.toml; or copy tools/metalportkit/metalportkit.default.toml" % home)
+
+    rv = shutil.which("revfacts", path=path)
+    if rv:
+        rc, o = run([rv, "rea-check"])
+        add("ok" if rc == 0 else "warn", "rea (optional)", o.split("\n")[0] if o else ("present" if rc == 0 else "not detected"),
+            "" if rc == 0 else "only needed for `revfacts import-rea`; see tools/revfacts/README.md")
+    else:
+        add("warn", "rea (optional)", "revfacts not installed, cannot check")
+    return out
+
+
+def doctor(argv):
+    prefix = os.path.expanduser("~/.local")
+    js = False
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--json":
+            js = True
+        elif argv[i] == "--prefix" and i + 1 < len(argv):
+            i += 1
+            prefix = os.path.expanduser(argv[i])
+        else:
+            sys.stderr.write("metalportkit: unknown argument %s\n" % argv[i])
+            return mpk_exit.USAGE
+        i += 1
+    res = checks(prefix)
+    n = {"ok": 0, "warn": 0, "fail": 0}
+    for s, name, detail, fix in res:
+        n[s] += 1
+        if js:
+            print(json.dumps({"format": "mpk.doctor", "version": 1, "status": s, "check": name, "detail": detail, "fix": fix}))
+        else:
+            print("%-5s %s: %s" % (s.upper() if s == "fail" else s, name, detail))
+            if fix and s != "ok":
+                print("      fix: " + fix)
+    verdict = "FAIL" if n["fail"] else ("WARN" if n["warn"] else "PASS")
+    print("DOCTOR verdict=%s ok=%d warn=%d fail=%d" % (verdict, n["ok"], n["warn"], n["fail"]))
+    return mpk_exit.NEGATIVE if n["fail"] else mpk_exit.OK
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if argv[0] == "--version" or argv[0] == "version":
+        print("metalportkit " + VERSION)
+        return 0
+    if argv[0] == "doctor":
+        return doctor(argv[1:])
+    sys.stderr.write("metalportkit: unknown command %s (try --help)\n" % argv[0])
+    return mpk_exit.USAGE
+
+
+sys.exit(main(sys.argv[1:]))

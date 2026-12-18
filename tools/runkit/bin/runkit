@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""runkit: job handling that cannot silently fail.
+
+  runkit start  [options] -- CMD...   run CMD in the background as a registered job (returns once running or queued)
+  runkit wait   --pid N | --done FILE | --job ID [--timeout S]     the only way to wait (never `pgrep -f` in a loop)
+  runkit jobs   [--all] [--json] [--ack-lost]                      queued / running / lost / finished
+  runkit jobs relaunch ID                                          run a job again from its RECORDED command, cwd and env
+  runkit build  ...   DEPRECATED: forwards to `labfarm build` (routing + verified artefacts)
+  runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
+  runkit run    [options] -- CMD...   same as runkit-heavy (foreground, registered)
+  runkit running --name N [--args RE]   is program N running? by argv[0] basename, never by command text
+Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_jobs as J
+
+DOCTOR_USAGE = """runkit doctor [--scripts PATH...] [--strict]
+  Without --scripts: check that the registry and locks work here (state dir writable, flock, ps).
+  --scripts PATH  lint shell scripts under PATH (a file or a directory) for waits that match their own command line
+                  (RK001 pgrep -f in a loop, RK002 pgrep -f inside sh -c / ssh text, RK003 ps|grep in a loop,
+                  RK004 pgrep -f as an "is it running" test).
+  --strict        warnings count as errors.   Exit 0 clean | 1 findings | 3 path missing.   Last line: DOCTOR ...
+"""
+
+
+def doctor(argv):
+    paths, strict, i = [], False, 0
+    scripts = False
+    while i < len(argv):
+        if argv[i] == "--scripts":
+            scripts = True
+            i += 1
+            while i < len(argv) and not argv[i].startswith("--"):
+                paths.append(argv[i])
+                i += 1
+            continue
+        if argv[i] == "--strict":
+            strict = True
+        elif argv[i] in ("-h", "--help"):
+            sys.stdout.write(DOCTOR_USAGE)
+            return 0
+        else:
+            sys.stderr.write(DOCTOR_USAGE)
+            return 2
+        i += 1
+    if scripts:
+        if not paths:
+            sys.stderr.write(DOCTOR_USAGE)
+            return 2
+        import runkit_lint
+        return runkit_lint.run(paths, strict)
+    import fcntl, tempfile
+    bad = 0
+    try:
+        d = J.jobs_dir()
+        probe = os.path.join(d, ".doctor-%d" % os.getpid())
+        open(probe, "w").close()
+        os.unlink(probe)
+        print("ok   state dir writable: %s" % d)
+    except OSError as e:
+        print("FAIL state dir: %s" % e)
+        bad += 1
+    try:
+        fd = os.open(os.path.join(J.jobs_dir(), ".doctor-lock-%d" % os.getpid()), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.close(fd)
+        os.unlink(os.path.join(J.jobs_dir(), ".doctor-lock-%d" % os.getpid()))
+        print("ok   flock works")
+    except OSError as e:
+        print("FAIL flock: %s" % e)
+        bad += 1
+    try:
+        n = len(J.ps_rows())
+        print("ok   ps works (%d processes)" % n)
+    except OSError as e:
+        print("FAIL ps: %s" % e)
+        bad += 1
+    print("DOCTOR self verdict=%s" % ("FAIL" if bad else "CLEAN"))
+    return 1 if bad else 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        sys.stdout.write(__doc__ + "\n")
+        return 0 if len(argv) >= 2 else 2
+    c, rest = argv[1], argv[2:]
+    if c == "start":
+        return J.cmd_start(rest)
+    if c == "wait":
+        return J.cmd_wait(rest)
+    if c == "jobs":
+        return J.cmd_jobs(rest)
+    if c == "build":
+        # Moved to labfarm (placing work on machines is labfarm's job, ARCHITECTURE.md 2). Forwarded as a process.
+        lf = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "labfarm", "bin", "labfarm"))
+        if not os.path.exists(lf):
+            import shutil
+            lf = shutil.which("labfarm") or ""
+        if not lf:
+            sys.stderr.write("runkit: build moved to `labfarm build`, and labfarm is not installed\n")
+            return 4
+        sys.stderr.write("runkit: `runkit build` is deprecated: use `labfarm build` (forwarding)\n")
+        return subprocess.call([sys.executable, lf, "build"] + rest)
+    if c == "doctor":
+        return doctor(rest)
+    if c == "running":
+        return J.cmd_running(rest)
+    if c == "run":
+        return J.cmd_heavy(rest, "runkit: ")
+    sys.stderr.write("runkit: unknown command %s\n%s\n" % (c, __doc__))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

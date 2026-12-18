@@ -1,0 +1,78 @@
+# labfarm settings: merge these tables into metalportkit.toml ($MPK_CONFIG, ./metalportkit.toml or $MPK_HOME/metalportkit.toml).
+# Environment MPK_LABFARM_<SECTION>_<KEY> overrides a key. Machines are listed in priority order (used by `pick`).
+
+[labfarm]
+# ssh_bin = "ssh"                    # a command line; the selftest points it at a shim that simulates ssh with localhost
+
+[labfarm.machines.main]                       # the box that runs measured jobs; builds only when idle
+transport = "local"
+roles = ["timing", "build"]
+allow = ["timing", "build", "test"]  # kinds of job that may run here; "*" = anything
+root = "~/farm-work"                 # work dir; labfarm keeps its locks and job registry in <root>/.labfarm
+cores = 16
+ram_gb = 64
+gpu = "integrated"
+disk_floor_gb = 20                   # `run` refuses below this
+slots = 1                            # concurrent jobs started through labfarm (one lock dir per slot)
+nice = 10
+jobs_env = ["CARGO_BUILD_JOBS"]      # variables set to the job count chosen from free memory
+jobs_by_free_mem = [[60, 10], [40, 6], [0, 4]]   # [min free memory %, jobs], first match wins
+max_jobs = 10
+pausable = true                      # false: `labfarm pause` skips this machine (stopped jobs hold their slot lock)
+# runkit_bin = "runkit-timing"       # path of runkit-timing on this machine; jobs wait for timing runs and can be paused through it
+# timing_dir = ""                    # runkit timing state dir on this machine (default: runkit's own)
+
+[labfarm.machines.helper]                     # a second box over ssh
+host = "helper"                      # ssh alias
+ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+roles = ["build", "test"]
+allow = ["build", "test"]
+deny = ["timing"]
+root = "/srv/farm-work"
+cores = 12
+ram_gb = 24
+disk_floor_gb = 15
+slots = 1
+nice = 19
+max_jobs = 4
+jobs_by_free_mem = [[60, 4], [0, 2]]
+
+[labfarm.machines.cpu]
+host = "cpu-box"
+roles = ["cpu"]
+allow = ["translate", "ci", "test"]
+root = "/srv/farm-work"
+disk_floor_gb = 15
+idle_exempt = false
+
+[labfarm.sync]                               # worktree sync used by `run --src`
+exclude = [".git/", "target/", "*.o"]
+delete = true                        # delete files removed from the source (the excluded ones are kept)
+
+[labfarm.ci]                                 # `ci once|watch`: build the newest branch heads of a CI clone
+repo = "~/farm-ci/src"               # the CI's OWN clone (it is checked out detached)
+remote = "origin"
+branches = ["main", "release*"]
+build_cmd = "make artefacts"         # env: MPK_LABFARM_SHA MPK_LABFARM_REF MPK_LABFARM_KEY MPK_LABFARM_ARTEFACT_DIR
+key_cmd = ""                         # optional: prints the artefact key for the checked-out commit; default = first 12 chars of the sha
+artefacts = "~/farm-ci/artefacts"    # one directory per key
+keep = 3                             # newest keys that stay; the rest is moved to the discard dir
+protect_file = ""                    # TSV whose first column lists keys that must never be rotated (header row first); unreadable = nothing moves
+discard_days = 2                     # discard entries older than this are deleted
+rotate_floor_gb = 25                 # below this free space the oldest discard entries go first
+fail_floor_gb = 20                   # below this a build is skipped and logged as skipped-disk
+max_per_pass = 1
+interval = 120
+
+[labfarm.coord]                              # plain TSV files shared by agents
+# claims = "~/.labfarm/claims.tsv"
+# batch = "~/.labfarm/batch-next.tsv"
+# pending = "~/.labfarm/pending-jobs.tsv"   # managed by runkit-pending
+# tasks = "~/.labfarm/next-tasks.tsv"
+default_ttl = 21600
+
+[labfarm.idle]
+min_seconds = 60                     # a machine must stay idle this long
+max_load_per_core = 0.25
+poll = 30
+hook = ""                            # run when a machine becomes idle; env MPK_LABFARM_IDLE_HOST, MPK_LABFARM_IDLE_ROLES, MPK_LABFARM_NEXT_TASK

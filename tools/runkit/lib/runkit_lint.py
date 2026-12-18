@@ -1,0 +1,145 @@
+"""runkit doctor --scripts: find shell code whose wait can never end because it matches its own command line.
+
+Why this exists. `while pgrep -f X; do sleep 5; done` waits for "some process whose command line contains X", not for the
+process you meant. The loop's own shell (procps pgrep excludes only itself, so `bash -c '... X ...'`, `ssh host '... X ...'`
+and a script named after X match), a launcher or wrapper (`nohup`, `ssh`, a supervisor whose arguments carry X) and an
+unrelated job with X in its arguments all keep it true, so the loop never ends or ends at the wrong time. macOS pgrep
+skips its ancestors, which hides the problem there and shows it on Linux and through wrappers. The same holds for
+`ps | grep X | grep -v grep` loops written without the bracket trick. `runkit wait --pid|--done|--job` names the
+process, file or job, has no pattern, and cannot match itself.
+
+Rules (suppress one line with a trailing `# runkit-lint: ok`):
+  RK001 error  pgrep/pkill with -f (also -fl, -af, --full) inside a while/until/for loop
+  RK002 error  pgrep/pkill with -f inside the quoted argument of `sh -c`, `bash -c`, `ssh HOST ...`, `nohup`, `eval`:
+               that process's own command line contains the pattern
+  RK003 warn   `ps ... | grep PATTERN` inside a loop, where PATTERN is not written as [p]attern
+"""
+import os, re, sys
+
+PGREP = re.compile(r"(?<![\w-])(?:pgrep|pkill)\b(?=[^;&|)\n]*?\s(?:-[A-Za-z]*f[A-Za-z]*|--full)(?:\s|$))")
+OPEN = re.compile(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:while|until|for)\b")
+CLOSE = re.compile(r"(?:^|[;&|)]|\bdo\b)\s*done\b")
+INLINE = re.compile(r"""(?:\b(?:ba|z|da|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\b|\bssh\b|\bnohup\b|\beval\b)[^\n]*?(['"])(?P<body>.*?)\1""")
+PSGREP = re.compile(r"\bps\b[^|;\n]*\|\s*grep\s+(?:-\S+\s+)*(?P<pat>[^\s|;)]+)")
+SKIP_DIRS = {".git", "node_modules", "target", "scratch", "__pycache__", ".venv", "venv", "build"}
+EXTS = (".sh", ".bash", ".zsh", ".ksh", ".command")
+
+
+# RK004: a pgrep -f used as a yes/no "is it running" test (if / ! / && / || / >/dev/null), not a pid listing piped on.
+LIVENESS = re.compile(r"(\bif\s+!?\s*|\bwhile\s+!?\s*|\buntil\s+!?\s*|!\s*|&&\s*|\|\|\s*|\{\s*)$")
+LIVENESS_AFTER = re.compile(r"^[^|]*?(&&|\|\||;\s*then|\}\s*)")
+
+
+def is_shell(path):
+    if path.endswith(EXTS):
+        return True
+    if os.path.splitext(path)[1]:
+        return False
+    try:
+        with open(path, "rb") as f:
+            head = f.readline(200)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and re.search(rb"\b(ba|z|da|k)?sh\b", head) is not None
+
+
+def files(root):
+    if os.path.isfile(root):
+        yield root
+        return
+    for d, dirs, fs in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
+        for fn in sorted(fs):
+            p = os.path.join(d, fn)
+            if os.path.getsize(p) < 2000000 and is_shell(p):
+                yield p
+
+
+def strip_comment(l):
+    out, q = [], None
+    for i, c in enumerate(l):
+        if q:
+            if c == q:
+                q = None
+        elif c in "'\"":
+            q = c
+        elif c == "#" and (i == 0 or l[i - 1] in " \t;"):
+            break
+        out.append(c)
+    return "".join(out)
+
+
+def blank_quotes(l):
+    """The line with the inside of '...' and "..." replaced by spaces (a `while` in a perl one-liner is not a loop)."""
+    out, q = [], None
+    for c in l:
+        if q:
+            out.append(" ")
+            if c == q:
+                q = None
+                out[-1] = c
+        else:
+            out.append(c)
+            if c in "'\"":
+                q = c
+    return "".join(out)
+
+
+def lint_text(text):
+    """-> list of (line_no, severity, rule, message)."""
+    found, depth = [], 0
+    for n, raw in enumerate(text.splitlines(), 1):
+        if "runkit-lint: ok" in raw:
+            continue
+        l = strip_comment(raw)
+        if not l.strip():
+            continue
+        lb = blank_quotes(l)
+        opens = len(OPEN.findall(lb))
+        closes = len(CLOSE.findall(lb))
+        pm = PGREP.search(l)
+        # a loop only counts when it opens before the pgrep on the line (`pgrep ... | while read` is not in the loop)
+        inloop = depth + len(OPEN.findall(lb[:pm.start()] if pm else lb)) > 0
+        if pm:
+            m = INLINE.search(l)
+            if m and PGREP.search(m.group("body")):
+                found.append((n, "error", "RK002", "pgrep -f inside `sh -c`/ssh/nohup/eval text: that process's own command "
+                              "line contains the pattern, so it matches itself. Use `runkit wait --pid/--done/--job`."))
+            elif inloop:
+                found.append((n, "error", "RK001", "pgrep -f in a loop: if this script runs from a command line that contains "
+                              "the pattern (bash -c, ssh, a script named after it) the loop never ends. Use `runkit wait`."))
+            elif lb[pm.start():pm.start() + 5] == "pgrep" and (LIVENESS.search(l[:pm.start()]) or LIVENESS_AFTER.match(l[pm.end():]) or re.search(r">\s*/dev/null|\s-q\b", l[pm.end():].split("|")[0])):
+                found.append((n, "error", "RK004", "pgrep -f as an 'is it running' test: it matches ANY process whose command line "
+                              "contains the text, including an agent's or a user's shell that only mentions it, so the test says "
+                              "'running' when nothing runs. Use `runkit running --name N [--args RE]` (argv[0] basename)."))
+        if depth + opens > 0:
+            m = PSGREP.search(l)
+            if m and not re.match(r"\[.\]", m.group("pat").strip("'\"")) and "grep -v grep" not in l:
+                found.append((n, "warn", "RK003", "`ps | grep %s` in a loop matches the grep itself; use [x]pattern or "
+                              "`runkit wait`." % m.group("pat")))
+        depth = max(0, depth + opens - closes)
+    return found
+
+
+def run(roots, strict=False):
+    nf = ne = nw = 0
+    for root in roots:
+        if not os.path.exists(root):
+            sys.stderr.write("runkit doctor: no such path: %s\n" % root)
+            return 3
+        for p in files(root):
+            nf += 1
+            try:
+                text = open(p, errors="replace").read()
+            except OSError:
+                continue
+            for n, sev, rule, msg in lint_text(text):
+                if strict and sev == "warn":
+                    sev = "error"
+                print("%s:%d: %s %s %s" % (p, n, sev.upper(), rule, msg))
+                if sev == "error":
+                    ne += 1
+                else:
+                    nw += 1
+    print("DOCTOR scripts verdict=%s files=%d errors=%d warnings=%d" % ("FAIL" if ne else "CLEAN", nf, ne, nw))
+    return 1 if ne else 0

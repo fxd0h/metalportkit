@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copy, edit the paths, then: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist -->
+<plist version="1.0"><dict>
+<key>Label</key><string>local.runkit-lock-watchdog</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/bin/python3</string><string>/path/to/runkit/lib/runkit_lock.py</string><string>watchdog</string>
+  <string>--dir</string><string>/path/to/locks</string>
+  <string>--alert</string><string>/path/to/ALERTS.txt</string>
+</array>
+<key>StartInterval</key><integer>120</integer>
+<key>RunAtLoad</key><true/>
+<key>StandardErrorPath</key><string>/path/to/locks/watchdog.err</string>
+</dict></plist>

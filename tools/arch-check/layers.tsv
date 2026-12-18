@@ -1,0 +1,20 @@
+# mpk.layers 1
+crate	comp	layer	role	externals
+mpk-base	mpk	0	lib
+ringtrace	ringtrace	0	lib	libc
+probejack	probejack	1	lib	libc
+framediff	framediff	2	lib
+framediff-metal	framediff	2	lib	objc2,objc2-foundation,objc2-metal,block2
+metalbits	metalbits	2	lib	libc,objc2,objc2-foundation,objc2-metal,block2
+siltune	siltune	2	lib	libc
+cachekey	cachekey	2	lib
+inputtape	inputtape	2	lib
+inputtape-macos	inputtape	2	lib	objc2,objc2-foundation,objc2-game-controller
+rdna2-decode	rdna2	3	lib
+rdna2-oracle	rdna2	3	lib
+revfacts	revfacts	3	lib	*
+ringtrace-tools	ringtrace	4	tools	libc,zstd
+framediff-tools	framediff	4	tools	*
+revfacts-tools	revfacts	4	tools	*
+inputtape-tools	inputtape	4	tools	*
+cachekey-tools	cachekey	4	tools

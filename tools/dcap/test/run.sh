@@ -1,0 +1,83 @@
+#!/bin/sh
+# Unit test of dcap (capture + replay) with a synthetic program, on this Mac's GPU:  tools/dcap/test/run.sh WORK_DIR
+# Checks: capture of dispatch 2 (direct) and of an indirect dispatch; replay MATCH of both; positive controls: a changed
+# input byte gives MISMATCH, the captured after state differs from the before state (the capture is at the dispatch),
+# a 1-ulp candidate gives ulp 1 and not EQUAL, the same program as candidate gives EQUAL; timing n=20.
+set -e
+work="$1"; [ -n "$work" ] || { echo "usage: $0 WORK_DIR" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+rm_free() { [ -e "$1" ] && mv "$1" "$1.old.$$" || true; }   # no rm: move aside
+rm_free "$work/bundles"
+mkdir -p "$work/bundles"
+"$here/../build.sh" "$work/bin" >/dev/null
+"$work/bin/dcap-synthetic" "$work/bundles" "$here/kernel.metal"
+# Exit while bundles are pending: with the exit wait both get manifest.json; with DCAP_EXIT_WAIT_S=0 (control) not both.
+for mode in wait nowait; do
+  rm_free "$work/exit-$mode"; mkdir -p "$work/exit-$mode"
+  if [ $mode = wait ]; then DCAP_TEST_EXIT_EARLY=1 "$work/bin/dcap-synthetic" "$work/exit-$mode" "$here/kernel.metal" 2>/dev/null
+  else DCAP_TEST_EXIT_EARLY=1 DCAP_EXIT_WAIT_S=0 "$work/bin/dcap-synthetic" "$work/exit-$mode" "$here/kernel.metal" 2>/dev/null; fi
+  eval "man_$mode=$(find "$work/exit-$mode" -name manifest.json | wc -l | tr -d ' ')"
+done
+# Empty indirect dispatch: not written (empty.txt), group re-armed, next dispatch captured and replayable.
+rm_free "$work/empty"; mkdir -p "$work/empty"
+DCAP_TEST_EMPTY_FIRST=1 "$work/bin/dcap-synthetic" "$work/empty" "$here/kernel.metal" 2>/dev/null && empty_rc=0 || empty_rc=$?
+# Indirect arguments written by the GPU earlier in the same command buffer (CPU copy all zero).
+rm_free "$work/gpuargs"; mkdir -p "$work/gpuargs"
+DCAP_TEST_GPU_ARGS=1 "$work/bin/dcap-synthetic" "$work/gpuargs" "$here/kernel.metal" 2>/dev/null && gpuargs_rc=0 || gpuargs_rc=$?
+# A buffer named only by a pointer inside another buffer's data: captured with DCAP_FOLLOW_DATA, replayed with
+# --relocate-data. Controls: without the follow it is not captured; without the relocation the replay differs.
+for mode in follow nofollow; do
+  rm_free "$work/data-$mode"; mkdir -p "$work/data-$mode"
+  if [ $mode = follow ]; then DCAP_TEST_DATA_PTR=1 DCAP_FOLLOW_DATA=1 "$work/bin/dcap-synthetic" "$work/data-$mode" "$here/kernel.metal" >/dev/null 2>&1 || true
+  else DCAP_TEST_DATA_PTR=1 "$work/bin/dcap-synthetic" "$work/data-$mode" "$here/kernel.metal" >/dev/null 2>&1 || true; fi
+done
+R="$work/bin/dcap-replay"
+fail=0
+check() { if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (got $1 want $2)"; fail=1; fi; }
+check "$empty_rc/$([ -f "$work/empty/indirect-1/empty.txt" ] && echo e)/$([ -f "$work/empty/indirect-1/manifest.json" ] && echo m)$([ -f "$work/empty/indirect-2/manifest.json" ] && echo M)" "0/e/M" "empty indirect dispatch skipped, re-armed, next captured"
+"$R" "$work/empty/indirect-2" >/dev/null 2>&1 && echo "PASS re-armed capture replay MATCH" || { echo "FAIL re-armed capture replay"; fail=1; }
+ga=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['dispatch']['groups'])" "$work/gpuargs/indirect-1/manifest.json" 2>/dev/null)
+check "$gpuargs_rc $ga" "0 [[1, 1, 1]]" "GPU-written indirect args (same command buffer) recorded"
+"$R" "$work/gpuargs/indirect-1" >/dev/null 2>&1 && echo "PASS GPU-written args capture replay MATCH" || { echo "FAIL GPU-written args replay"; fail=1; }
+nd() { python3 -I -c "import json,sys; print(sum(1 for b in json.load(open(sys.argv[1]))['buffers'] if b.get('role')=='data'))" "$1/direct-2/manifest.json" 2>/dev/null; }
+check "$(nd "$work/data-follow")/$(nd "$work/data-nofollow")" "1/0" "data pointer: buffer captured with DCAP_FOLLOW_DATA (control: not without)"
+"$R" "$work/data-follow/direct-2" --relocate-data >/dev/null 2>&1 && echo "PASS data pointer: replay --relocate-data MATCH" || { echo "FAIL data pointer replay --relocate-data"; fail=1; }
+"$R" "$work/data-follow/direct-2" >/dev/null 2>&1 && { echo "FAIL control: replay without --relocate-data matched"; fail=1; } || echo "PASS control: without --relocate-data the replay differs"
+check "$man_wait" 2 "exit while writing: both bundles finished (exit wait)"
+[ "$man_nowait" -lt 2 ] && echo "PASS control: without the exit wait $man_nowait/2 bundles finished" || echo "INFO control: without the wait the bundles still finished ($man_nowait/2; writes were fast)"
+set +e
+$R "$work/bundles/direct-2" --json "$work/direct.json" >/dev/null; check $? 0 "direct dispatch replay MATCH"
+$R "$work/bundles/indirect-1" --json "$work/indirect.json" >/dev/null; check $? 0 "indirect dispatch replay MATCH"
+python3 -I - "$work" <<'PY'
+import json, sys
+w = sys.argv[1]
+m = json.load(open(w + "/bundles/direct-2/manifest.json"))
+ch = sum(b.get("changed_pages", 0) for b in m["buffers"])
+tw = [s for t in m["textures"] for s in t["subresources"] if s.get("after") not in (None, "same")]
+print(("PASS" if ch > 0 and tw else "FAIL") + f" after state differs from before (changed pages {ch}, written texture subresources {len(tw)})")
+r = json.load(open(w + "/direct.json"))
+print(("PASS" if r["deterministic"] else "FAIL") + " reference deterministic on restored inputs")
+print(("PASS" if len(m["textures"]) >= 3 and m["samplers"] else "FAIL") + f" textures {len(m['textures'])} (view, parent, rw) samplers {len(m['samplers'])}")
+PY
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 >/dev/null; check $? 0 "candidate = same program -> EQUAL"
+$R "$work/bundles/direct-2" --msl "$here/candidate-ulp.metal" --entry cand --json "$work/ulp.json" >/dev/null; check $? 2 "1-ulp candidate -> not EQUAL"
+python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); t=r['candidate']['buffers_total']; print(('PASS' if t['max_ulp']==1 and t['words_diff']>0 else 'FAIL')+' ulp report max_ulp=%d words=%d'%(t['max_ulp'],t['words_diff']))" "$work/ulp.json"
+# Positive control: one input byte changed in the bundle -> the replay no longer matches.
+cp -R "$work/bundles/direct-2" "$work/bundles/tampered"
+python3 -I - "$work/bundles/tampered" <<'PY'
+import json, sys, struct
+d = sys.argv[1]
+m = json.load(open(d + "/manifest.json"))
+# the root-pointed input buffer: role "root"
+i = next(k for k, b in enumerate(m["buffers"]) if b["role"] == "root")
+p = d + "/" + m["buffers"][i]["before"]
+b = bytearray(open(p, "rb").read())
+n = struct.unpack_from("<Q", b, 16)[0]
+b[24 + 16 * n + 8] ^= 0x40
+open(p, "wb").write(b)
+PY
+$R "$work/bundles/tampered" >/dev/null; check $? 2 "tampered input -> MISMATCH (positive control)"
+$R "$work/bundles/direct-2" --time --n 20 --msl "$here/kernel.metal" --entry main0 --json "$work/time.json" >/dev/null; check $? 0 "timing n=20"
+$R "$work/bundles/direct-2" --gfx10-oracle >/dev/null; check $? 3 "gfx10 oracle says unsupported"
+python3 -I -c "import json,sys; r=json.load(open(sys.argv[1]))['time']; print('micro: GPU us median ref %.1f cand %.1f (n=%d)'%(r['reference']['median_us'],r['candidate']['median_us'],r['reference']['n']))" "$work/time.json"
+exit $fail

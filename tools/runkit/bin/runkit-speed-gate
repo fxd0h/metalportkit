@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""runkit-speed-gate: did a change make any pass (stage, kernel, section) slower than a reference, beyond run-to-run spread?
+
+  runkit-speed-gate compare [options] --ref RUN... --cand RUN...
+  runkit-speed-gate selftest
+
+A RUN is a TSV file `name<TAB>milliseconds` (one row per pass; `#` lines are skipped) or a directory of such files
+(*.tsv), one per repeat. Give at least 3 repeats per side when you can: the spread is read from them.
+
+For each pass: ref = median of its repeats, spread = max - min of the reference repeats (0 with one repeat),
+cand = median of the candidate repeats. A pass REGRESSED when
+    cand - ref > max(--min-ms, --spread-k * spread)   and   (cand - ref) / ref * 100 > --min-pct.
+So a pass has to move by more than the absolute floor, more than the percentage floor and more than the reference's own
+wobble. The total (sum of passes) is judged the same way with the spread of the per-repeat totals. A pass missing from a
+side counts as absent: a pass only in the candidate is NEW (a failure when above --min-ms), one only in the reference is
+GONE (listed, never a failure). Defaults: --min-ms 0.3 --min-pct 5 --spread-k 1.5.
+Exit 0 PASS, 1 FAIL, 2 no data. Prints the worst passes, then one summary line starting `SPEED-GATE`."""
+import glob, os, statistics, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+
+def read_run(p):
+    d = {}
+    for l in open(p, errors="replace"):
+        f = l.rstrip("\n").split("\t")
+        if len(f) < 2 or l.startswith("#"):
+            continue
+        try:
+            d[f[0]] = d.get(f[0], 0.0) + float(f[1])
+        except ValueError:
+            continue
+    return d
+
+def load(paths):
+    runs = []
+    for p in paths:
+        files = sorted(glob.glob(os.path.join(p, "*.tsv"))) if os.path.isdir(p) else [p]
+        runs += [read_run(f) for f in files]
+    return [r for r in runs if r]
+
+def stats(runs):
+    names = set().union(*runs) if runs else set()
+    out = {}
+    for k in names:
+        v = [r.get(k, 0.0) for r in runs]
+        out[k] = (statistics.median(v), max(v) - min(v))
+    tot = [sum(r.values()) for r in runs]
+    return out, ((statistics.median(tot), max(tot) - min(tot)) if tot else (0.0, 0.0))
+
+def compare(ref, cand, min_ms=0.3, min_pct=5.0, spread_k=1.5):
+    (a, ta), (b, tb) = stats(ref), stats(cand)
+    def bad(r, c, spread):
+        d = c - r
+        pct = d / r * 100.0 if r > 0 else (float("inf") if d > 0 else 0.0)
+        return d > max(min_ms, spread_k * spread) and pct > min_pct
+    rows, new, gone = [], [], []
+    for k in sorted(set(a) | set(b)):
+        if k not in a:
+            new.append((k, b[k][0]))
+        elif k not in b:
+            gone.append((k, a[k][0]))
+        else:
+            r, sp = a[k]
+            c = b[k][0]
+            rows.append((c - r, k, r, c, sp, bad(r, c, sp)))
+    regress = [x for x in rows if x[5]]
+    new_bad = [x for x in new if x[1] > min_ms]
+    why = (["passes"] if regress else []) + (["new"] if new_bad else []) + (["total"] if bad(ta[0], tb[0], ta[1]) else [])
+    return dict(rows=sorted(rows, reverse=True), regress=regress, new=new, gone=gone, ref_total=ta, cand_total=tb, fail=bool(why), why=why)
+
+def report(res, nref, ncand):
+    for d, k, r, c, sp, b in res["rows"][:5]:
+        print("%s %s ref=%.3f spread=%.3f cand=%.3f %+.3f ms" % ("REGRESSED" if b else "worst    ", k, r, sp, c, d))
+    for k, c in res["new"]:
+        print("NEW %s cand=%.3f ms" % (k, c))
+    for k, r in res["gone"]:
+        print("GONE %s ref=%.3f ms" % (k, r))
+    (rt, rs), (ct, cs) = res["ref_total"], res["cand_total"]
+    print("SPEED-GATE %s total_ms ref=%.3f (spread %.3f) cand=%.3f ratio=%.3f repeats=%d/%d regressed=%d new=%d gone=%d%s" % (
+        "FAIL" if res["fail"] else "PASS", rt, rs, ct, ct / rt if rt else float("nan"), nref, ncand,
+        len(res["regress"]), len(res["new"]), len(res["gone"]), (" why=" + "+".join(res["why"])) if res["fail"] else ""))
+
+def cmd_compare(argv):
+    o = {"--min-ms": "0.3", "--min-pct": "5", "--spread-k": "1.5"}
+    ref, cand, cur = [], [], None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--ref", "--cand"):
+            cur = ref if a == "--ref" else cand
+        elif a in o:
+            i += 1
+            o[a] = argv[i]
+        elif cur is not None:
+            cur.append(a)
+        else:
+            print(__doc__); return 2
+        i += 1
+    R, C = load(ref), load(cand)
+    if not R or not C:
+        print("SPEED-GATE NODATA ref_runs=%d cand_runs=%d" % (len(R), len(C))); return 2
+    res = compare(R, C, float(o["--min-ms"]), float(o["--min-pct"]), float(o["--spread-k"]))
+    report(res, len(R), len(C))
+    return 1 if res["fail"] else 0
+
+def selftest():
+    ok = bad = 0
+    def chk(name, cond):
+        nonlocal ok, bad
+        if cond: ok += 1
+        else: bad += 1; print("selftest FAIL", name)
+    base = {"a": 10.0, "b": 5.0, "c": 0.2, "d": 20.0}
+    def runs(d, wob=0.0):
+        return [{k: v * (1 + wob * (i - 1)) for k, v in d.items()} for i in range(3)]
+    def go(cand, rwob=0.0):
+        return compare(runs(base, rwob), runs(cand))
+    chk("identical", not go(base)["fail"])
+    chk("+2 ms +10% fails", go({**base, "d": 22.0})["regress"][0][1] == "d")
+    chk("+1 ms = 5% is not above 5%", not go({**base, "d": 21.0})["fail"])
+    chk("tiny pass +200% under 0.3 ms ok", not go({**base, "c": 0.45})["fail"])
+    chk("+0.4 ms but 8% fails", go({**base, "b": 5.4})["fail"])
+    chk("faster ok", not go({k: v * 0.8 for k, v in base.items()})["fail"])
+    chk("new 1 ms pass fails", go({**base, "n": 1.0})["why"] == ["new"])
+    chk("new 0.1 ms pass ok", not go({**base, "n": 0.1})["fail"])
+    chk("gone pass listed, not a failure", go({k: v for k, v in base.items() if k != "a"})["gone"] == [("a", 10.0)])
+    chk("wobbly reference absorbs +6 %", not go({k: v * 1.06 for k, v in base.items()}, rwob=0.10)["fail"])
+    chk("quiet reference fails +6 %", go({k: v * 1.06 for k, v in base.items()})["fail"])
+    chk("one repeat per side works", compare([base], [{**base, "d": 22.0}])["fail"])
+    print("runkit-speed-gate selftest: %d ok, %d failed" % (ok, bad))
+    return 1 if bad else 0
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__); sys.exit(0)
+    if sys.argv[1] == "selftest": sys.exit(selftest())
+    if sys.argv[1] == "compare": sys.exit(cmd_compare(sys.argv[2:]))
+    print(__doc__); sys.exit(2)

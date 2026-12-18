@@ -1,0 +1,12 @@
+# metalportkit settings (format: ARCHITECTURE.md 3.2). One table per component, [comp.section] keys.
+# Lookup order: command-line flag, environment MPK_<COMP>_<SECTION>_<KEY>, this file, built-in default.
+# install.sh wrote this file because none existed; edit freely, it is never overwritten.
+#
+# Examples (uncomment and adapt). Complete examples: tools/runkit/runkit.toml.example,
+# tools/labfarm/labfarm.example.toml.
+#
+# [runkit.heavy]
+# lock = "~/.metalportkit/runkit/heavy.lock"
+#
+# [labfarm.machines.host-a]
+# ssh = "host-a"

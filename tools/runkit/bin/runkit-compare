@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""runkit-compare: decide whether a change altered an output, given how much the output varies by itself.
+
+Run the unchanged program N >= 2 times (OFF1 ... OFFn) and the changed one once (ON, always the LAST argument).
+Whatever differs across the OFF runs is noise; a difference counts only where it exceeds that noise. Two runs
+under-sample noise (items that differ only across more runs): use as many OFF runs as you can afford.
+
+  runkit-compare digest [--json] OFF1 OFF2 [OFF3 ...] ON
+      Each argument is a TSV file `key<TAB>digest` (extra columns ignored). A key is STABLE when it is present with the
+      same digest in every OFF run. Reports stable keys whose ON digest differs (a real change), stable keys missing
+      from ON (reported apart, not as differences) and the noisy count. Exit 1 when any stable key differs.
+      --json prints one JSON object (keys, baselines, stable, noisy, differ, missing, noisy_outside) instead of the line.
+      With more than two OFF runs it also reports apart the noisy keys whose ON digest is outside the set of OFF
+      digests seen for that key (not counted as a change: a value inside the set is noise; one outside it is new
+      but noise is already proven for that key).
+  runkit-compare sig [--floor F] [--noise-out FILE] OFF1 OFF2 [OFF3 ...] ON
+      Each argument is a TSV `key<TAB>v1,v2,...` of numbers (a signature: pixel cells, timings per bucket...).
+      distance(X, Y) = max over positions of |x - y|. noise(key) = largest distance between any two OFF runs. A key
+      changed when distance(OFF1, ON) > max(F, noise + F) and ON lies outside the per-position min..max of the OFF
+      runs (a value inside the OFF range is noise). With two OFF runs this is the original rule. F is the smallest
+      difference that matters (default 12 on a 0..255 scale: an example, not a finding; set your own from your own
+      repeat runs). Exit 1 when any key changed. --noise-out writes `key<TAB>noise` so later comparisons can reuse it.
+Also accepts directories: DIR is read as DIR/digests.tsv (digest) or DIR/signatures.tsv (sig)."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+
+def read(p, kind):
+    if os.path.isdir(p):
+        p = os.path.join(p, "digests.tsv" if kind == "digest" else "signatures.tsv")
+    d = {}
+    for l in open(p):
+        f = l.rstrip("\n").split("\t")
+        if len(f) >= 2 and not l.startswith("#"):
+            d[f[0]] = f[1]
+    return d
+
+def dist(a, b):
+    x, y = [float(v) for v in a.split(",")], [float(v) for v in b.split(",")]
+    if len(x) != len(y):
+        return float("inf")
+    return max((abs(p - q) for p, q in zip(x, y)), default=0.0)
+
+def digest(a, as_json=False):
+    runs = [read(p, "digest") for p in a]
+    offs, on = runs[:-1], runs[-1]
+    o1 = offs[0]
+    stable = [k for k in o1 if all(o.get(k) == o1[k] for o in offs[1:])]
+    sset = set(stable)
+    miss = [k for k in stable if k not in on]
+    diff = [k for k in stable if k in on and on[k] != o1[k]]
+    if as_json:
+        import json
+        new = [k for k in o1 if k not in sset and k in on and on[k] not in {o[k] for o in offs if k in o}]
+        print(json.dumps({"keys": len(o1), "baselines": len(offs), "stable": len(stable), "noisy": len(o1) - len(stable), "differ": diff, "missing": miss, "noisy_outside": new}))
+        return 1 if diff else 0
+    line = "keys %d stable %d noisy %d; ON differs on %d stable keys %s; ON missing %d (not compared)" % (len(o1), len(stable), len(o1) - len(stable), len(diff), diff[:5], len(miss))
+    if len(offs) > 2:
+        new = [k for k in o1 if k not in sset and k in on and on[k] not in {o[k] for o in offs if k in o}]
+        line += "; baselines %d; noisy keys with ON outside the baseline set %d %s" % (len(offs), len(new), new[:5])
+    print(line)
+    return 1 if diff else 0
+
+def envelope_dist(offs, x):
+    """Largest amount by which x leaves the per-position min..max of the OFF vectors (0 when inside)."""
+    v = [[float(t) for t in o.split(",")] for o in offs]
+    y = [float(t) for t in x.split(",")]
+    if any(len(r) != len(y) for r in v):
+        return float("inf")
+    return max((max(min(r[i] for r in v) - y[i], y[i] - max(r[i] for r in v), 0.0) for i in range(len(y))), default=0.0)
+
+def sig(a, floor, noise_out):
+    runs = [read(p, "sig") for p in a]
+    offs, on = runs[:-1], runs[-1]
+    o1 = offs[0]
+    noise = {}
+    for k in o1:
+        ds = [dist(o[k], p[k]) for i, o in enumerate(offs) for p in offs[i + 1:] if k in o and k in p]
+        if ds:
+            noise[k] = max(ds)
+    changed, missing = [], []
+    for k in o1:
+        if k not in on:
+            missing.append(k); continue
+        allowed = max(floor, noise.get(k, 0.0) + floor)
+        d = dist(o1[k], on[k])
+        if d > allowed and envelope_dist([o[k] for o in offs if k in o], on[k]) > 0:
+            changed.append((k, d, allowed))
+    if noise_out:
+        with open(noise_out, "w") as f:
+            f.write("".join("%s\t%g\n" % kv for kv in sorted(noise.items())))
+    for k, d, al in sorted(changed, key=lambda x: -x[1])[:20]:
+        print("CHANGED %s distance=%g allowed=%g" % (k, d, al))
+    print("keys %d noise_max=%g changed=%d missing=%d floor=%g" % (len(o1), max(noise.values(), default=0), len(changed), len(missing), floor))
+    return 1 if changed else 0
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    c, rest = a[0], a[1:]
+    if c == "digest":
+        js = "--json" in rest
+        rest = [x for x in rest if x != "--json"]
+        if len(rest) >= 3:
+            return digest(rest, js)
+    if c == "sig":
+        floor, nout, pos = 12.0, None, []
+        i = 0
+        while i < len(rest):
+            if rest[i] == "--floor": floor = float(rest[i + 1]); i += 2
+            elif rest[i] == "--noise-out": nout = rest[i + 1]; i += 2
+            else: pos.append(rest[i]); i += 1
+        if len(pos) >= 3:
+            return sig(pos, floor, nout)
+    print(__doc__); return 2
+
+sys.exit(main(sys.argv[1:]))

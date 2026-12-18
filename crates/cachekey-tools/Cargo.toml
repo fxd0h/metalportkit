@@ -1,0 +1,21 @@
+[package]
+name = "cachekey-tools"
+description = "cachekey-gate: the launch decision over cachekey completeness stamps (fail closed: no stamp, need=0, or a build/host/path/list mismatch is refused) and the one fingerprint for scripts."
+keywords = ["cache", "gate", "fingerprint", "build"]
+categories = ["development-tools", "command-line-utilities"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cachekey-gate"
+path = "src/bin/cachekey-gate.rs"
+
+[dependencies]
+cachekey = { path = "../cachekey" }
+mpk-base = { path = "../mpk-base" }

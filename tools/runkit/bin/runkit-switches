@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""runkit-switches: a ledger of environment switches (feature flags / tuning variables) and a conflict checker.
+
+The ledger is a TSV with a header row. Required columns: name, status, conflict_rules. Any other column is yours.
+  status         free text; the tools know DEAD (no reader in the code), REJECTED, PROBE (diagnostic only), CONFIG
+  conflict_rules 'A=v|B=v;C>0|D=1' : pairs that must not be set together. A condition is VAR=VALUE, VAR>N (integer
+                 greater than N) or VAR=* (set to anything). '-' or empty = none.
+
+  runkit-switches check VAR=VAL ...        reject conflicting pairs; exit 1 and one SWITCH-CONFLICT line per hit.
+                                           Also prints WARN lines (not failing) for switches set but marked DEAD.
+  runkit-switches inventory --src DIR [--src DIR2] [--ext .rs,.py,...]
+                                           scan source for names starting with the prefix and compare with the ledger:
+                                           UNLISTED  name used in code but not in the ledger
+                                           NO-READER name in the ledger, never read in code (candidate for DEAD)
+                                           and one line per name: readers (lines that read the environment), mentions.
+  runkit-switches status NAME              the ledger row as key=value lines
+Registry (format `runkit.switches 2`, lib/runkit_switchreg.py: off values, cache class, live, effects, depends,
+conflicts, overrides, consequences, forbidden combinations):
+  runkit-switches lint                     problems in the registry itself; exit 1 when any
+  runkit-switches arm [--context C] [--env-file F] VAR=VAL ...
+                                           static check of one experiment arm: one ARM-CHECK line per finding
+                                           (UNKNOWN, CONFLICT, DEPENDS, OVERRIDDEN, FORBIDDEN); summary
+                                           `SWITCHES verdict=PASS|VOID`; exit 0, or 3 (VOID: the arm proves nothing)
+  runkit-switches gate --context C [--env-file F] VAR=VAL ...
+                                           launch gate: exit 78 on CONFLICT or FORBIDDEN in context C (one GATE line
+                                           each), WARN lines for DEPENDS/OVERRIDDEN; summary `SWITCH-GATE verdict=...`
+  runkit-switches paths [--env-file F] VAR=VAL ...   the code paths the consequences turn on
+  runkit-switches sync --out FILE [--part FILE]... [--git-repo DIR --refs-file FILE [--git-path P]] [--ref REF]...
+                       [--convert 'ARGV with {in} {out} {ref} {repo}'] [--rules FILE] [--binary BIN --prefixes A_,B_]
+                       [--hint TEXT] [--strict]
+                                           build the registry from every source in order: local parts, then the ledger
+                                           file (P, default tools/switches.tsv) of each branch named in the refs file
+                                           (a line's first field with '/' is the branch, a following hex field its
+                                           commit; the last line of a branch wins) and of each --ref; --convert turns a
+                                           branch ledger into `runkit.switches 2` (--part files must already be v2; parts land in
+                                           FILE.parts/); then the
+                                           hand rules (they win). Names found in the binary and in no source get a row
+                                           with status UNDOCUMENTED (an experiment arm that sets one is VOID). One
+                                           SYNC-GAP line per such name, a HINT line, summary SWITCH-SYNC; exit 0, or 1
+                                           with --strict when a gap exists
+  (--registry FILE overrides the configured ledger for every subcommand)
+Config [switches]: ledger (default $MPK_RUNKIT_HOME/switches.tsv), prefix (default "APP_"),
+ext (default ".rs,.c,.h,.cc,.cpp,.m,.mm,.swift,.go,.py,.sh,.js,.ts,.toml").
+A reader is a line that contains one of: getenv, environ, env::var, env!, std::env, process.env, os.Getenv, ${NAME}, $NAME."""
+import os, re, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+import runkit_switchreg as reg
+
+LEDGER = cfg.expand(cfg.get("switches", "ledger", os.path.join(cfg.home(), "switches.tsv")))
+PREFIX = cfg.get("switches", "prefix", "APP_")
+EXT = tuple(cfg.get("switches", "ext", ".rs,.c,.h,.cc,.cpp,.m,.mm,.swift,.go,.py,.sh,.js,.ts,.toml").split(","))
+
+def table(path=None):
+    path = path or LEDGER
+    lines = [l for l in open(path).read().splitlines() if not l.startswith("#")]
+    hdr = lines[0].split("\t")
+    for need in (("name", "status") if "conflicts" in hdr else ("name", "status", "conflict_rules")):
+        if need not in hdr:
+            raise SystemExit("ledger %s has no '%s' column" % (path, need))
+    return hdr, [dict(zip(hdr, l.split("\t") + [""] * len(hdr))) for l in lines[1:] if l.strip()]
+
+def rules(rows):
+    out = []
+    for r in rows:
+        c = r.get("conflict_rules", "")
+        if c in ("-", ""):
+            continue
+        for x in c.split(";"):
+            if "|" in x:
+                out.append(tuple(x.split("|", 1)))
+    return out
+
+def holds(cond, env):
+    m = re.match(r"^([A-Za-z0-9_]+)(=|>)(.*)$", cond)
+    if not m:
+        return False
+    k, op, v = m.groups()
+    if k not in env:
+        return False
+    if op == ">":
+        return env[k].isdigit() and v.isdigit() and int(env[k]) > int(v)
+    return v == "*" or env[k] == v
+
+def check(env, rows):
+    hits = sorted({"SWITCH-CONFLICT %s + %s" % tuple(sorted((a, b))) for a, b in rules(rows) if holds(a, env) and holds(b, env)})
+    st = {r["name"]: r["status"] for r in rows}
+    warns = ["WARN DEAD-SWITCH %s is set but has no reader in the code (switch ledger): it does nothing" % k
+             for k in sorted(env) if st.get(k) == "DEAD" and env[k] not in ("0", "")]
+    return hits, warns
+
+READ = re.compile(r"getenv|environ|env::var|env!|std::env|process\.env|os\.Getenv")
+
+def inventory(srcs, rows):
+    name_re = re.compile(r"\b" + re.escape(PREFIX) + r"[A-Z0-9_]+")
+    readers, mentions = {}, {}
+    for src in srcs:
+        for root, dirs, files in os.walk(src):
+            dirs[:] = [d for d in dirs if d not in (".git", "target", "node_modules", "__pycache__")]
+            for f in files:
+                if not f.endswith(EXT):
+                    continue
+                p = os.path.join(root, f)
+                try:
+                    lines = open(p, errors="replace").read().splitlines()
+                except OSError:
+                    continue
+                for n, line in enumerate(lines, 1):
+                    for name in set(name_re.findall(line)):
+                        mentions.setdefault(name, []).append("%s:%d" % (p, n))
+                        if READ.search(line) or re.search(r"\$\{?%s\b" % name, line):
+                            readers.setdefault(name, []).append("%s:%d" % (p, n))
+    listed = {r["name"] for r in rows}
+    out = []
+    for name in sorted(set(mentions) | listed):
+        tag = "UNLISTED" if name not in listed else ("NO-READER" if name not in readers else "ok")
+        first = (readers.get(name) or mentions.get(name) or ["-"])[0]
+        out.append("%-9s %s readers=%d mentions=%d first=%s" % (tag, name, len(readers.get(name, [])), len(mentions.get(name, [])), first))
+    return out
+
+def _envargs(a):
+    """[--context C] [--env-file F] VAR=VAL ... -> (context, env, touched names given on the command line)."""
+    ctx, env, touched, i = "any", {}, [], 0
+    while i < len(a):
+        if a[i] == "--context":
+            ctx = a[i + 1]; i += 2; continue
+        if a[i] == "--env-file":
+            env.update(reg.env_file(a[i + 1])); i += 2; continue
+        if "=" in a[i]:
+            k, v = a[i].split("=", 1); env[k] = v; touched.append(k)
+        else:
+            raise SystemExit("runkit-switches: unexpected argument %r" % a[i])
+        i += 1
+    return ctx, env, touched
+
+
+def registry_main(a):
+    try:
+        r = reg.load(LEDGER)
+    except reg.RegistryError as x:
+        print("runkit-switches: %s" % x, file=sys.stderr); return 3
+    if a[0] == "lint":
+        probs = r.lint()
+        print("\n".join("LINT " + p for p in probs))
+        print("SWITCH-LINT verdict=%s n=%d switches=%d" % ("FAIL" if probs else "PASS", len(probs), len(r.by_name)))
+        return 1 if probs else 0
+    ctx, env, touched = _envargs(a[1:])
+    if a[0] == "paths":
+        print("\n".join(sorted(r.paths(env)))); return 0
+    if a[0] == "arm":
+        f = r.check_arm(env, ctx, touched=touched or None)
+        for k, n, m in f:
+            print("ARM-CHECK %s %s: %s" % (k, n, m))
+        print("SWITCHES verdict=%s n=%d context=%s" % ("VOID" if f else "PASS", len(f), ctx))
+        return 3 if f else 0
+    # gate: every registry name present in the environment counts
+    f = r.check_arm(env, ctx)
+    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN")]
+    for k, n, m in f:
+        print("%s %s %s: %s" % ("GATE" if (k, n, m) in bad else "WARN", k, n, m))
+    print("SWITCH-GATE verdict=%s n=%d context=%s" % ("REFUSED" if bad else "PASS", len(bad), ctx))
+    return 78 if bad else 0
+
+
+def _refs_from(path, repo):
+    """[(branch, ref)] from a queue file: per line the first field with '/' and the next hex field; the last wins."""
+    import subprocess
+    seen = {}
+    for ln in open(path, errors="replace").read().splitlines():
+        if not ln.strip() or ln.startswith("#"):
+            continue
+        f = ln.split("\t")
+        bi = next((i for i, x in enumerate(f) if "/" in x and " " not in x.strip()), None)
+        if bi is None:
+            continue
+        br = f[bi].strip()
+        sha = next((x.strip() for x in f[bi + 1:bi + 3] if re.match(r"^[0-9a-f]{7,40}$", x.strip())), None)
+        ref = None
+        for cand in ([sha] if sha else []) + [br]:
+            if subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", cand + "^{commit}"],
+                              capture_output=True).returncode == 0:
+                ref = cand
+                break
+        seen.pop(br, None)
+        seen[br] = ref
+    return list(seen.items())
+
+
+def sync_main(a):
+    import shlex, subprocess
+    o = {"part": [], "ref": []}
+    i = 1
+    while i < len(a):
+        k = a[i]
+        if k in ("--part", "--ref"):
+            o[k[2:]].append(a[i + 1]); i += 2
+        elif k in ("--out", "--git-repo", "--refs-file", "--git-path", "--convert", "--rules", "--binary", "--prefixes", "--hint"):
+            o[k[2:]] = a[i + 1]; i += 2
+        elif k == "--strict":
+            o["strict"] = True; i += 1
+        else:
+            print("runkit-switches: sync: unknown argument %s" % k, file=sys.stderr); return 2
+    if not o.get("out"):
+        print("runkit-switches: sync needs --out", file=sys.stderr); return 2
+    pdir = o["out"] + ".parts"
+    os.makedirs(pdir, exist_ok=True)
+    inputs, skipped = [(p, "", "local") for p in o["part"]], []
+    repo = o.get("git-repo")
+    refs = []
+    if o.get("refs-file"):
+        if not repo:
+            print("runkit-switches: --refs-file needs --git-repo", file=sys.stderr); return 2
+        refs += _refs_from(o["refs-file"], repo)
+    refs += [(r, r) for r in o["ref"]]
+    gp = o.get("git-path", "tools/switches.tsv")
+    for n, (br, ref) in enumerate(refs):
+        if not ref:
+            skipped.append("%s (no such commit or branch)" % br); continue
+        r = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (ref, gp)], capture_output=True)
+        if r.returncode != 0:
+            skipped.append("%s (%s has no %s)" % (br, ref, gp)); continue
+        dst = os.path.join(pdir, "%03d-%s.in.tsv" % (n, re.sub(r"[^A-Za-z0-9_.-]", "_", br)))
+        open(dst, "wb").write(r.stdout)
+        inputs.append((dst, ref, br))
+    parts = []
+    for k, (src, ref, what) in enumerate(inputs):
+        if o.get("convert") and ref:            # --part files are already `runkit.switches 2`
+            dst = os.path.join(pdir, "%03d.v2.tsv" % k)
+            argv = [x.replace("{in}", src).replace("{out}", dst).replace("{ref}", ref).replace("{repo}", repo or "")
+                    for x in shlex.split(o["convert"])]
+            r = subprocess.run(argv, capture_output=True, text=True)
+            if r.returncode != 0:
+                print("runkit-switches: sync: convert failed for %s: %s" % (what, (r.stdout + r.stderr).strip()[-300:]), file=sys.stderr)
+                return 3
+            src = dst
+        try:
+            parts.append(([sw.row for sw in reg.load(src).by_name.values()], what, ref))
+        except reg.RegistryError as x:
+            print("runkit-switches: sync: %s: %s" % (what, x), file=sys.stderr); return 3
+    rows = reg.merge_rows({}, [p[0] for p in parts])
+    if o.get("rules"):
+        reg.merge_rows(rows, [[sw.row for sw in reg.load(o["rules"]).by_name.values()]], override=True)
+    gaps = []
+    hint = o.get("hint", "add a row to the switch ledger of the branch that reads it, then sync again")
+    if o.get("binary"):
+        cur = reg.Registry([reg.Switch(dict(r)) for r in rows.values()], 2)
+        gaps = reg.binary_gaps(cur, o["binary"], [x for x in o.get("prefixes", "").split(",") if x])
+        import hashlib
+        bsha = hashlib.sha256(open(o["binary"], "rb").read()).hexdigest()[:16]
+        for g in gaps:
+            rows[g] = {"name": g, "default": "unset", "cache_class": "unknown", "live": "no", "status": "UNDOCUMENTED",
+                       "source": "binary %s only" % bsha, "note": "in the binary, in no ledger: " + hint}
+    comments = ["built by runkit-switches sync: %d parts (%s)%s" % (len(parts), ", ".join("%s@%s" % (w, r[:9]) if r else w for _, w, r in parts),
+                ("; rules " + o["rules"]) if o.get("rules") else "")]
+    if skipped:
+        comments.append("skipped: " + "; ".join(skipped))
+    reg.write(rows, o["out"], comments)
+    for g in gaps:
+        print("SYNC-GAP %s: in the binary, in no ledger (row written as UNDOCUMENTED)" % g)
+    for x in skipped:
+        print("SYNC-SKIP %s" % x)
+    if gaps:
+        print("HINT %s" % hint)
+    print("SWITCH-SYNC verdict=%s n=%d parts=%d undocumented=%d skipped=%d out=%s" % (
+        "FAIL" if gaps and o.get("strict") else "PASS", len(rows), len(parts), len(gaps), len(skipped), o["out"]))
+    return 1 if gaps and o.get("strict") else 0
+
+
+def main(a):
+    global LEDGER
+    if "--registry" in a:
+        i = a.index("--registry"); LEDGER = a[i + 1]; a = a[:i] + a[i + 2:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    if a[0] == "sync":
+        return sync_main(a)
+    if a[0] in ("lint", "arm", "gate", "paths"):
+        return registry_main(a)
+    if a[0] == "check" and open(LEDGER).readline().startswith(reg.MAGIC):
+        _, env, _ = _envargs(a[1:])
+        f = [x for x in reg.load(LEDGER).check_arm(env) if x[0] in ("CONFLICT", "FORBIDDEN")]
+        print("\n".join("SWITCH-CONFLICT %s: %s" % (n, m) for _, n, m in f))
+        return 1 if f else 0
+    if a[0] == "check":
+        env = dict(x.split("=", 1) for x in a[1:] if "=" in x)
+        hits, warns = check(env, table()[1])
+        print("\n".join(hits + warns))
+        return 1 if hits else 0
+    if a[0] == "inventory":
+        srcs = [a[i + 1] for i, x in enumerate(a) if x == "--src"]
+        if "--ext" in a:
+            global EXT
+            EXT = tuple(a[a.index("--ext") + 1].split(","))
+        if not srcs:
+            print(__doc__); return 2
+        _, rows = table()
+        out = inventory(srcs, rows)
+        print("\n".join(out))
+        return 1 if any(l.startswith(("UNLISTED", "NO-READER")) for l in out) else 0
+    if a[0] == "status" and len(a) == 2:
+        _, rows = table()
+        for r in rows:
+            if r["name"] == a[1]:
+                print("\n".join("%s=%s" % kv for kv in r.items())); return 0
+        print("not in ledger: " + a[1]); return 1
+    print(__doc__); return 2
+
+sys.exit(main(sys.argv[1:]))

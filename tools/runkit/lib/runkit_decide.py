@@ -1,0 +1,60 @@
+"""The experiment decision rule: median per arm and a bootstrap confidence interval of the difference of medians.
+Stdlib only, Python >= 3.9. Lower is better (the unit is a cost, for example frame time in ms).
+
+decide(base, cand, ...) -> dict with
+  decision  FASTER (the whole CI below 0) | SLOWER (the whole CI above 0) | SAME (the whole CI inside +-equiv_pct of
+            the base median) | INCONCLUSIVE (none of these) | VOID (n below min_n on either side)
+  verdict   PASS (FASTER or SAME) | FAIL (SLOWER) | VOID (VOID or INCONCLUSIVE: not proven)
+  delta, delta_pct, ci_lo, ci_hi (of cand - base, same unit), n_base, n_cand, median_base, median_cand
+The bootstrap resamples the units of each arm independently (units = per-run medians across runs, or per-block medians
+inside one run) with a fixed seed, so the same input gives the same verdict.
+"""
+import random
+
+
+def median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    if n == 0:
+        raise ValueError("median of nothing")
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
+
+
+def bootstrap_ci(base, cand, resamples=2000, ci=0.95, seed=1):
+    rng = random.Random(seed)
+    nb, nc = len(base), len(cand)
+    ds = []
+    for _ in range(resamples):
+        b = [base[rng.randrange(nb)] for _ in range(nb)]
+        c = [cand[rng.randrange(nc)] for _ in range(nc)]
+        ds.append(median(c) - median(b))
+    ds.sort()
+    lo_i = int((1 - ci) / 2 * resamples)
+    hi_i = min(resamples - 1, int((1 + ci) / 2 * resamples) - 1)
+    return ds[lo_i], ds[hi_i]
+
+
+def decide(base, cand, min_n=3, equiv_pct=1.0, resamples=2000, ci=0.95, seed=1):
+    out = {"n_base": len(base), "n_cand": len(cand), "min_n": min_n, "ci": ci, "resamples": resamples,
+           "equiv_pct": equiv_pct, "seed": seed}
+    if len(base) < max(1, min_n) or len(cand) < max(1, min_n):
+        out.update(decision="VOID", verdict="VOID", why="n below min_n=%d (base %d, cand %d)" % (min_n, len(base), len(cand)))
+        return out
+    mb, mc = median(base), median(cand)
+    lo, hi = bootstrap_ci(base, cand, resamples, ci, seed)
+    eq = abs(mb) * equiv_pct / 100.0
+    if hi < 0:
+        d = "FASTER"
+    elif lo > 0:
+        d = "SLOWER"
+    elif -eq <= lo and hi <= eq:
+        d = "SAME"
+    else:
+        d = "INCONCLUSIVE"
+    out.update(median_base=mb, median_cand=mc, delta=mc - mb, delta_pct=(100.0 * (mc - mb) / mb) if mb else None,
+               ci_lo=lo, ci_hi=hi, decision=d,
+               verdict={"FASTER": "PASS", "SAME": "PASS", "SLOWER": "FAIL"}.get(d, "VOID"),
+               why={"FASTER": "the whole CI is below 0", "SLOWER": "the whole CI is above 0",
+                    "SAME": "the whole CI is inside +-%g %% of the base" % equiv_pct,
+                    "INCONCLUSIVE": "the CI crosses 0 and leaves the +-%g %% band: more units needed" % equiv_pct}[d])
+    return out

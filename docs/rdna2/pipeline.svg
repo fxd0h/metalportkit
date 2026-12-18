@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" width="880" height="330" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <title>rdna2-oracle: decode to execute pipeline</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#444"/></marker>
+    <style>.b{fill:#f4f6fa;stroke:#445;stroke-width:1.4}.t{fill:#223}.s{fill:#556;font-size:11px}.k{fill:#e9f3ea;stroke:#365;stroke-width:1.4}.o{fill:#fdf2e3;stroke:#963;stroke-width:1.4}</style>
+  </defs>
+  <rect class="o" x="10" y="20" width="140" height="70" rx="6"/>
+  <text class="t" x="80" y="48" text-anchor="middle">machine code</text>
+  <text class="s" x="80" y="66" text-anchor="middle">bytes of a GFX10.3</text>
+  <text class="s" x="80" y="80" text-anchor="middle">compute shader</text>
+
+  <rect class="b" x="190" y="10" width="270" height="140" rx="6"/>
+  <text class="t" x="325" y="30" text-anchor="middle" font-weight="bold">rdna2-decode</text>
+  <text class="s" x="325" y="52" text-anchor="middle">1. classify the first dword (SOP1/2/C/K/P, SMEM, VOP1/2/C,</text>
+  <text class="s" x="325" y="66" text-anchor="middle">VOP3/3P, DS, MUBUF/MTBUF, MIMG, FLAT/GLOBAL/SCRATCH)</text>
+  <text class="s" x="325" y="84" text-anchor="middle">2. opcode -> mnemonic + operand widths (tables.rs, from LLVM)</text>
+  <text class="s" x="325" y="102" text-anchor="middle">3. fields: operands, modifiers, DPP/SDWA, literal dword</text>
+  <text class="s" x="325" y="120" text-anchor="middle">4. follow branches from offset 0 (data after the end is not code)</text>
+  <text class="s" x="325" y="138" text-anchor="middle">output: Instruction { name, encoding, fields(wave64) }</text>
+
+  <rect class="b" x="500" y="10" width="370" height="140" rx="6"/>
+  <text class="t" x="685" y="30" text-anchor="middle" font-weight="bold">rdna2-oracle: step()</text>
+  <text class="s" x="685" y="52" text-anchor="middle">Wave: SGPRs, per-lane VGPRs, EXEC, VCC, SCC, MODE, pc</text>
+  <text class="s" x="685" y="70" text-anchor="middle">scalar unit | vector ALU (lane by lane under EXEC)</text>
+  <text class="s" x="685" y="88" text-anchor="middle">SMEM / buffer / flat / global | LDS (DS) | images (MIMG)</text>
+  <text class="s" x="685" y="106" text-anchor="middle">group: waves of 64 or 32, barriers, schedules (race check)</text>
+  <text class="s" x="685" y="124" text-anchor="middle">float rules by MODE; approximate results are marked</text>
+  <text class="s" x="685" y="142" text-anchor="middle">Stop::Unsupported / Fault, never a silent guess</text>
+
+  <rect class="k" x="500" y="200" width="170" height="80" rx="6"/>
+  <text class="t" x="585" y="228" text-anchor="middle">Memory (host)</text>
+  <text class="s" x="585" y="246" text-anchor="middle">FlatMemory, images,</text>
+  <text class="s" x="585" y="260" text-anchor="middle">user SGPRs, dispatch</text>
+
+  <rect class="o" x="700" y="200" width="170" height="80" rx="6"/>
+  <text class="t" x="785" y="228" text-anchor="middle">Outcome</text>
+  <text class="s" x="785" y="246" text-anchor="middle">memory after, store log,</text>
+  <text class="s" x="785" y="260" text-anchor="middle">approximate flags</text>
+
+  <rect class="k" x="190" y="200" width="270" height="80" rx="6"/>
+  <text class="t" x="325" y="226" text-anchor="middle">compare (your translator or emulator)</text>
+  <text class="s" x="325" y="246" text-anchor="middle">same input, run it, diff the memory:</text>
+  <text class="s" x="325" y="260" text-anchor="middle">bit-exact, or within ULPs where marked approximate</text>
+
+  <path d="M150 55H190" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
+  <path d="M460 80H500" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
+  <path d="M585 200V150" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
+  <path d="M685 150V200" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none" transform="translate(100 0)"/>
+  <path d="M700 240H460" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
+  <text class="s" x="10" y="318">round trip check: random words with valid opcodes, decoded here and by llvm-mc, compared (tests/roundtrip.rs)</text>
+</svg>

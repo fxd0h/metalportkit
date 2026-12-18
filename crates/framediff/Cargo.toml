@@ -1,0 +1,24 @@
+[package]
+name = "framediff"
+description = "Record per-frame, per-pass GPU output (render targets, buffer digests, GPU times, shader verdicts) to an open on-disk format that the framediff tools compare between runs. Rust API and C ABI."
+keywords = ["graphics", "gpu", "regression-testing", "render", "capture"]
+categories = ["graphics", "rendering", "development-tools::testing"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+# Be the capture sink of a probejack program (framediff::probejack_sink, C: fd_install_probejack_sink).
+probejack = ["dep:probejack"]
+
+[dependencies]
+mpk-base = { path = "../mpk-base", version = "0.1.0" }
+probejack = { path = "../probejack", version = "0.1.0", optional = true }

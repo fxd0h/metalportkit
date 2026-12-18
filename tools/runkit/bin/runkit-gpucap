@@ -1,0 +1,623 @@
+#!/usr/bin/env python3
+"""runkit-gpucap: a Metal GPU frame capture of a running program, and its pass list and render targets, with no Xcode UI.
+
+  runkit-gpucap capture --out X.gputrace (--pid P | --name RE | --comm-suffix S) [--wait-log FILE --frame-re RE --frame N]
+                        [--boundary auto|layer|device|ID] [--count 1] [--wait-max S] [--capture-max S]
+  runkit-gpucap inspect X.gputrace --out DIR [--target NAME=SPEC ...] [--no-auto-targets] [--attachments none|last]
+                        [--no-call-detail] [--timeout S]
+  runkit-gpucap run     (capture options) --dir DIR (inspect options)      capture to DIR/frame.gputrace, then inspect into DIR
+
+capture  The target must have been started with MTL_CAPTURE_ENABLED=1 (gpucapture(1)). The process is the one
+         `gpucapture list` shows whose name matches --name (the busiest on the GPU if several), or the one whose
+         executable path (`ps -o comm`) ends with --comm-suffix, or --pid. With --wait-log, waits until the largest
+         number captured by --frame-re's group 1 in that file reaches --frame (the log line of the program's own frame
+         counter), then captures the next --count boundaries. --boundary auto: the CAMetalLayer that presented most
+         (Layer boundary: one count = one presented frame), else the Device boundary (one count = one command buffer).
+         Refusals of gpucapture (e.g. "Capturing Mesh Shaders with Binary Archives is not supported") are printed and
+         exit 3: the program must be started without what is refused.
+inspect  Walks the trace with gpudebug(1) (one session, batched commands): every command buffer, debug group, encoder
+         and call. Writes DIR/passes.tsv (one row per encoder: kind, label, calls, attachments, pipelines), DIR/calls.tsv
+         (one row per draw/dispatch/blit with its pipeline label and functions), DIR/trace.json (the whole tree),
+         DIR/summary.txt, and DIR/targets/<NAME>.png fetched at the end of the encoder named by each target:
+           auto targets (unless --no-auto-targets):
+             depth    the depth attachment of the render encoder with the most draws
+             gbuffer  every colour attachment of the render encoder with the most colour attachments (>= 2; ties: most draws)
+             final    colour 0 of the present (the encoder drawing to the drawable, --present-re), else of the last
+                      render encoder
+           auto targets come from the complete frame (between two presents) with the most calls when the capture holds one
+           --target NAME=SPEC: SPEC is after:cbN/reM[:slot] (an attachment at the END of that encoder), or a gpudebug path (/commands/cb3/re17/color0, @tex5), or label:RE (the last encoder
+           attachment whose texture or encoder label matches RE), or format:RE (the last attachment whose texture
+           description, e.g. '3456x2104 RGBA16Float', matches RE).
+         --attachments last also fetches every attachment texture at the last encoder that wrote it (DIR/attachments/).
+         Textures come out as PNG (what gpudebug's fetch writes); depth as greyscale PNG.
+         Never replay a capture holding a command buffer that did not finish on the device: the replay runs it again.
+Exit: 0 done, 1 failure, 2 usage, 3 the capture was refused or got nothing."""
+import argparse, json, os, re, subprocess, sys, time
+
+GPUCAPTURE = os.environ.get("MPK_GPUCAPTURE", "/usr/bin/gpucapture")
+GPUDEBUG = os.environ.get("MPK_GPUDEBUG", "/usr/bin/gpudebug")
+
+
+def say(*a):
+    print("runkit-gpucap:", *a, flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------------- capture
+def capturable():
+    """[(pid, name, gpu_ms)] from `gpucapture list`."""
+    out = subprocess.run([GPUCAPTURE, "list"], capture_output=True, text=True, timeout=60)
+    rows = []
+    for line in (out.stdout + out.stderr).splitlines():
+        m = re.match(r"\s*(\d+)\s+(\S+)\s+(.+?)\s+([\d.]+)\s*$", line)
+        if m:
+            rows.append((int(m.group(1)), m.group(3).strip(), float(m.group(4))))
+    return rows
+
+
+def find_pid(a):
+    if a.pid:
+        return a.pid
+    if a.comm_suffix:
+        out = subprocess.run(["ps", "-Ao", "pid=,comm="], capture_output=True, text=True).stdout
+        pids = [int(l.split(None, 1)[0]) for l in out.splitlines() if l.strip() and l.split(None, 1)[1].endswith(a.comm_suffix)]
+        cap = {p for p, _, _ in capturable()}
+        pids = [p for p in pids if p in cap] or pids
+        return pids[0] if len(pids) == 1 else (pids or [None])[-1]
+    rows = [r for r in capturable() if re.search(a.name, r[1])]
+    if not rows:
+        return None
+    return max(rows, key=lambda r: r[2])[0]
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")  # colour codes of loggers (tracing) are removed before --frame-re
+
+
+def log_frame(path, rx):
+    best = -1
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                m = rx.search(ANSI.sub("", raw.decode("utf-8", "replace")))
+                if m:
+                    best = max(best, int(m.group(1)))
+    except OSError:
+        pass
+    return best
+
+
+def boundaries(pid):
+    out = subprocess.run([GPUCAPTURE, "boundaries", "--pid", str(pid)], capture_output=True, text=True, timeout=60)
+    rows = []
+    for line in out.stdout.splitlines():
+        m = re.match(r"\s*(\d+)\s+(\w+)\s+(.*?)\s+([\d.]+)\s+(\d+)\s*$", line)
+        if m:
+            rows.append({"id": int(m.group(1)), "type": m.group(2), "label": m.group(3), "gpu_ms": float(m.group(4)), "count": int(m.group(5))})
+    return rows, out.stdout + out.stderr
+
+
+def capture(a):
+    t0 = time.time()
+    rx = re.compile(a.frame_re) if a.frame_re else None
+    pid = None
+    while time.time() - t0 < a.wait_max:
+        pid = find_pid(a)
+        if pid:
+            break
+        time.sleep(2)
+    if not pid:
+        say(f"no capturable process (--name {a.name!r} --comm-suffix {a.comm_suffix!r}) after {a.wait_max}s; was it started with MTL_CAPTURE_ENABLED=1?")
+        return 3
+    say(f"pid {pid}")
+    if a.wait_log:
+        last = -1
+        while True:
+            n = log_frame(a.wait_log, rx)
+            if n != last:
+                last = n
+            if n >= a.frame:
+                say(f"frame {n} >= {a.frame} in {a.wait_log}")
+                break
+            if not alive(pid):
+                say(f"pid {pid} ended before frame {a.frame} (last {n})")
+                return 3
+            if time.time() - t0 > a.wait_max:
+                say(f"frame {a.frame} not reached in {a.wait_max}s (last {n})")
+                return 3
+            time.sleep(1)
+    rows, text = boundaries(pid)
+    bid = None
+    if a.boundary == "auto":
+        layers = [r for r in rows if r["type"] == "Layer"]
+        pick = max(layers, key=lambda r: r["count"]) if layers else next((r for r in rows if r["type"] == "Device"), None)
+        bid = pick and pick["id"]
+    elif a.boundary in ("layer", "device"):
+        cands = [r for r in rows if r["type"].lower() == a.boundary]
+        bid = max(cands, key=lambda r: r["count"])["id"] if cands else None
+    else:
+        bid = int(a.boundary)
+    if bid is None:
+        say(f"no {a.boundary} boundary in:\n{text}")
+        return 3
+    b = next((r for r in rows if r["id"] == bid), {"type": "?", "label": "?"})
+    say(f"boundary {bid} ({b['type']} {b['label']!r}) count {a.count}")
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cmd = [GPUCAPTURE, "start", "--pid", str(pid), "--boundary", str(bid), "--count", str(a.count), "--output", out]
+    t1 = time.time()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=a.capture_max)
+        res = p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        subprocess.run([GPUCAPTURE, "stop", "--pid", str(pid)], capture_output=True, text=True, timeout=60)
+        say(f"capture took over {a.capture_max}s: stopped")
+        res, p = "", None
+    meta = {"pid": pid, "boundary": b, "count": a.count, "out": out, "seconds": round(time.time() - t1, 1),
+            "frame_at_start": log_frame(a.wait_log, rx) if a.wait_log else None, "gpucapture": res[-4000:]}
+    with open(out + ".capture.json", "w") as f:
+        json.dump(meta, f, indent=1)
+    tail = "\n".join(res.strip().splitlines()[-6:])
+    say(f"gpucapture ({meta['seconds']}s):\n{tail}")
+    if not os.path.exists(os.path.join(out, "index")) or re.search(r"not supported|error", res, re.I):
+        say(f"capture REFUSED or empty: {out}")
+        return 3
+    say(f"trace {out} ({du(out)})")
+    return 0
+
+
+def du(path):
+    try:
+        return subprocess.run(["du", "-sh", path], capture_output=True, text=True).stdout.split()[0]
+    except Exception:
+        return "?"
+
+
+# ---------------------------------------------------------------------------------------------------------- inspect
+PROMPT = re.compile(r"gpudebug(?: [^\n]*?)?> ")
+
+
+class Session:
+    def __init__(self, trace, timeout):
+        p = subprocess.run([GPUDEBUG, "-q", "--json", "-t", trace, "--timeout", "1800", "-c", "status"],
+                           capture_output=True, text=True, timeout=timeout)
+        m = re.search(r"Session (\d+) created", p.stdout + p.stderr)
+        if not m:
+            raise SystemExit(f"runkit-gpucap: gpudebug opened no session:\n{(p.stdout + p.stderr)[:3000]}")
+        self.sid, self.timeout = m.group(1), timeout
+        say(f"gpudebug session {self.sid}: {parse(p.stdout[p.stdout.find('{'):]) .get('summary', '?')}")
+
+    def batch(self, cmds, chunk=400):
+        out = []
+        for i in range(0, len(cmds), chunk):
+            part = cmds[i:i + chunk]
+            p = subprocess.run([GPUDEBUG, "-q", "--json", "-s", self.sid], input="\n".join(part) + "\n",
+                               capture_output=True, text=True, timeout=self.timeout)
+            pieces = PROMPT.split(p.stdout)[1:]
+            # An asynchronous notice ("Replayer ready.") reprints the prompt: one empty piece too many. Drop empty
+            # pieces while there are more pieces than answers (an answer is never empty: go lists, info/fetch print).
+            while len(pieces) > len(part) + 1 and any(not x.strip() for x in pieces[:-1]):
+                pieces.pop(next(i for i, x in enumerate(pieces[:-1]) if not x.strip()))
+            if len(pieces) < len(part):
+                raise SystemExit(f"runkit-gpucap: {len(part)} commands, {len(pieces)} answers:\n{p.stdout[-3000:]}{p.stderr[-2000:]}")
+            out += [parse(x) for x in pieces[:len(part)]]
+        return out
+
+    def close(self):
+        subprocess.run([GPUDEBUG, "--terminate", self.sid], capture_output=True, text=True, timeout=120)
+
+
+NOTICE = re.compile(r"^Replayer (ready|failed)[^\n]*\n?", re.M)
+
+
+def parse(chunk):
+    s = NOTICE.sub("", chunk).strip()
+    i = s.find("{")
+    if i >= 0:
+        try:
+            return json.JSONDecoder().raw_decode(s[i:])[0]
+        except ValueError:
+            pass
+    e = re.search(r"error:.*", s)
+    return {"error": e.group(0) if e else s[:500]}
+
+
+def unq(v):
+    v = v.strip()
+    return v[1:-1] if len(v) >= 2 and v[0] == '"' and v[-1] == '"' else v
+
+
+def vals(child):
+    return [unq(str(v.get("value", ""))) for v in child.get("values", [])]
+
+
+ATTACH = re.compile(r"^(color\d+|depth|stencil)$")
+GROUP = re.compile(r"^grp\d+$")
+CALL = re.compile(r"^(draw|disp|blit|dispatch|accel|resource)\w*?\d+$")
+
+
+def kind_of(name):
+    m = re.match(r"^([a-z]+)\d+$", name)
+    return {"re": "render", "ce": "compute", "be": "blit", "ae": "accel", "rse": "resource-state"}.get(m.group(1) if m else "", m.group(1) if m else name)
+
+
+def walk(sess):
+    """The trace tree -> (cbs, encoders, calls) with paths."""
+    top = sess.batch(["go /commands", "list --all"])[1]
+    if "error" in top:
+        raise SystemExit(f"runkit-gpucap: {top['error']}")
+    cbs = [{"name": c["name"], "path": "/commands/" + c["name"], "values": vals(c)} for c in top.get("children", [])]
+    encoders, calls = [], []
+    # Containers to expand: (path, cb, groups, encoder or None)
+    todo = [(cb["path"], cb["name"], [], None) for cb in cbs]
+    while todo:
+        # `go` lists only the first 20 children: `list --all` after it lists them all. An empty node answers `go`
+        # with "'x' has no info" (it then has no children); a missing one with "not found" (list would show the
+        # previous node: skipped).
+        cmds = []
+        for p, _, _, _ in todo:
+            cmds += [f"go {p}", "list --all"]
+        flat = sess.batch(cmds)
+        nxt = []
+        for k, (path, cb, groups, enc) in enumerate(todo):
+            went, ans = flat[2 * k], flat[2 * k + 1]
+            if "not found" in went.get("error", "") or "error" in ans:
+                say(f"warning: {path}: {went.get('error') or ans.get('error')}")
+                continue
+            for c in ans.get("children", []):
+                name, v, acts = c["name"], vals(c), c.get("actions", "")
+                cpath = f"{path}/{name}"
+                if GROUP.match(name):
+                    if "go" in acts:
+                        nxt.append((cpath, cb, groups + [v[0] if v else name], enc))
+                elif enc is None:
+                    e = {"index": len(encoders), "cb": cb, "name": name, "path": cpath, "kind": kind_of(name),
+                         "label": v[0] if v else "", "summary": " ".join(v[1:]), "groups": groups,
+                         "attachments": [], "calls": 0}
+                    encoders.append(e)
+                    if "go" in acts:
+                        nxt.append((cpath, cb, groups, e))
+                elif ATTACH.match(name):
+                    enc["attachments"].append({"slot": name, "path": cpath, "label": v[0] if v else "",
+                                               "desc": v[1] if len(v) > 1 else ""})
+                else:
+                    enc["calls"] += 1
+                    calls.append({"encoder": enc["index"], "cb": cb, "path": cpath, "name": name,
+                                  "kind": re.sub(r"\d+$", "", name), "summary": " | ".join(v), "groups": groups,
+                                  "detail": "go" in acts})
+        todo = nxt
+    return cbs, encoders, calls
+
+
+def call_detail(sess, calls):
+    want = [c for c in calls if c["detail"]]
+    cmds = []
+    for c in want:
+        cmds += [f"go {c['path']}", "list --all"]
+    answers = sess.batch(cmds)[1::2]
+    pipes = {}
+    for c, ans in zip(want, answers):
+        for ch in ans.get("children", []):
+            if ch["name"] == "pipeline":
+                v = vals(ch)
+                c["pipeline_label"] = v[0] if v else ""
+                c["pipeline"] = v[1] if len(v) > 1 else ""
+                if c["pipeline"].startswith("@"):
+                    pipes.setdefault(c["pipeline"], None)
+    refs = list(pipes)
+    for r, ans in zip(refs, sess.batch([f"info {r}" for r in refs])):
+        fns = [ans[k] for k in ("vertex", "fragment", "mesh", "object", "compute", "tile", "kernel") if isinstance(ans.get(k), str)]
+        pipes[r] = {"label": ans.get("label", ""), "functions": " / ".join(re.sub(r"\s*\(lib\d+.*?\)\s*$", "", f) for f in fns)}
+    for c in want:
+        p = pipes.get(c.get("pipeline", ""))
+        if p:
+            c["functions"] = p["functions"]
+    return pipes
+
+
+def labelled(label):
+    """A label the program gave (not Metal's default 'MTLComputePipelineState 3' or '(none)')."""
+    return bool(label) and not re.match(r"^(MTL\w+ \d+|\(none\))$", label)
+
+
+def pname(c):
+    """What to call a call's pipeline: its label, else its functions, else the call's own summary."""
+    if labelled(c.get("pipeline_label")):
+        return c["pipeline_label"]
+    return c.get("functions") or c["summary"].split(" | ")[0] or c["kind"]
+
+
+def tex_ref(desc):
+    m = re.match(r"(@tex\d+)", desc or "")
+    return m.group(1) if m else None
+
+
+def segment(cbs, encoders, present_re):
+    """Frames of the capture. An encoder that renders to a texture whose label or description matches present_re
+    (default: a CAMetalLayer drawable) is a present; a frame ends with the last encoder of a present's command buffer.
+    Frame 0 runs to the first present (it started before the capture: incomplete); frame k >= 1 is complete when it
+    ends with a present."""
+    rx = re.compile(present_re, re.I)
+    k, presents, ended = 0, [], set()
+    for n, e in enumerate(encoders):
+        e["frame"] = k
+        e["present"] = any(rx.search(f"{x['label']} {x['desc']}") for x in e["attachments"])
+        if e["present"]:
+            presents.append(e["index"])
+            ended.add(k)
+        nxt = encoders[n + 1] if n + 1 < len(encoders) else None
+        if k in ended and (not nxt or nxt["cb"] != e["cb"]):
+            k += 1
+    return {"presents": presents, "complete": sorted(f for f in ended if f >= 1), "frames": k + 1}
+
+
+def pick_targets(encoders, specs, auto, pool=None, lastdraw=None):
+    """[(name, gpudebug path, why)]"""
+    out = []
+    render = [e for e in (pool if pool is not None else encoders) if e["kind"] == "render"]
+    if auto and render:
+        def size(desc):
+            m = re.search(r"(\d+)x(\d+)", desc or "")
+            return m.group(0) if m else None
+
+        def last_write(tex):
+            hit = None
+            for e in render:
+                for x in e["attachments"]:
+                    if tex_ref(x["desc"]) == tex:
+                        hit = (e, x)
+            return hit
+        gsize = None
+        g = [e for e in render if sum(a["slot"].startswith("color") for a in e["attachments"]) >= 2]
+        if g:
+            e = max(g, key=lambda e: (sum(a["slot"].startswith("color") for a in e["attachments"]), e["calls"]))
+            e_g = e
+            # the G-buffer pass is often split over consecutive encoders on the same targets: its end is the last encoder
+            # of the contiguous run (in frame order) that keeps drawing to this encoder's colour0 texture
+            c0 = tex_ref(next(a["desc"] for a in e["attachments"] if a["slot"] == "color0"))
+            ix = render.index(e)
+            run = [e]
+            for n in render[ix + 1:]:
+                c = next((a for a in n["attachments"] if a["slot"] == "color0"), None)
+                if c and tex_ref(c["desc"]) == c0:
+                    run.append(n)
+                else:
+                    break
+            e_run = run
+            for a in e["attachments"]:
+                if a["slot"].startswith("color"):
+                    t = tex_ref(a["desc"])
+                    le, la = e, a
+                    for n in e_run:   # end of the G-buffer pass (last encoder of its run that has this texture)
+                        for x in n["attachments"]:
+                            if x["slot"] == a["slot"] and tex_ref(x["desc"]) == t:
+                                le, la = n, x
+                    gsize = gsize or size(a["desc"])
+                    out.append((f"gbuffer-{a['slot']}", la["path"], f"{a['slot']} of the widest pass {e['path']} ({e['calls']} calls), "
+                                f"fetched at the end of the pass run, {le['path']} ({len(e_run)} encoders): {a['desc']}"))
+        # depth: the depth attachment of the G-buffer pass itself (end of that pass); without a G-buffer pass, of the
+        # render encoder with the most draws (a shadow map of another size is never picked when a G-buffer exists)
+        src = None
+        if g:
+            src = None
+            for n in e_run:
+                for x in n["attachments"]:
+                    if x["slot"] == "depth":
+                        src, sn = x, n
+            if src:
+                out.insert(0, ("depth", src["path"], f"depth of the G-buffer pass run, at its end {sn['path']}: {src['desc']}"))
+        if not src:
+            dd = [e for e in render if any(a["slot"] == "depth" for a in e["attachments"])]
+            if dd:
+                e = max(dd, key=lambda e: e["calls"])
+                a = next(a for a in e["attachments"] if a["slot"] == "depth")
+                out.insert(0, ("depth", a["path"], f"depth of the pass with most draws {e['path']} ({e['calls']}) at its end: {a['desc']}"))
+        f = [e for e in render if any(a["slot"] == "color0" for a in e["attachments"])]
+        fp = [e for e in f if e.get("present")]
+        if f:
+            e = (fp or f)[-1]
+            a = next(a for a in e["attachments"] if a["slot"] == "color0")
+            what = "the present (drawable)" if fp else "the last render encoder"
+            if g and fp and e["index"] < e_g["index"]:
+                what += " [no present after the G-buffer pass in the capture: an earlier frame's picture]"
+            out.append(("final", a["path"], f"color0 of {what} {e['path']} {a['desc']}"))
+    # fetch of an ENCODER attachment returns the state at the start of that encoder (measured: identical for every
+    # draw-level probe, differing from the state at the last draw): fetch through the encoder's last draw call instead
+    if lastdraw:
+        fixed = []
+        for n, p, why in out:
+            m = re.match(r"^(/commands/cb\d+/re\d+)/(\w+)$", p)
+            if m and m.group(1) in lastdraw:
+                p, why = f"{lastdraw[m.group(1)]}/{m.group(2)}", why + " [state at its last draw]"
+            fixed.append((n, p, why))
+        out = fixed
+    for spec in specs:
+        name, _, s = spec.partition("=")
+        if s.startswith("/") or s.startswith("@"):
+            out.append((name, s, "given"))
+            continue
+        how, _, rx = s.partition(":")
+        if how == "after":   # after:cbN/reM[:slot] = attachment slot (default color0) at the end of that encoder
+            pth, _, slot = rx.partition(":")
+            pth = pth if pth.startswith("/") else "/commands/" + pth
+            e = next((e for e in encoders if e["path"] == pth), None)
+            at = next((a for a in e["attachments"] if a["slot"] == (slot or "color0")), None) if e else None
+            if at:
+                out.append((name, at["path"], f"after {pth}: {at['slot']} {at['desc']}"))
+            else:
+                say(f"target {name}: no {slot or 'color0'} on encoder {pth}")
+            continue
+        rx = re.compile(rx, re.I)
+        hit = None
+        for e in encoders:
+            for a in e["attachments"]:
+                hay = f"{a['label']} {e['label']}" if how == "label" else a["desc"]
+                if rx.search(hay):
+                    hit = (e, a)
+        if hit:
+            out.append((name, hit[1]["path"], f"{how} match: {hit[1]['path']} {hit[1]['desc']}"))
+        else:
+            say(f"target {name}: no attachment matches {s}")
+    return out
+
+
+def inspect(a, trace=None):
+    trace = os.path.abspath(trace or a.trace)
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.join(out, "targets"), exist_ok=True)
+    t0 = time.time()
+    sess = Session(trace, a.timeout)
+    try:
+        cbs, encoders, calls = walk(sess)
+        pipes = call_detail(sess, calls) if a.call_detail else {}
+        frames = segment(cbs, encoders, a.present_re)
+        say(f"walked {len(cbs)} command buffers, {len(encoders)} encoders, {len(calls)} calls in {time.time() - t0:.0f}s")
+        by_enc = {}
+        for c in calls:
+            k = pname(c)
+            by_enc.setdefault(c["encoder"], {})[k] = by_enc.get(c["encoder"], {}).get(k, 0) + 1
+        _after = [e for e in encoders if e["frame"] >= 1] if frames["presents"] else []
+        _g = [e for e in (_after or encoders) if e["kind"] == "render" and sum(x["slot"].startswith("color") for x in e["attachments"]) >= 2] \
+            or [e for e in encoders if e["kind"] == "render" and sum(x["slot"].startswith("color") for x in e["attachments"]) >= 2]
+        gp = max(_g, key=lambda e: (sum(x["slot"].startswith("color") for x in e["attachments"]), e["calls"])) if _g else None
+        with open(os.path.join(out, "passes.tsv"), "w") as f:
+            f.write("index\tframe\tcb\tencoder\tkind\tlabel\tgroups\tcalls\tattachments\tpipelines\tslots\tgbuffer_pass\n")
+            for e in encoders:
+                att = "; ".join(f"{x['slot']}={x['desc']} {x['label']!r}" for x in e["attachments"])
+                pl = "; ".join(f"{k} x{n}" for k, n in sorted(by_enc.get(e["index"], {}).items(), key=lambda kv: -kv[1])[:8])
+                f.write(f"{e['index']}\t{e['frame']}{'P' if e['present'] else ''}\t{e['cb']}\t{e['path']}\t{e['kind']}\t{e['label']}\t{'/'.join(e['groups'])}\t{e['calls']}\t{att}\t{pl}\t{','.join(x['slot'] for x in e['attachments'])}\t{'G' if e is gp else ''}\n")
+        with open(os.path.join(out, "calls.tsv"), "w") as f:
+            f.write("encoder\tpath\tkind\tsummary\tpipeline\tpipeline_label\tfunctions\n")
+            for c in calls:
+                f.write(f"{c['encoder']}\t{c['path']}\t{c['kind']}\t{c['summary']}\t{c.get('pipeline', '')}\t{c.get('pipeline_label', '')}\t{c.get('functions', '')}\n")
+        pick = encoders
+        mrt = lambda es: [e for e in es if e["kind"] == "render" and sum(x["slot"].startswith("color") for x in e["attachments"]) >= 2]
+        if frames["presents"]:
+            # Frame 0 began before the capture: whatever it reads that was written earlier (depth, history, GPU-written
+            # buffers) is the capture-start snapshot, so its passes are not a faithful frame. Take targets from the
+            # encoders after the first present (all later frames together: with frame generation a 'complete frame'
+            # between two presents is often only the generated present). Fall back to the busiest complete frame,
+            # then to the whole capture, when that part has no multi-target pass.
+            after = [e for e in encoders if e["frame"] >= 1]
+            if mrt(after):
+                pick = after
+                say(f"auto targets from frames 1..{frames['frames'] - 1} of the capture ({len(pick)} encoders, {sum(e['calls'] for e in pick)} calls)")
+            elif mrt(encoders):
+                # the only multi-target pass is in frame 0 (started before the capture): take it, and say so
+                say("auto targets: the only G-buffer-like pass is in frame 0, which began before the capture; its inputs "
+                    "written earlier are the capture-start snapshot (capture a later frame, or more command buffers, for a whole frame)")
+            elif frames["complete"]:
+                k = max(frames["complete"], key=lambda f: (sum(e["calls"] for e in encoders if e["frame"] == f), -f))
+                pick = [e for e in encoders if e["frame"] == k]
+                say(f"auto targets from complete frame {k} of the capture ({len(pick)} encoders, {sum(e['calls'] for e in pick)} calls)")
+        elif a.auto_targets:
+            say("no present in the capture: auto targets from the whole capture")
+        ld = {}
+        for c in calls:
+            if c["kind"] == "draw":
+                ld[c["path"].rsplit("/", 1)[0]] = c["path"]
+        targets = pick_targets(encoders, a.target, a.auto_targets, pick, ld)
+        fetched = []
+        if targets:
+            ans = sess.batch([f"fetch {p} --out {os.path.join(out, 'targets', n + '.png')}" for n, p, _ in targets], chunk=50)
+            for (n, p, why), r in zip(targets, ans):
+                ok = "error" not in r
+                fetched.append({"name": n, "path": p, "why": why, "file": os.path.join(out, "targets", n + ".png") if ok else None,
+                                "width": r.get("width"), "height": r.get("height"), "error": r.get("error")})
+        if a.attachments == "last":
+            last = {}
+            for e in encoders:
+                for x in e["attachments"]:
+                    t = tex_ref(x["desc"])
+                    if t:
+                        last[t] = x
+            os.makedirs(os.path.join(out, "attachments"), exist_ok=True)
+            items = sorted(last.items())
+            ans = sess.batch([f"fetch {x['path']} --out {os.path.join(out, 'attachments', t[1:] + '.png')}" for t, x in items], chunk=50)
+            for (t, x), r in zip(items, ans):
+                fetched.append({"name": "attachment " + t, "path": x["path"], "why": "last write in the capture",
+                                "file": os.path.join(out, "attachments", t[1:] + ".png") if "error" not in r else None, "error": r.get("error")})
+    finally:
+        sess.close()
+    kinds = {}
+    for e in encoders:
+        kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+    ck = {}
+    for c in calls:
+        ck[c["kind"]] = ck.get(c["kind"], 0) + 1
+    unnamed = sum(1 for c in calls if c["kind"] in ("draw", "disp") and not labelled(c.get("pipeline_label")))
+    with open(os.path.join(out, "trace.json"), "w") as f:
+        json.dump({"trace": trace, "command_buffers": cbs, "encoders": encoders, "calls": calls, "pipelines": pipes, "targets": fetched}, f, indent=1)
+    lines = [f"trace {trace}",
+             f"command_buffers={len(cbs)} encoders={len(encoders)} " + " ".join(f"{k}={v}" for k, v in sorted(kinds.items())),
+             "calls=" + str(len(calls)) + " " + " ".join(f"{k}={v}" for k, v in sorted(ck.items())),
+             f"pipelines={len(pipes)} calls_without_pipeline_label={unnamed} (functions still listed in calls.tsv)",
+             f"presents={len(frames['presents'])} complete_frames={frames['complete']} (passes.tsv column frame; P = present encoder)"]
+    for t in fetched:
+        lines.append(f"target {t['name']}: {'OK ' + t['file'] if t['file'] else 'FAILED ' + str(t['error'])} ({t['why']})")
+    lines.append(f"seconds={time.time() - t0:.0f}")
+    with open(os.path.join(out, "summary.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    bad = [t for t in fetched if not t["file"]]
+    return 1 if bad or not encoders else 0
+
+
+# ---------------------------------------------------------------------------------------------------------- main
+def cap_args(p):
+    p.add_argument("--pid", type=int)
+    p.add_argument("--name", default=None, help="regex on the process name `gpucapture list` shows")
+    p.add_argument("--comm-suffix", default=None, help="the executable path (ps -o comm) ends with this")
+    p.add_argument("--wait-log")
+    p.add_argument("--frame-re", default=None, help="regex whose group 1 is the program's frame number")
+    p.add_argument("--frame", type=int, default=0)
+    p.add_argument("--boundary", default="auto")
+    p.add_argument("--count", type=int, default=1)
+    p.add_argument("--wait-max", type=float, default=1800)
+    p.add_argument("--capture-max", type=float, default=900)
+
+
+def insp_args(p):
+    p.add_argument("--target", action="append", default=[])
+    p.add_argument("--no-auto-targets", dest="auto_targets", action="store_false")
+    p.add_argument("--attachments", choices=("none", "last"), default="none")
+    p.add_argument("--no-call-detail", dest="call_detail", action="store_false")
+    p.add_argument("--present-re", default=r"Drawable", help="an attachment label/description matching this is a present (frame end)")
+    p.add_argument("--timeout", type=float, default=3600, help="per gpudebug call, seconds")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="runkit-gpucap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    c = sub.add_parser("capture"); cap_args(c); c.add_argument("--out", required=True)
+    i = sub.add_parser("inspect"); i.add_argument("trace"); i.add_argument("--out", required=True); insp_args(i)
+    r = sub.add_parser("run"); cap_args(r); insp_args(r); r.add_argument("--dir", required=True)
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 2
+    if a.cmd in ("capture", "run"):
+        if not (a.pid or a.name or a.comm_suffix):
+            ap.error("one of --pid, --name, --comm-suffix")
+        if a.wait_log and not a.frame_re:
+            ap.error("--wait-log needs --frame-re")
+    if a.cmd == "capture":
+        return capture(a)
+    if a.cmd == "inspect":
+        return inspect(a)
+    a.out = os.path.join(a.dir, "frame.gputrace")
+    rc = capture(a)
+    if rc:
+        return rc
+    a.out = a.dir
+    return inspect(a, trace=os.path.join(a.dir, "frame.gputrace"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

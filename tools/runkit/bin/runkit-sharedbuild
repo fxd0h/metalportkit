@@ -1,0 +1,29 @@
+#!/bin/bash
+# runkit-sharedbuild: shared build state per base commit for parallel agents; the source sync happens INSIDE the lock.
+#   runkit-sharedbuild --src <worktree> --root <dir> [--ref <ref>] [--lock <file>] [--wait-s N] -- <build cmd...>
+#   runkit-sharedbuild --selftest
+# BASE = short merge-base(worktree HEAD, ref) (default ref: origin/main). The sources are mirrored into <root>/base-<BASE>/ (same absolute path for
+# every agent, so cargo fingerprints and compiler caches hit), with rsync --checksum and without -t: unchanged files keep their mtime, changed
+# files get a fresh one, so only the crates that differ between agents rebuild. The command runs in the mirror with CARGO_TARGET_DIR=<root>/target-base-<BASE>.
+# Prints: mode=shared base=<sha> rebuilt_crates=<n> secs=<s>.  RUNKIT_BUILD_PRIVATE=1 or no merge-base: runs in the worktree, mode=private.
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = --selftest ]; then
+  T=${MPK_RUNKIT_TEST_DIR:-$here/../scratch}/sharedbuild-selftest; mkdir -p "$T/a" "$T/b" "$T/m"
+  echo one > "$T/a/x"; echo two > "$T/a/y"; cp -p "$T/a/x" "$T/a/y" "$T/b/"
+  rs() { /usr/bin/rsync -rl --checksum --delete --exclude .git/ "$1/" "$T/m/"; }
+  rs "$T/a"; m1=$(stat -f %m "$T/m/x"); sleep 1.2
+  echo changed > "$T/b/y"; rs "$T/b"; m2=$(stat -f %m "$T/m/x"); [ "$m1" = "$m2" ] || { echo "FAIL: unchanged file touched"; exit 1; }
+  [ "$(cat "$T/m/y")" = changed ] || { echo "FAIL: changed file not synced"; exit 1; }
+  echo "PASS runkit-sharedbuild selftest"; exit 0
+fi
+SRC= ROOT= REF=origin/main LOCK= WAIT=5400
+while [ $# -gt 0 ]; do case $1 in --src) SRC=$2; shift 2;; --root) ROOT=$2; shift 2;; --ref) REF=$2; shift 2;; --lock) LOCK=$2; shift 2;; --wait-s) WAIT=$2; shift 2;; --) shift; break;; *) echo "usage: see header" >&2; exit 2;; esac; done
+[ -n "$SRC" ] && [ -n "$ROOT" ] && [ $# -gt 0 ] || { echo "usage: runkit-sharedbuild --src <wt> --root <dir> -- cmd..." >&2; exit 2; }
+BT0=$(date +%s); BASE=; [ -z "${RUNKIT_BUILD_PRIVATE:-}" ] && BASE=$(git -C "$SRC" merge-base HEAD "$REF" 2>/dev/null | cut -c1-8)
+ERR=$ROOT/last-build-$(basename "$SRC").err; mkdir -p "$ROOT"; : > "$ERR"
+if [ -z "$BASE" ]; then MODE=private; ( cd "$SRC" && "$@" ) 2> >(tee "$ERR" >&2); rc=$?
+else MODE=shared; M=$ROOT/base-$BASE; LOCK=${LOCK:-$ROOT/build-$BASE.lock}; mkdir -p "$M"
+  lockf -k -t "$WAIT" "$LOCK" sh -c '/usr/bin/rsync -rl --checksum --delete --exclude target/ --exclude .git/ "$1/" "$2/" || exit 3
+    cd "$2" && T=$3 && shift 3 && CARGO_TARGET_DIR=$T exec "$@"' _ "$SRC" "$M" "$ROOT/target-base-$BASE" "$@" 2> >(tee "$ERR" >&2); rc=$?
+fi
+sleep 1; echo "runkit-sharedbuild: mode=$MODE base=${BASE:--} rebuilt_crates=$(grep -c '^ *Compiling ' "$ERR") secs=$(( $(date +%s) - BT0 ))" >&2; exit $rc

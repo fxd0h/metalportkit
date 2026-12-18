@@ -1,0 +1,31 @@
+[package]
+name = "inputtape-macos"
+description = "Game input on macOS: controller family detection and button glyphs, keyboard and mouse as a virtual gamepad with remapping and a settings file, and (optional) a clean GameController wrapper."
+keywords = ["gamepad", "macos", "input", "controller", "keybindings"]
+categories = ["game-development", "os::macos-apis"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The GameController wrapper (macOS only). Off by default: the rest of the crate has no dependencies.
+gamecontroller = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-game-controller"]
+
+[dependencies]
+inputtape = { path = "../inputtape", version = "0.1.0" }
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-game-controller = { version = "0.3", optional = true }
+
+[[example]]
+name = "pad_state"
+required-features = ["gamecontroller"]
+
+[[test]]
+name = "gc"
+required-features = ["gamecontroller"]

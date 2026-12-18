@@ -1,0 +1,99 @@
+# Lessons from porting work (Dec 2026)
+
+Generic rules and the small tools that enforce them. No project data here: names, addresses and hashes belong in the
+project's own config. Tests: `tools/runkit/test/test_lessons.py` (also run by `runkit/test/selftest.sh lessons`).
+
+## 1. Config parity between two builds or hosts: `runkit-parity`
+Every build logs one line at startup: `EFFECTIVE key=value ...` (build identity, profile, normalised argv, sorted
+environment `env=K=V,K=V`). `runkit-parity A.log B.log --allow allow.tsv` compares the last such line of each log. Exit 0 equal or only
+allowed differences, 1 other differences, 2 a line is missing (a missing line is a failure, not a pass), 3 allowlist invalid.
+The allowlist is TSV `key<TAB>reason`; a row without a reason is rejected. A deliberate difference is accepted only with
+`--waive REASON --waiver-log FILE`, which appends a row; run launchers must call it a few seconds after start and kill the run on exit 1.
+Why: a config error between two builds wastes hours because nothing looks wrong.
+
+## 2. Runaway GPU work: `runkit-gpusane`
+- A command buffer that exceeds N seconds is a runaway. `runkit-gpusane cb LOG --max-s N` lists them from a log with `cb=<id> <ms> ms` lines
+  (`--regex` for another format). In the program, time every command buffer (GPU end minus GPU start) and trip at N.
+- Lesson: aborting the process does NOT free a GPU channel that never completes; the machine can need a reboot. A guard must trip before the
+  buffer becomes unending, and the only reliable stop is not submitting it. Keep a per-submit note (programs in encode order, grid sizes)
+  in the guard slot so a trip names its suspect; make sure the note is not truncated (a note that ends early hides the culprit).
+- Indirect dispatch arguments come from a GPU buffer: validate them before use (clamp, or refuse). `runkit-gpusane indirect X Y Z`
+  flags values over the device limit or a threadgroup total over a bound; uninitialised patterns (0xdeadbeef) are the typical case.
+  A clamp that never fires in a hanging run refutes "garbage arguments" as the cause: keep the clamp, look elsewhere.
+- A run must use the build you think it uses: refuse a binary missing a marker string of the safety feature (`runkit-fresh-gate`).
+
+## 3. Guest-stack clobber class: `runkit-stackcheck`
+In a recompiler or lift host, a host-to-guest call that starts at the thread's stack top (or at a stale saved top) overwrites live guest
+frames: the callee's shadow space and stack arguments sit above its entry stack pointer. It bit three times in one project, in different places.
+Rule: a new guest call must start strictly below the lowest live guest stack pointer of that thread: `new_rsp < live_rsp`, where
+live = min over the thread's current import-call frame, the innermost running lifted code, and any callback frame. Nested hooks must restore the
+enclosing hook's top, not the thread's original top. Add the assertion to the single funnel function all host-to-guest calls pass through;
+log each violation as `thread<TAB>new<TAB>live` and run `runkit-stackcheck` on the log in tests. Audit by listing every host-to-guest path and its start pointer.
+Symptom to recognise: a saved register in a caller frame changes between two calls with no write by the caller.
+
+## 4. Lift coverage gaps: `runkit-liftgaps`
+Do not die on an unresolved indirect target. Park the thread, log `unresolved guest target 0x..` and append `0xADDR<TAB>count<TAB>context`
+to a recorder file (append-only, one process-wide file, dedupe on read). `runkit-liftgaps FILES... [--known lifted.txt] --out gaps.tsv` merges
+logs and recorder files into a sorted list that feeds the next lift round as extra entry points. Distinguish "outside every image" (data
+or a bad pointer) from "inside an image, not a function start" (a missing entry: add it to the lift).
+
+## 5. Counter window-boundary artefacts: `runkit-windows`
+Per-window counters (frames of audio per second, events per second) written from a callback show a +d / -d pair when one
+quantum straddles the window edge (for example 47520 followed by 48480 around 48000). That is not a loss. The first window of a stream is
+partial. Rule: never call a window a dropout unless the dip is unpaired or an independent counter (underrun count, ring-empty count) agrees.
+`runkit-windows` labels each window OK, PAIRED, START or REAL and exits 1 only for REAL. Do not correlate paired deviations with other signals.
+
+## 6. Scene-triggered capture across hosts: `runkit-trigger`
+Hosts boot at different speeds, and a program can load a different place each time even from the same save. Do not capture at an absolute frame:
+trigger on a scene or story event in the log plus N frames. `runkit-trigger LOG... --event RE --after N` prints the frame for each log. A capture-replay
+tool may not reproduce every draw (some calls are not replayable): the live dump of the same frame, in the running process, is the truth;
+treat the replay as a diagnostic only.
+
+## 7. Black screen and frame limiter: `runkit-verdict`
+- A picture is black only if EVERY display plane is black (final colour, UI/overlay, and any plane the platform composes). `black PLANE=FRAC ... --expect N`
+  returns exit 3 (NA) when fewer planes were measured than expected: a check that did not look at everything proves nothing.
+- Name what limits the frame rate before tuning: HOST-CAP (display or limiter of the host, interval = 1/cap with CPU and GPU under 90 percent of it),
+  TITLE-CAP (the program's own cap), GPU, CPU, UNKNOWN. `limiter --cpu-ms --gpu-ms --interval-ms [--host-cap F] [--title-cap F]`.
+
+## 8. Cache fingerprint: `runkit-fingerprint`
+A cache key must contain only inputs that change the cached bytes, and each must carry evidence (the code line that reads it on the translation
+path, or a measured A/B). A setting that is not cache-affecting must never change the key: otherwise a harmless flag costs a cold cache.
+Manifest TSV `input<TAB>cache|noncache<TAB>evidence`. `check` fails on any row without evidence; `key MANIFEST VALUES [--strict]` hashes the cache
+rows only and, with `--strict`, fails on values nobody classified.
+
+## 13. Waiting for a run: `runkit-waitfor`
+Never wait with `while pgrep -f PATTERN; do sleep 5; done`: the waiting shell's own command line contains PATTERN, so `pgrep -f` matches the
+waiter and the loop never ends (7 hours lost this way). Wait on a pid or a done-file: `runkit-waitfor --pid N` or
+`runkit-waitfor --file RUN.log [--done-regex DONE] [--fail-regex 'REFUSED|PARITY FAIL|BUILD-FAIL'] [--timeout S]`.
+Exit 0 done, 3 failed (the matching line is printed: a run that refuses early ends the wait at once), 4 timeout. A zombie pid counts as gone.
+
+## 14. Per-unit cost drift: `runkit-cost-drift`
+A cost per unit (ms per MiB, ms per item) that grows 3x across a run while the work per row stays flat is a drift, not load. Input: a log plus two
+regexes (time field, work field) or a TSV with column numbers. Output: ms/unit per window, the slope, and DRIFT / FLAT (WORK-VARIES when the work itself changed).
+Cause found in practice: frame-critical parallel work ran on a thread pool of background QoS (utility class). It was fine while cores were free and
+starved once the main workload filled the performance cores. Fix: run frame-critical helpers at the QoS class of the frame, not at utility.
+
+## 15. Lockfile in a translation-cache key: `runkit-fingerprint lockkey`
+If a translation or shader cache key hashes the workspace lockfile, drop the workspace's own crate entries entirely (name, version and dependency lists
+are wiring, not translation input). Adding one internal dependency changed the lockfile and emptied a whole shader cache. `runkit-fingerprint lockkey Cargo.lock`
+keeps only `[[package]]` blocks that have a `source` line (external crates) and hashes those; internal version bumps and new internal dependencies leave the key unchanged.
+
+## 16. Native write tracking by page protection (doc only)
+(a) Unwatch order: make the page writable BEFORE clearing the "watched" mark. A write in the gap between the two faults with no owner. Keep an
+"ever armed" bit per page and resolve any fault on such a page, even when it is no longer marked watched.
+(b) Kernel writes (`read()` / `pread()` into a protected page) do not fault: they fail with EFAULT. Open (unprotect) the destination pages before every
+host-side read into tracked memory, on every platform and every I/O path, not only the one that was seen failing.
+
+## 17. A/B switches read once cannot be flipped (doc only)
+A switch cached at first use (`OnceLock`, a static initialised on first read) cannot be flipped in-run: both arms of an in-run A/B then run the same code and
+the comparison means nothing. For in-run A/B, make the key hot (read on each use, or from an atomic that the flip updates) and record the flip as in `runkit-ab-read`;
+prove it by a counter that differs between arms.
+
+## 18. Shared build state per base commit for parallel agents
+N agents each building their own worktree recompile the whole workspace: cargo fingerprints and compiler caches key on the absolute source path, so a per-worktree
+path misses even when the code is identical. Mirror every agent's sources into ONE path per base commit (`base-<merge-base>`), with one target dir, so only the
+crates that differ between agents rebuild. Rules: (a) rsync with `--checksum` and no `-t`: unchanged files keep their mtime, changed ones get a fresh one;
+(b) the sync runs INSIDE the build lock: outside it, two agents rewrite the shared mirror under each other; (c) keep results per agent (copy the finished
+binary to an agent-named folder, since the next build into the shared target replaces it); (d) a no-op build leaves the binary older than the build start,
+so do not use "newer than start" as the proof of a fresh binary there; (e) print one line per build (mode, base, crates rebuilt) so a miss is visible.
+Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `RUNKIT_BUILD_PRIVATE=1`.

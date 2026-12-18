@@ -1,0 +1,5 @@
+name	status	conflict_rules	note
+APP_FAST_PATH	LIVE	APP_FAST_PATH=1|APP_SAFE_MODE=1	uses the fast path
+APP_SAFE_MODE	LIVE	-	disables optimisations
+APP_TRACE_LEVEL	PROBE	APP_TRACE_LEVEL>2|APP_FAST_PATH=1	diagnostic only
+APP_OLD_THING	DEAD	-	no reader left in the code

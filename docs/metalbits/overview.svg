@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-labelledby="t">
+<title id="t">metalbits: pass waits from memory reach, an epoch clock with a retire queue, and a redundant-state filter</title>
+<style>
+ :root{--bg:#f6f8fa;--bd:#d0d7de;--tx:#1f2328;--mu:#57606a;--bx:#fff;--a:#ddf4ff;--as:#0969da;--g:#dafbe1;--gs:#1a7f37;--o:#fff1e5;--os:#bc4c00;--r:#ffebe9;--rs:#cf222e}
+ @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--bd:#30363d;--tx:#e6edf3;--mu:#8b949e;--bx:#161b22;--a:#0c2d6b;--as:#58a6ff;--g:#0f2d1a;--gs:#3fb950;--o:#3a2208;--os:#f0883e;--r:#3d1418;--rs:#ff7b72}}
+ text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:var(--tx)}
+ .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}.t{font-size:15px;font-weight:600}.s{font-size:11.5px;fill:var(--mu)}
+ .bg{fill:var(--bg);stroke:var(--bd)}.box{fill:var(--bx);stroke:var(--mu);stroke-width:1.4}
+ .a{fill:var(--a);stroke:var(--as);stroke-width:1.5}.g{fill:var(--g);stroke:var(--gs);stroke-width:1.5}.o{fill:var(--o);stroke:var(--os);stroke-width:1.5}.r{fill:var(--r);stroke:var(--rs);stroke-width:1.5}
+ .ln{stroke:var(--mu);stroke-width:1.6;fill:none}.dash{stroke:var(--mu);stroke-width:1.3;fill:none;stroke-dasharray:5 4}
+ .ar{fill:var(--mu)}
+</style>
+<rect class="bg" x=".5" y=".5" width="959" height="539" rx="8"/>
+<text class="t" x="20" y="28">1  deps: waits from what each pass reads and writes</text>
+<text class="s" x="20" y="46">Two chains over different blocks, interleaved. Serial order: 4 deep. Hazard order: 2 deep.</text>
+<rect class="a" x="30" y="66" width="86" height="36" rx="5"/><text class="m" x="42" y="89">0 A -&gt; B</text>
+<rect class="g" x="136" y="66" width="86" height="36" rx="5"/><text class="m" x="148" y="89">1 C -&gt; D</text>
+<rect class="a" x="242" y="66" width="86" height="36" rx="5"/><text class="m" x="254" y="89">2 B -&gt; A</text>
+<rect class="g" x="348" y="66" width="86" height="36" rx="5"/><text class="m" x="360" y="89">3 D -&gt; C</text>
+<path class="ln" d="M73 102V130H285V104"/><polygon class="ar" points="285,104 281,112 289,112"/>
+<path class="ln" d="M179 102V122H391V104"/><polygon class="ar" points="391,104 387,112 395,112"/>
+<text class="s" x="30" y="150">waits: 2 -&gt; 0, 3 -&gt; 1. Pass 1 does not wait for 0. Metal 3: MTLFence per edge. Metal 4: a barrier.</text>
+<rect class="o" x="470" y="62" width="470" height="92" rx="6"/>
+<text class="m" x="484" y="84">deps_for(&amp;accesses) -&gt; Vec&lt;Vec&lt;usize&gt;&gt;   (hazards, transitively reduced)</text>
+<text class="m" x="484" y="104">check(&amp;accesses, &amp;waits) -&gt; Vec&lt;(earlier, later)&gt;  (empty = ordered)</text>
+<text class="s" x="484" y="126">Access::everything() waits for all; Access::untracked() is outside the order.</text>
+<text class="s" x="484" y="142">Test on a real GPU: 4 chains x 6 passes: depth 6 instead of 24, words equal the CPU's.</text>
+
+<text class="t" x="20" y="196">2  clock + retire: free a GPU resource only after the GPU is done</text>
+<rect class="box" x="30" y="214" width="170" height="64" rx="6"/><text x="42" y="236">host drops a texture</text><text class="m" x="42" y="258">retire(class, mask, bytes, x)</text>
+<path class="ln" d="M200 246H250"/><polygon class="ar" points="250,246 242,242 242,250"/>
+<rect class="a" x="252" y="214" width="190" height="64" rx="6"/><text x="264" y="236">per-thread ring + ticket</text><text class="s" x="264" y="256">ticket = submissions begun so far</text><text class="s" x="264" y="270">no lock, no allocation</text>
+<path class="ln" d="M442 246H492"/><polygon class="ar" points="492,246 484,242 484,250"/>
+<rect class="g" x="494" y="214" width="200" height="64" rx="6"/><text class="m" x="506" y="236">reap()</text><text class="s" x="506" y="256">clock.passed(ticket, mask)?</text><text class="s" x="506" y="270">yes: drop, low class first</text>
+<path class="ln" d="M694 246H744"/><polygon class="ar" points="744,246 736,242 736,250"/>
+<rect class="box" x="746" y="214" width="194" height="64" rx="6"/><text x="758" y="236">memory freed</text><text class="s" x="758" y="256">children before parents</text>
+<rect class="o" x="30" y="302" width="910" height="104" rx="6"/>
+<text class="m" x="44" y="326">sub = clock.begin(domain)      number taken before encoding; dropping it ends the number</text>
+<text class="m" x="44" y="346">metal::track(&amp;sub, &amp;cmd_buf)   holds the number until the completion handler runs</text>
+<text class="m" x="44" y="366">done(domain) = highest N with every number up to N ended  (contiguous watermark)</text>
+<text class="s" x="44" y="388">A command buffer that never reports: Landing::lost() ends its number; tickets over it wait for a later real landing.</text>
+
+<text class="t" x="20" y="440">3  encdedup: skip set calls that change nothing</text>
+<rect class="box" x="30" y="456" width="250" height="60" rx="6"/><text class="m" x="42" y="478">set_pipeline(P) set_scissor(S)</text><text class="m" x="42" y="498">set_fragment_bytes(c) draw</text>
+<path class="ln" d="M280 486H330"/><polygon class="ar" points="330,486 322,482 322,490"/>
+<rect class="r" x="332" y="456" width="200" height="60" rx="6"/><text class="m" x="344" y="478">Filter::pipeline(P)</text><text class="s" x="344" y="498">same as last time? drop it</text>
+<path class="ln" d="M532 486H582"/><polygon class="ar" points="582,486 574,482 574,490"/>
+<rect class="a" x="584" y="456" width="356" height="60" rx="6"/><text x="596" y="478">real encoder</text><text class="s" x="596" y="498">draws, dispatches, barriers always go through</text>
+</svg>

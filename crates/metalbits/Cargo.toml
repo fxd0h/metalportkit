@@ -1,0 +1,28 @@
+[package]
+name = "metalbits"
+description = "Small building blocks for Metal renderers in Rust: a pass dependency graph from memory reach, an epoch clock and retire queue that free GPU resources only after the GPU is done, a redundant encoder-state filter, and GPU timestamps of command buffers."
+keywords = ["metal", "gpu", "apple-silicon", "synchronization", "resource-lifetime"]
+categories = ["graphics", "rendering", "concurrency", "os::macos-apis"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Real Metal bindings (objc2-metal): encoder wrappers, command-buffer tracking, GPU timestamps. Only effective on
+# macOS: on other targets the feature is accepted and compiles to nothing. The pure parts need none of this.
+default = ["metal"]
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:block2"]
+
+[dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-metal = { version = "0.3", optional = true }
+block2 = { version = "0.6", optional = true }

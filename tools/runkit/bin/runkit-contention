@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""runkit-contention: tell whether other work on this machine spoiled a measurement.
+
+  runkit-contention sample                       one row: load1, GPU utilisation (macOS), top foreign processes
+  runkit-contention step --state FILE --tsv FILE --t0 EPOCH [options]
+                                                 ONE sample per call, for a caller that owns the loop (a shell script
+                                                 that samples every N s). The streaks live in --state (a small JSON file;
+                                                 delete it to start over). Appends a row to --tsv (time, elapsed, load1, gpu,
+                                                 top1, top2, top3, flags: tab separated, `ps` CPU text kept as is; flags L = foreign
+                                                 CPU sum condition held, C = hot-process condition held, - none). With
+                                                 --foreign-tsv FILE also appends `foreign<TAB>elapsed<TAB>sum`. Prints one line
+                                                 `WHY<TAB>text`: the culprits found so far in this state (empty text = clean):
+                                                   foreign cpu S% above M for Ns (load1 L; top non-game: TOP1)
+                                                   cpu NAME P% for Ns
+                                                 Conditions need --sustain seconds in a row. --now EPOCH overrides the clock (tests).
+  runkit-contention run [options] -- COMMAND...  run COMMAND, sample every --interval s while it runs, print a verdict
+
+"Foreign" = every process whose command line does NOT match --own-re (put your own tool and the program under test
+there). Load average is logged but not judged: the measured program's own threads inflate it. Two conditions make
+a run CONTENDED, each only after it has held for --sustain seconds in a row:
+  - the summed CPU% of foreign processes is above --foreign-max (default 300 = three cores);
+  - one foreign process is above --cpu-max (default 200) (a hot neighbour: a compile, an indexer).
+`run` writes one TSV row per sample (--tsv FILE: time, elapsed, load1, gpu_pct, foreign_sum, top1, top2, top3, flags;
+flag L = load condition, C = hot-process condition), prints one line
+  CONTENTION verdict=CLEAN|CONTENDED samples=N foreign_max=P [why=...]
+and exits with the command's exit code (or 3 with --strict when CONTENDED and the command succeeded).
+Test hook: --sample-file F (or env MPK_RUNKIT_SAMPLE_FILE) reads the first line `load|gpu|cpu name|cpu name|cpu name` from F
+instead of looking at the machine, so the logic can be tested without load.
+Config [contention]: own_re, foreign_max, cpu_max, sustain, interval."""
+import argparse, os, re, subprocess, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+
+def procs(own_re):
+    out = subprocess.run(["ps", "-Ao", "pcpu=,args="], capture_output=True, text=True).stdout.splitlines()
+    rows = []
+    me = str(os.getpid())
+    for l in out:
+        p, _, args = l.strip().partition(" ")
+        try:
+            pc = float(p)
+        except ValueError:
+            continue
+        if own_re.search(args) or "runkit-contention" in args:
+            continue
+        rows.append((pc, os.path.basename(args.split(" ")[0]) or "?"))
+    rows.sort(reverse=True)
+    return rows
+
+def gpu_pct():
+    """GPU device utilisation from ioreg (macOS); '-' elsewhere or when unavailable."""
+    try:
+        o = subprocess.run(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return "-"
+    m = re.search(r'"Device Utilization %"=(\d+)', o)
+    return m.group(1) if m else "-"
+
+def sample(own_re, sample_file=None):
+    """-> (load1, gpu, foreign_sum, [(cpu, name) x3])"""
+    if sample_file:
+        load, gpu, *top = open(sample_file).readline().strip().split("|")
+        t = []
+        for x in top[:3]:
+            c, _, n = x.partition(" ")
+            t.append((float(c), n))
+        return load, gpu, sum(c for c, _ in t), t
+    try:
+        load = "%.2f" % os.getloadavg()[0]
+    except OSError:
+        load = "?"
+    rows = procs(own_re)
+    return load, gpu_pct(), sum(c for c, _ in rows), rows[:3]
+
+class Judge:
+    def __init__(s, foreign_max, cpu_max, sustain):
+        s.fm, s.cm, s.sus = foreign_max, cpu_max, sustain
+        s.load_since = None; s.hot_name = None; s.hot_since = None; s.why = []; s.fmax = 0.0
+    def feed(s, now, fsum, top):
+        s.fmax = max(s.fmax, fsum)
+        flags = ""
+        if fsum > s.fm:
+            s.load_since = s.load_since if s.load_since is not None else now
+        else:
+            s.load_since = None
+        if top and top[0][0] > s.cm:
+            if s.hot_name != top[0][1]:
+                s.hot_name, s.hot_since = top[0][1], now
+        else:
+            s.hot_name = s.hot_since = None
+        if s.load_since is not None and now - s.load_since >= s.sus:
+            flags += "L"
+            w = "foreign cpu %.0f%% above %g for %ds" % (fsum, s.fm, now - s.load_since)
+            if not any(x.startswith("foreign cpu") for x in s.why):
+                s.why.append(w)
+        if s.hot_since is not None and now - s.hot_since >= s.sus:
+            flags += "C"
+            w = "%s %.0f%% for %ds" % (s.hot_name, top[0][0], now - s.hot_since)
+            if not any(x.startswith(s.hot_name + " ") for x in s.why):
+                s.why.append(w)
+        return flags or "-"
+    @property
+    def contended(s):
+        return bool(s.why)
+
+def step(a, own):
+    import json
+    now = int(a.now if a.now is not None else time.time())
+    st = {"load_since": None, "hot_name": "", "hot_since": None, "why": ""}
+    try:
+        st.update(json.load(open(a.state)))
+    except (OSError, ValueError):
+        pass
+    if a.sample_file:
+        load, gpu, *top = open(a.sample_file).readline().strip().split("|")
+        top = top[:3]
+        fsum = "%.0f" % sum(float(x.split(" ")[0]) for x in top if x)
+    else:
+        try:
+            load = "%.2f" % os.getloadavg()[0]
+        except OSError:
+            load = "?"
+        gpu = gpu_pct()
+        rows = []
+        for l in subprocess.run(["ps", "-Ao", "pcpu=,args="], capture_output=True, text=True).stdout.splitlines():
+            l = l.strip()
+            p, _, args = l.partition(" ")
+            if own.search(l) or "runkit-contention" in l:
+                continue
+            try:
+                rows.append((float(p), "%s %s" % (p, os.path.basename(args.split(" ")[0]))))
+            except ValueError:
+                pass
+        rows.sort(key=lambda r: -r[0])
+        top = [r[1] for r in rows[:3]]
+        fsum = "%.0f" % sum(r[0] for r in rows)
+    p1, n1 = (top[0].split(" ", 1) + [""])[:2] if top else ("", "")
+    over = float(fsum or 0) > a.foreign_max
+    if over:
+        st["load_since"] = st["load_since"] if st["load_since"] is not None else now
+    else:
+        st["load_since"] = None
+    if p1 and float(p1) > a.cpu_max:
+        if st["hot_name"] != n1:
+            st["hot_name"], st["hot_since"] = n1, now
+    else:
+        st["hot_name"], st["hot_since"] = "", None
+    fl = ""
+    why = st["why"]
+    if st["load_since"] is not None and now - st["load_since"] >= a.sustain:
+        fl = "L"
+        if "foreign cpu" not in why:
+            why += (", " if why else "") + "foreign cpu %s%% above %g for %ds (load1 %s; top non-game: %s)" % (fsum, a.foreign_max, now - st["load_since"], load, top[0] if top else "")
+    if st["hot_since"] is not None and now - st["hot_since"] >= a.sustain:
+        fl += "C"
+        if ("%s %s%%" % (st["hot_name"], p1)) not in why and "cpu " not in why:
+            why += (", " if why else "") + "cpu %s %s%% for %ds" % (st["hot_name"], p1, now - st["hot_since"])
+    st["why"] = why
+    json.dump(st, open(a.state, "w"))
+    with open(a.tsv, "a") as f:
+        f.write("\t".join([str(now), str(now - a.t0), load or "?", gpu or "-"] + top + [fl or "-"]) + "\n")
+    if a.foreign_tsv:
+        with open(a.foreign_tsv, "a") as f:
+            f.write("foreign\t%d\t%s\n" % (now - a.t0, fsum))
+    print("WHY\t" + why)
+    return 0
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--own-re", default=cfg.get("contention", "own_re", r"runkit|(^|/)(ps|ioreg)( |$)"))
+    ap.add_argument("--foreign-max", type=float, default=float(cfg.get("contention", "foreign_max", 300)))
+    ap.add_argument("--cpu-max", type=float, default=float(cfg.get("contention", "cpu_max", 200)))
+    ap.add_argument("--sustain", type=float, default=float(cfg.get("contention", "sustain", 30)))
+    ap.add_argument("--interval", type=float, default=float(cfg.get("contention", "interval", 10)))
+    ap.add_argument("--tsv")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--state"); ap.add_argument("--t0", type=int, default=0); ap.add_argument("--now", type=int); ap.add_argument("--foreign-tsv")
+    ap.add_argument("--sample-file", default=os.environ.get("MPK_RUNKIT_SAMPLE_FILE"))
+    cmd = argv[0]
+    rest = argv[1:]
+    if "--" in rest:
+        i = rest.index("--"); opts, prog = rest[:i], rest[i + 1:]
+    else:
+        opts, prog = rest, []
+    a = ap.parse_args(opts)
+    own = re.compile(a.own_re)
+    if cmd == "sample":
+        load, gpu, fsum, top = sample(own, a.sample_file)
+        print("load1=%s gpu=%s foreign_cpu=%.0f top=%s" % (load, gpu, fsum, "|".join("%.0f %s" % t for t in top)))
+        return 0
+    if cmd == "step":
+        if not (a.state and a.tsv):
+            print(__doc__); return 2
+        return step(a, own)
+    if cmd != "run" or not prog:
+        print(__doc__); return 2
+    j = Judge(a.foreign_max, a.cpu_max, a.sustain)
+    p = subprocess.Popen(prog)
+    t0 = time.time(); n = 0
+    tsv = open(a.tsv, "w") if a.tsv else None
+    if tsv:
+        tsv.write("time\telapsed\tload1\tgpu\tforeign_cpu\ttop1\ttop2\ttop3\tflags\n")
+    while True:
+        now = time.time()
+        load, gpu, fsum, top = sample(own, a.sample_file)
+        fl = j.feed(now, fsum, top)
+        n += 1
+        if tsv:
+            tt = ["%.0f %s" % t for t in top] + ["-"] * (3 - len(top))
+            tsv.write("%d\t%d\t%s\t%s\t%.0f\t%s\t%s\t%s\t%s\n" % (now, now - t0, load, gpu, fsum, *tt, fl)); tsv.flush()
+        try:
+            p.wait(timeout=a.interval)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    print("CONTENTION verdict=%s samples=%d foreign_max=%.0f%s" % ("CONTENDED" if j.contended else "CLEAN", n, j.fmax, (" why=" + "; ".join(j.why)) if j.why else ""))
+    if p.returncode == 0 and a.strict and j.contended:
+        return 3
+    return p.returncode
+
+sys.exit(main())

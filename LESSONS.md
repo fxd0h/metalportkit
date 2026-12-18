@@ -1,0 +1,41 @@
+# Lessons index
+
+What porting work taught us, as tools and rules (generic; details in [docs/runkit/lessons.md](docs/runkit/lessons.md)).
+
+| # | Lesson | Tool / doc | Test |
+|---|--------|------------|------|
+| 1 | Two builds must run with the same effective config; differences need a reason | `runkit-parity` ([section](docs/runkit/lessons.md#1-config-parity-between-two-builds-or-hosts-runkit-parity)) | `test_parity` |
+| 2 | Runaway GPU buffers: trip before they never end; validate indirect arguments | `runkit-gpusane` (section 2) | `test_gpusane` |
+| 3 | Host-to-guest calls must start below live guest frames | `runkit-stackcheck` (section 3) | `test_stack` |
+| 4 | Record unresolved indirect targets for the next lift instead of dying | `runkit-liftgaps` (section 4) | `test_liftgaps` |
+| 5 | Paired +/- deviations at window edges are not dropouts | `runkit-windows` (section 5) | `test_windows` |
+| 6 | Capture on a scene event + N frames; live dump is truth over replay | `runkit-trigger` (section 6) | `test_trigger` |
+| 7 | Black means every plane black; label what limits the frame rate | `runkit-verdict` (section 7) | `test_verdict` |
+| 8 | Cache key = only cache-affecting inputs, each with evidence | `runkit-fingerprint` (section 8) | `test_fingerprint` |
+
+Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
+| 9 | In-run A/B arms are read per segment, dropping flip-straddling windows, ABBA-paired | `runkit-ab-read` | `--selftest` |
+| 10 | An A/B is void when the arms ran at different thermal pressure or clocks | `runkit-thermal` | `--selftest` |
+| 11 | The frame is bound by a wait-for chain, not by the busiest thread | `runkit-critpath` | `--selftest` |
+| 12 | A cleanup must never delete through a network mount | `runkit-remote-guard` | `--selftest` |
+| 13 | Wait for a run on a pid or a done-file, never `while pgrep -f PATTERN` (it matches the waiting shell itself) | `runkit-waitfor` (section 13) | `--selftest` |
+| 14 | A per-unit cost that grows while the work is flat is a drift; check the scheduling class of helpers | `runkit-cost-drift` (section 14) | `--selftest` |
+| 15 | A translation-cache key over a workspace lockfile drops the workspace's own entries | `runkit-fingerprint lockkey` (section 15) | `test_lockkey` |
+| 16 | Page-protection write tracking: unwatch order; kernel writes fail with EFAULT instead of faulting | doc (section 16) | n/a |
+| 17 | An A/B switch read once (OnceLock) cannot be flipped in-run | doc (section 17) | n/a |
+| 18 | Parallel agents share build state per base commit (same source path, sync INSIDE the lock) | `runkit-sharedbuild` (section 18) | `--selftest` |
+
+## 19. Nondeterministic scenes void A/B runs (18 Dec)
+Scripted runs from the same save and the same key presses can land in different game states (here: two scene states ~10 ms GPU apart, plus a menu-like "no world" state that still shows 30+ fps). Timing the key press to an internal milestone did not fix it. Classify every run by a scene signature read from the log (e.g. acceleration-structure instance counts and bounds), keep only runs in the expected state, retry the arm otherwise. fps and GPU ms alone cannot tell world from menu.
+
+## 20. One prebake stamp per cache (18 Dec)
+A shader cache keyed by a single stamp is valid for one cache-affecting configuration at a time: a second prebake with another switch set overwrites the first, and the next run of the first set is refused. Prebake immediately before each cache-affecting arm, or key the cache directory by the stamp.
+
+## 21. Compare GPU cost by trace union, not by per-command-buffer sums (18 Dec)
+A logged "gpu_ms" that sums only the command buffers whose completion handlers report times differs between submission paths (Metal 3 vs Metal 4 feedback) and produced a false +10 ms regression. Compare paths with the GPU-busy union from a Metal System Trace, plus fps in the same scene state.
+
+## 22. Builds and measured runs on one machine (18 Dec)
+A build that starts seconds before a measured run is not refused by a start-time check and contaminates the whole measurement. Measured-run launchers wait until no compiler process has run for N seconds, and build tools refuse while a game process exists.
+
+## 23. Clean-install gate before publishing (18 Dec)
+Every path a launcher reads outside the repository must be created by the setup, shipped, or reported by a doctor check. Before a public release, install from the export alone in a fresh account and reach gameplay with the doctor all green. (A mod's data folder existed only on the developer's main machine.)

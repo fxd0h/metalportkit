@@ -1,0 +1,15 @@
+[package]
+name = "rdna2-decode"
+description = "A decoder of RDNA 2 (GFX10.3) machine code written from the AMD ISA reference guide, with operand widths and mnemonics from LLVM's AMDGPU tables."
+keywords = ["amdgpu", "rdna2", "gfx10", "shader", "disassembler"]
+categories = ["parsing", "development-tools"]
+readme = "README.md"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,7 @@
+# runkit.switches 2
+name	default	off	cache_class	live	effects	depends	conflicts	overrides	consequences	forbid	status	source	note
+APP_WORKERS	0	unset,0	no	no				APP_POOL			LIVE	src/encode.rs:40	an explicit worker count wins over the pool setting
+APP_POOL	0	unset,0	no	no	log:pool .*\blanes=([0-9]+)	!APP_LEGACY_QUEUE					LIVE	src/queue.rs:360	lanes=0 = inert
+APP_BATCH	0	unset,0	no	yes	delta:batch_commits						LIVE	src/queue.rs:450	live: can be flipped through the control channel
+APP_HW_PATH	0	unset,0	yes	no	stat:hw_calls				!APP_HW_PATH => emulated-path	play: path:emulated-path # the emulated path corrupts memory in play	LIVE	notes/crash.md	off is not "feature off": it selects the emulated path
+APP_LEGACY_QUEUE	0	unset,0	no	no							CONFIG		the old queue

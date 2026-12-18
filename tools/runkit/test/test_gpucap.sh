@@ -1,0 +1,23 @@
+#!/bin/bash
+# runkit-gpucap end-to-end test on a real GPU (macOS with /usr/bin/gpucapture and gpudebug): builds the small Metal
+# fixture (test/gpucap-fixture), runs it with MTL_CAPTURE_ENABLED=1, captures one command buffer after its frame 50,
+# inspects it, and checks the pass list (3 encoders: compute, render, blit; the labelled render pipeline) and the
+# fetched targets (depth, final as PNG). Output under scratch/gpucap-test (git-ignored), kept for reading.
+set -u
+here=$(cd "$(dirname "$0")" && pwd); bin=$here/../bin/runkit-gpucap
+out=${GPUCAP_TEST_OUT:-$here/../scratch/gpucap-test}; mkdir -p "$out"
+[ -x /usr/bin/gpucapture ] && [ -x /usr/bin/gpudebug ] || { echo "SKIP: no gpucapture/gpudebug"; exit 0; }
+swiftc -O "$here/gpucap-fixture/fixture.swift" -o "$out/fixture" || { echo "FAIL: fixture build"; exit 1; }
+rm -rf "$out/run"
+MTL_CAPTURE_ENABLED=1 "$out/fixture" 60 > "$out/fixture.log" 2>&1 & fp=$!
+"$bin" run --name '^fixture$' --wait-log "$out/fixture.log" --frame-re 'fixture frame=(\d+)' --frame 50 --wait-max 60 \
+  --dir "$out/run" > "$out/run.txt" 2>&1; rc=$?
+kill "$fp" 2>/dev/null
+fail=0; chk() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+chk "runkit-gpucap run exit 0 (rc=$rc)" '[ $rc = 0 ]'
+chk "3 encoders" 'grep -q "encoders=3 blit=1 compute=1 render=1" "$out/run/summary.txt"'
+chk "render pipeline label in passes.tsv" 'grep -q "fixture.triangle x1" "$out/run/passes.tsv"'
+chk "compute function named" 'grep -q "fill" "$out/run/calls.tsv"'
+chk "depth target PNG" 'file "$out/run/targets/depth.png" | grep -q "PNG image data, 256 x 256"'
+chk "final target PNG" 'file "$out/run/targets/final.png" | grep -q "PNG image data, 256 x 256"'
+[ $fail = 0 ] && echo "PASS runkit-gpucap" || { echo "FAIL runkit-gpucap (see $out/run.txt)"; exit 1; }

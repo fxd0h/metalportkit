@@ -1,0 +1,591 @@
+"""runkit-lock: locks that cannot be held by a stuck job, waits that cannot spin forever, ssh that cannot hang.
+
+  run   --lock PATH [--kind K] [--stall-min N] [--max-hold-min N] [--wait-max S] [--progress GLOB]... [--on-kill CMD]
+        [--alert FILE]... [--label TEXT] [--cpu-min S] -- COMMAND...
+        Take the exclusive lock PATH (flock; the wait has a deadline, exit 75), run COMMAND in its own session and
+        record WHO holds it in PATH.holder (pid, command, start, limits) and a heartbeat in PATH.hb. The holder is
+        killed (whole process tree, then --on-kill for remote legs) when it makes NO PROGRESS for --stall-min minutes
+        or holds the lock longer than --max-hold-min (exit 124). Progress = the tree used >= --cpu-min CPU seconds
+        (default 2) since the last progress, or a file matching --progress changed (size/mtime), or the holder touched
+        $RUNKIT_LOCK_BEAT (`runkit-lock beat`, for a wait that is legitimate for an outside reason, e.g. a live game).
+        A job that keeps working is never killed by the stall rule.
+  watchdog [--dir D]... [--legacy PATH:KIND[:STALL_MIN[:MAX_MIN]]]... [--alert FILE]... [--dry-run]
+        One pass (run it every 2 min from launchd): for every PATH.holder in the dirs (and legacy lockf/flock
+        holders found with lsof), decide the same way as `run` does and kill the tree of a stuck holder, free the lock,
+        append one alert line. Also reaps orphans of a dead `run` wrapper. Waiters call the same check while they wait.
+  wait  --deadline S (--pid P | --file F | --gone-name NAME | --lock PATH) [--poll S]
+        A wait loop with a deadline (exit 75). --gone-name matches the process NAME exactly (never the command line,
+        so a waiter cannot match itself). --lock waits until the lock is free (reaping a stuck holder meanwhile).
+  beat  touch $RUNKIT_LOCK_BEAT (progress signal for the enclosing `run`)
+  timeout SECS -- COMMAND...   run in its own session, kill the whole group at the deadline (exit 124)
+  ssh   [--timeout S] [ssh args...]   ssh with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard
+        deadline (default 900 s; env RUNKIT_SSH_TIMEOUT), so a dropped link ends the call
+  status [--dir D]... [--lock P]... [--clean]   list holders; every lock file FREE/HELD (flock test) and its stale record
+No project names in here: project locks, kinds and alert files are passed in by the caller."""
+import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, sys, time
+
+KINDS = {  # kind -> (stall minutes, max hold minutes; 0 = none)
+    "play": (5, 0), "heavy": (15, 150), "prebake": (10, 360), "probuild": (15, 90),
+    "experiment": (20, 600), "default": (10, 240),
+}
+HOST = socket.gethostname().split(".")[0]
+
+
+def now():
+    return time.time()
+
+
+def stamp(t=None):
+    return time.strftime("%F %T", time.localtime(t or now()))
+
+
+# ----------------------------------------------------------------------------------------------- processes
+def parse_cpu(s):
+    """ps TIME field -> seconds: [dd-]hh:mm:ss[.cc] or m:ss.cc"""
+    d = 0
+    if "-" in s:
+        d, s = s.split("-", 1)
+    parts = s.split(":")
+    try:
+        sec = 0.0
+        for p in parts:
+            sec = sec * 60 + float(p)
+        return float(d) * 86400 + sec
+    except ValueError:
+        return 0.0
+
+
+def table():
+    """pid -> (ppid, pgid, cpu_s, comm)"""
+    out = {}
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,time=,comm="], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        f = line.split(None, 4)
+        if len(f) < 5:
+            continue
+        try:
+            out[int(f[0])] = (int(f[1]), int(f[2]), parse_cpu(f[3]), os.path.basename(f[4]))
+        except ValueError:
+            continue
+    return out
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError as e:
+        return e.errno == errno.EPERM
+
+
+def ancestors(pid, tab):
+    out, p = set(), pid
+    while p > 1 and p in tab and p not in out:
+        out.add(p)
+        p = tab[p][0]
+    return out
+
+
+def tree(root, pgid, tab):
+    """root + descendants (+ every process of the session group `pgid`, when given)."""
+    kids = {}
+    for p, (pp, _, _, _) in tab.items():
+        kids.setdefault(pp, []).append(p)
+    out, todo = set(), [root] if root in tab else []
+    while todo:
+        p = todo.pop()
+        if p in out:
+            continue
+        out.add(p)
+        todo.extend(kids.get(p, []))
+    if pgid and pgid > 1:
+        out |= {p for p, v in tab.items() if v[1] == pgid}
+    return out
+
+
+def kill_tree(root, pgid, grace=5.0):
+    """TERM, wait, KILL. Never touches this process or its ancestors."""
+    me = os.getpid()
+    victims, seen = [], set()
+    for step in ("term", "kill"):
+        tab = table()
+        safe = ancestors(me, tab) | {me}
+        victims = sorted(p for p in tree(root, pgid, tab) if p not in safe)
+        seen |= set(victims)
+        if not victims:
+            return sorted(seen)
+        for p in victims:
+            try:
+                os.kill(p, signal.SIGTERM if step == "term" else signal.SIGKILL)
+            except OSError:
+                pass
+        if step == "term":
+            end = now() + grace
+            while now() < end and any(alive(p) for p in victims):
+                time.sleep(0.2)
+    return sorted(seen | set(victims))
+
+
+# ----------------------------------------------------------------------------------------------- holder records
+def side(lock, ext):
+    """Where the sidecar file of `lock` lives: next to it, or in $RUNKIT_LOCK_META_DIR (a directory the watchdog can read even
+    when the lock itself sits in a place a launchd agent cannot, e.g. ~/Documents)."""
+    lock = os.path.expanduser(lock)
+    d = os.environ.get("RUNKIT_LOCK_META_DIR")
+    if not d:
+        return lock + ext
+    d = os.path.expanduser(d)
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, os.path.abspath(lock).strip("/").replace("/", "_") + ext)
+
+
+def jload(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def jsave(path, obj):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def drop(*paths):
+    for p in paths:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+def register(lock, kind="default", pid=None, pgid=0, cmd="", stall_min=None, max_hold_min=None, progress=(), on_kill="",
+             alerts=(), label="", cpu_min=2.0):
+    lock = os.path.expanduser(lock)
+    ks, km = KINDS.get(kind, KINDS["default"])
+    rec = {"lock": lock, "kind": kind, "pid": pid or os.getpid(), "pgid": pgid, "cmd": cmd[:300], "host": HOST,
+           "start": now(), "stall_s": 60 * (ks if stall_min is None else stall_min),
+           "max_hold_s": 60 * (km if max_hold_min is None else max_hold_min), "progress": list(progress),
+           "on_kill": on_kill, "alerts": list(alerts), "label": label, "cpu_min": cpu_min,
+           "beat": side(lock, ".beat")}
+    jsave(side(lock, ".holder"), rec)
+    drop(side(lock, ".hb"))
+    return rec
+
+
+def unregister(lock):
+    lock = os.path.expanduser(lock)
+    drop(side(lock, ".holder"), side(lock, ".hb"))
+
+
+def sig_of(globs):
+    s = []
+    for g in globs:
+        for f in sorted(glob.glob(os.path.expanduser(g)))[:300]:
+            try:
+                st = os.stat(f)
+                s.append((f, st.st_size, int(st.st_mtime)))
+            except OSError:
+                pass
+    return s
+
+
+def verdict(rec, tab=None, t=None):
+    """-> (reason or '', idle_s, held_s, hb). Updates PATH.hb. reason: 'orphan', 'stall', 'max-hold' or ''."""
+    t = t or now()
+    tab = tab if tab is not None else table()
+    lock = rec["lock"]
+    held = t - rec["start"]
+    root, pgid = rec["pid"], rec.get("pgid", 0)
+    members = tree(root, pgid, tab)
+    if not alive(root):
+        return ("orphan" if members else "dead"), 0, held, None
+    cpu = sum(tab[p][2] for p in members if p in tab)
+    sig = sig_of(list(rec.get("progress", [])) + [rec.get("beat", side(lock, ".beat"))])
+    hb = jload(side(lock, ".hb")) or {"last_progress": t, "mark": cpu, "sig": sig, "ts": t}
+    if t - hb.get("ts", t) > 600:          # the machine slept or nobody looked for a long while: start counting again
+        hb["last_progress"], hb["mark"] = t, cpu
+    if sig != [tuple(x) for x in hb.get("sig", [])]:
+        hb["last_progress"], hb["sig"] = t, sig
+    if cpu - hb["mark"] >= rec.get("cpu_min", 2.0):
+        hb["last_progress"], hb["mark"] = t, cpu
+    elif cpu < hb["mark"]:
+        hb["mark"] = cpu                    # children exited: not progress, but do not mask later CPU use
+    hb["ts"] = t
+    hb["cpu"] = round(cpu, 2)
+    try:
+        jsave(side(lock, ".hb"), hb)
+    except OSError:
+        pass
+    idle = t - hb["last_progress"]
+    if rec["stall_s"] > 0 and idle > rec["stall_s"]:
+        return "stall", idle, held, hb
+    if rec["max_hold_s"] > 0 and held > rec["max_hold_s"]:
+        return "max-hold", idle, held, hb
+    return "", idle, held, hb
+
+
+def alert(rec, reason, idle, held, victims, extra=""):
+    line = "%s LOCK-ALERT host=%s kind=%s reason=%s lock=%s pid=%s idle=%dm%02ds held=%dm killed=%d%s cmd=%s" % (
+        stamp(), HOST, rec.get("kind"), reason, rec["lock"], rec["pid"], idle // 60, idle % 60, held // 60,
+        len(victims), extra, (rec.get("cmd") or "")[:120].replace("\n", " "))
+    outs = list(rec.get("alerts", [])) + [p for p in os.environ.get("RUNKIT_LOCK_ALERTS", "").split(":") if p]
+    md = os.environ.get("RUNKIT_LOCK_META_DIR")
+    outs.append(os.path.join(os.path.expanduser(md) if md else (os.path.dirname(rec["lock"]) or "."), "lock-watchdog.log"))
+    for o in dict.fromkeys(outs):
+        try:
+            with open(os.path.expanduser(o), "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+    print(line, file=sys.stderr)
+    return line
+
+
+def enforce(rec, reason, idle, held, dry=False):
+    if dry:
+        alert(rec, reason + "(dry-run)", idle, held, [])
+        return []
+    victims = kill_tree(rec["pid"], rec.get("pgid", 0))
+    extra = ""
+    if rec.get("on_kill"):
+        try:
+            r = subprocess.run(rec["on_kill"], shell=True, timeout=45, capture_output=True, text=True)
+            extra = " on_kill_rc=%d" % r.returncode
+        except subprocess.TimeoutExpired:
+            extra = " on_kill_rc=timeout"
+    alert(rec, reason, int(idle), int(held), victims, extra)
+    return victims
+
+
+def legacy_holder(path, kind, stall_min, max_min):
+    """A lockf/flock holder that predates this tool: no sidecar, find the pid with lsof, ps-based tree."""
+    r = subprocess.run(["lsof", "-t", path], capture_output=True, text=True)
+    pids = [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != os.getpid()]
+    if not pids:
+        return None
+    tab = table()
+    # lsof lists WAITERS too (they have the file open while blocked in flock). lockf(1) forks the command only after it got
+    # the lock, so a holder is a pid with a child; a waiter has none. Without a child we cannot tell: leave it alone.
+    parents = {v[0] for v in tab.values()}
+    pids = [p for p in pids if p in parents]
+    if not pids:
+        return None
+    pid = min(pids, key=lambda p: ancestors(p, tab).__len__())   # the outermost holder
+    rec = jload(side(path, ".holder-legacy"))
+    if not rec or rec.get("pid") != pid:
+        et = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        age = parse_cpu(et) if et else 0
+        rec = {"lock": path, "kind": kind, "pid": pid, "pgid": 0, "cmd": "legacy holder pid %d" % pid, "host": HOST,
+               "start": now() - age, "stall_s": 60 * stall_min, "max_hold_s": 60 * max_min, "progress": [],
+               "on_kill": "", "alerts": [], "cpu_min": 2.0, "beat": side(path, ".beat"), "legacy": True}
+        try:
+            jsave(side(path, ".holder-legacy"), rec)
+        except OSError:
+            pass
+    return rec
+
+
+def check_lock(lock, dry=False, legacy=None):
+    """One decision for one lock. -> action string or ''."""
+    lock = os.path.expanduser(lock)
+    rec = jload(side(lock, ".holder"))
+    if rec is None and legacy:
+        rec = legacy_holder(lock, *legacy)
+    if rec is None:
+        return ""
+    reason, idle, held, _ = verdict(rec)
+    if reason == "dead":
+        if not rec.get("legacy"):
+            unregister(lock)
+        return "cleared-stale"
+    if reason:
+        enforce(rec, reason, idle, held, dry)
+        if not dry:
+            time.sleep(0.5)
+            if not alive(rec["pid"]):
+                unregister(lock)
+                drop(side(lock, ".holder-legacy"))
+        return reason
+    return ""
+
+
+# ----------------------------------------------------------------------------------------------- commands
+def cmd_run(a):
+    lock = os.path.expanduser(a.lock)
+    os.makedirs(os.path.dirname(lock) or ".", exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    t0, said, last_reap = now(), False, 0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            pass
+        if not said:
+            rec = jload(side(lock, ".holder")) or {}
+            print("runkit-lock: waiting for %s (holder pid %s, %s)" % (lock, rec.get("pid", "?"), rec.get("cmd", "?")[:80]),
+                  file=sys.stderr)
+            said = True
+        if now() - last_reap >= float(os.environ.get("RUNKIT_LOCK_REAP_S", "20")):
+            last_reap = now()
+            check_lock(lock, legacy=(a.kind, a.stall_min or KINDS.get(a.kind, KINDS["default"])[0], 0))
+        if a.wait_max and now() - t0 > a.wait_max:
+            print("runkit-lock: gave up after %ds waiting for %s" % (a.wait_max, lock), file=sys.stderr)
+            return 75
+        time.sleep(1)
+    cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    if not cmd:
+        print("runkit-lock: no command", file=sys.stderr)
+        return 2
+    env = dict(os.environ, RUNKIT_LOCK_BEAT=side(lock, ".beat"), RUNKIT_LOCK_HELD=lock)
+    child = subprocess.Popen(cmd, env=env, start_new_session=True)
+    rec = register(lock, a.kind, os.getpid(), child.pid, " ".join(cmd), a.stall_min, a.max_hold_min, a.progress,
+                   a.on_kill, a.alert, a.label, a.cpu_min)
+    print("runkit-lock: HOLD %s kind=%s pid=%d stall=%dm max=%dm" % (lock, a.kind, os.getpid(), rec["stall_s"] // 60,
+                                                                     rec["max_hold_s"] // 60), file=sys.stderr)
+
+    def fwd(sig, _f):
+        try:
+            os.killpg(child.pid, sig)
+        except OSError:
+            pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, fwd)
+    killed, nxt = "", now() + 5
+    try:
+        while child.poll() is None:
+            time.sleep(0.5)
+            if now() >= nxt:
+                nxt = now() + 5
+                reason, idle, held, _ = verdict(rec)
+                if reason in ("stall", "max-hold"):
+                    killed = reason
+                    enforce(rec, reason, idle, held)
+                    break
+        rc = child.wait()
+    finally:
+        if child.poll() is None:            # the wrapper itself is leaving (exception): do not leave the job unlocked
+            kill_tree(child.pid, child.pid, grace=2.0)
+        unregister(lock)
+        os.close(fd)
+    if killed:
+        return 124
+    return rc if rc >= 0 else 128 - rc
+
+
+def cmd_watchdog(a):
+    dirs = list(a.dir) + [d for d in os.environ.get("RUNKIT_LOCK_DIRS", "").split(":") if d]
+    if a.alert:
+        os.environ["RUNKIT_LOCK_ALERTS"] = ":".join([os.environ.get("RUNKIT_LOCK_ALERTS", "")] + a.alert)
+    acted = 0
+    locks = []
+    for d in dirs:
+        for h in sorted(glob.glob(os.path.join(os.path.expanduser(d), "*.holder"))):
+            r0 = jload(h)
+            if r0 and r0.get("lock"):
+                locks.append((r0["lock"], None))
+    for spec in a.legacy:
+        p = spec.split(":")
+        locks.append((p[0], (p[1] if len(p) > 1 else "default", float(p[2]) if len(p) > 2 and p[2] else 10,
+                             float(p[3]) if len(p) > 3 and p[3] else 0)))
+    for lock, leg in locks:
+        try:
+            r = check_lock(lock, a.dry_run, leg)
+        except Exception as e:  # one bad record must not stop the pass
+            print("runkit-lock watchdog: %s: %s" % (lock, e), file=sys.stderr)
+            continue
+        if r:
+            acted += 1
+            print("runkit-lock watchdog: %s -> %s" % (lock, r))
+    return 0
+
+
+def cmd_wait(a):
+    end, me = now() + a.deadline, os.getpid()
+    last_reap = 0
+    while True:
+        if a.pid is not None and not alive(a.pid):
+            return 0
+        if a.file and os.path.exists(os.path.expanduser(a.file)):
+            return 0
+        if a.gone_name:
+            tab = table()
+            if not any(v[3] == a.gone_name for p, v in tab.items() if p != me):
+                return 0
+        if a.lock:
+            lk = os.path.expanduser(a.lock)
+            fd = os.open(lk, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                return 0
+            except OSError:
+                if now() - last_reap > float(os.environ.get("RUNKIT_LOCK_REAP_S", "20")):
+                    last_reap = now()
+                    check_lock(lk)
+            finally:
+                os.close(fd)
+        if now() > end:
+            print("runkit-lock: wait gave up after %ds" % a.deadline, file=sys.stderr)
+            return 75
+        time.sleep(a.poll)
+
+
+def cmd_beat(a):
+    p = os.environ.get("RUNKIT_LOCK_BEAT")
+    if p:
+        with open(p, "a"):
+            os.utime(p, None)
+    return 0
+
+
+def cmd_timeout(a):
+    cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    ch = subprocess.Popen(cmd, start_new_session=True)
+
+    def fwd(sig, _f):
+        try:
+            os.killpg(ch.pid, sig)
+        except OSError:
+            pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, fwd)
+    try:
+        rc = ch.wait(timeout=a.secs)
+    except subprocess.TimeoutExpired:
+        print("runkit-lock: timeout %ds, killing the group of %s" % (a.secs, cmd[0]), file=sys.stderr)
+        kill_tree(ch.pid, ch.pid, grace=3.0)
+        ch.wait()
+        return 124
+    return rc if rc >= 0 else 128 - rc
+
+
+def cmd_ssh(a):
+    secs = a.timeout if a.timeout is not None else float(os.environ.get("RUNKIT_SSH_TIMEOUT", "900"))
+    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+    ns = argparse.Namespace(secs=secs, cmd=["/usr/bin/ssh"] + opts + a.args)
+    return cmd_timeout(ns)
+
+
+def lock_state(path):
+    """FREE or HELD by a non-blocking flock test (the kernel truth), plus the text record a holder may have left in the file.
+    A FREE lock with a record means its last holder ended without cleaning it: the record is stale, never a holder."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError as e:
+        return "MISSING", "", str(e)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            st = "HELD"
+        else:
+            st = "FREE"
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        txt = os.pread(fd, 400, 0).decode(errors="replace").strip()
+    finally:
+        os.close(fd)
+    return st, txt, ""
+
+
+def clean_stale(path):
+    """Empty the stale text record of a FREE lock, holding the lock while doing it (a new holder cannot race us)."""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        os.ftruncate(fd, 0)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    finally:
+        os.close(fd)
+
+
+def cmd_status(a):
+    locks = [os.path.expanduser(p) for p in (a.lock or [])]
+    for d in a.dir:
+        for h in sorted(glob.glob(os.path.join(os.path.expanduser(d), "*.holder"))):
+            rec = jload(h)
+            if not rec:
+                continue
+            held, hb = now() - rec["start"], jload(h[:-7] + ".hb")
+            print("%s kind=%s pid=%s alive=%s held=%dm idle=%dm cmd=%s" % (
+                rec["lock"], rec["kind"], rec["pid"], alive(rec["pid"]), held // 60,
+                (now() - (hb or {}).get("last_progress", now())) // 60, rec["cmd"][:80]))
+        locks += sorted(p for p in glob.glob(os.path.join(os.path.expanduser(d), "*.lock")) if os.path.isfile(p))   # *.lock dirs = mkdir locks
+    for p in dict.fromkeys(locks):
+        st, txt, err = lock_state(p)
+        if st == "MISSING":
+            print("%s state=MISSING (%s)" % (p, err)); continue
+        line = "%s state=%s" % (p, st)
+        if txt:
+            pid = txt.split()[0] if txt.split() and txt.split()[0].isdigit() else ""
+            rec = "record=%r" % txt[:120]
+            if pid:
+                rec += " record_pid=%s alive=%s" % (pid, alive(int(pid)))
+            if st == "FREE":
+                rec = "STALE " + rec
+                if a.clean and clean_stale(p):
+                    rec += " (cleaned)"
+            line += " " + rec
+        print(line)
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "ssh":      # ssh options start with '-': do not let argparse look at them
+        rest, to = argv[1:], None
+        if rest and rest[0] == "--timeout" and len(rest) > 1:
+            to, rest = float(rest[1]), rest[2:]
+        return cmd_ssh(argparse.Namespace(timeout=to, args=rest))
+    ap = argparse.ArgumentParser(prog="runkit-lock", description=__doc__.split("\n")[0])
+    sp = ap.add_subparsers(dest="c", required=True)
+    r = sp.add_parser("run")
+    r.add_argument("--lock", required=True)
+    r.add_argument("--kind", default="default")
+    r.add_argument("--stall-min", type=float)
+    r.add_argument("--max-hold-min", type=float)
+    r.add_argument("--wait-max", type=float, default=3600)
+    r.add_argument("--progress", action="append", default=[])
+    r.add_argument("--on-kill", default="")
+    r.add_argument("--alert", action="append", default=[])
+    r.add_argument("--label", default="")
+    r.add_argument("--cpu-min", type=float, default=2.0)
+    r.add_argument("cmd", nargs=argparse.REMAINDER)
+    w = sp.add_parser("watchdog")
+    w.add_argument("--dir", action="append", default=[])
+    w.add_argument("--legacy", action="append", default=[])
+    w.add_argument("--alert", action="append", default=[])
+    w.add_argument("--dry-run", action="store_true")
+    q = sp.add_parser("wait")
+    q.add_argument("--deadline", type=float, required=True)
+    q.add_argument("--pid", type=int)
+    q.add_argument("--file")
+    q.add_argument("--gone-name")
+    q.add_argument("--lock")
+    q.add_argument("--poll", type=float, default=5)
+    sp.add_parser("beat")
+    t = sp.add_parser("timeout")
+    t.add_argument("secs", type=float)
+    t.add_argument("cmd", nargs=argparse.REMAINDER)
+    s = sp.add_parser("ssh")
+    s.add_argument("--timeout", type=float)
+    s.add_argument("args", nargs=argparse.REMAINDER)
+    st = sp.add_parser("status")
+    st.add_argument("--lock", action="append", default=[], help="a lock file: FREE/HELD by flock test + any stale record")
+    st.add_argument("--clean", action="store_true", help="empty the stale record of FREE locks")
+    st.add_argument("--dir", action="append", default=[])
+    a = ap.parse_args(argv)
+    return {"run": cmd_run, "watchdog": cmd_watchdog, "wait": cmd_wait, "beat": cmd_beat, "timeout": cmd_timeout,
+            "ssh": cmd_ssh, "status": cmd_status}[a.c](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

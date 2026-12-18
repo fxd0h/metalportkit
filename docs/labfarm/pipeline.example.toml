@@ -1,0 +1,23 @@
+# labfarm pipeline run docs/pipeline.example.toml --set sha=abc123
+# Stages run in `order`; a stage with a marker for the same machine/command/variables is skipped, so a rerun resumes.
+order = ["translate", "compile", "publish"]
+
+[pipeline]
+name = "port-shaders"
+
+[stage.translate]
+host = "cpu"                         # a machine of labfarm.toml, or "local"
+kind = "translate"
+src = "./translator"                 # synced to the machine first (optional)
+cmd = "./run-translate.sh {sha} out/translated"
+pull = ["out/translated:./stage/translated"]   # fetched after success (REL[:LOCALDIR])
+
+[stage.compile]
+host = "helper"
+kind = "build"
+cmd = "./compile.sh ./stage/translated out/compiled"
+check = "test -d out"                # run locally; must succeed for the stage to count as done
+
+[stage.publish]
+host = "local"
+cmd = "cp -R stage/compiled /path/on/the/timing/machine/"

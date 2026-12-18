@@ -1,0 +1,16 @@
+[package]
+name = "cachekey"
+description = "Cache keys without guessing: classify an environment into what changes a cache (switches, per-entry options, places and probes), name it with one fingerprint, record a completeness stamp per checked list, and judge 'complete N/M or refuse' at launch. Std plus mpk-base."
+keywords = ["cache", "environment", "fingerprint", "build"]
+categories = ["development-tools"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mpk-base = { path = "../mpk-base" }

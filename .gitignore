@@ -1,0 +1,7 @@
+target/
+scratch/
+*.rtr.zst
+__pycache__/
+*.pyc
+.DS_Store
+examples/mtl4-archive-repro/build/

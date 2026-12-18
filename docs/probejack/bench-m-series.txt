@@ -1,0 +1,16 @@
+off (init never called, level 0)
+  pj_event!                             0.38 ns
+  pj_counter!                           0.38 ns
+  pj_pass_begin!                        0.38 ns
+  pj_gpu_time!                          0.38 ns
+  frame_begin + frame_end               0.76 ns
+  pj_digest! 4 KiB                      0.38 ns
+on (all categories, 1M calls per measurement, ring drained by a thread)
+  pj_event!                             4.35 ns
+  pj_counter!                           2.68 ns
+  pj_pass_begin!                        4.42 ns
+  pj_gpu_time!                          5.84 ns
+  frame_begin + frame_end              25.30 ns
+  pj_digest! 4 KiB                    276.41 ns
+    -> 14.8 GB/s hashed
+ring drops while on: 0 (0 means every call wrote a record)

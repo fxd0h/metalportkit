@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" role="img" aria-labelledby="t">
+<title id="t">One change goes from a ticket through a micro proof to a ready branch; all ready branches are merged into one train, built once, checked by a freshness gate, and measured in one batch; only what passes is landed and turned on</title>
+<style>
+ .bg{fill:#f6f8fa;stroke:#d0d7de}
+ text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
+ .t{font-size:15px;font-weight:600} .s{font-size:11.5px;fill:#57606a} .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+ .box{fill:#fff;stroke:#57606a;stroke-width:1.5} .a{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5} .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5} .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
+ .ln{stroke:#57606a;stroke-width:1.5;fill:none}
+ @media (prefers-color-scheme:dark){
+  .bg{fill:#161b22;stroke:#30363d} text{fill:#e6edf3} .s{fill:#8b949e}
+  .box{fill:#0d1117;stroke:#8b949e} .a{fill:#0d2438;stroke:#58a6ff} .g{fill:#0f2a17;stroke:#3fb950} .o{fill:#2d1a0a;stroke:#f0883e} .ln{stroke:#8b949e}
+ }
+</style>
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8b949e"/></marker></defs>
+<rect class="bg" x="0.5" y="0.5" width="919" height="359" rx="8"/>
+<text class="t" x="24" y="30">One batch per train</text>
+<text class="s" x="24" y="48">Agents work in parallel and finish with a branch and a request line. They do not queue their own runs.</text>
+<rect class="box" x="24" y="70" width="150" height="70"/><text x="36" y="94">1. ticket</text><text class="s" x="36" y="112">question, evidence,</text><text class="s" x="36" y="128">expected effect</text>
+<rect class="a" x="204" y="70" width="170" height="70"/><text x="216" y="94">2. micro proof</text><text class="s" x="216" y="112">fails before, passes after</text><text class="s" x="216" y="128">on real objects, seconds</text>
+<rect class="g" x="404" y="70" width="150" height="70"/><text x="416" y="94">3. ready branch</text><text class="s" x="416" y="112">+ one request line:</text><text class="s" x="416" y="128">arms, what to read</text>
+<line class="ln" x1="174" y1="105" x2="204" y2="105" marker-end="url(#ar)"/><line class="ln" x1="374" y1="105" x2="404" y2="105" marker-end="url(#ar)"/>
+<text class="s" x="584" y="92">many agents,</text><text class="s" x="584" y="108">many branches,</text><text class="s" x="584" y="124">in parallel</text>
+<line class="ln" x1="479" y1="140" x2="479" y2="186" marker-end="url(#ar)"/>
+<rect class="a" x="24" y="190" width="200" height="70"/><text x="36" y="214">4. train</text><text class="s" x="36" y="232">merge every ready branch,</text><text class="s" x="36" y="248">build ONCE, warm caches ONCE</text>
+<rect class="o" x="254" y="190" width="200" height="70"/><text x="266" y="214">5. freshness gate</text><text class="s" x="266" y="232">refuse stale binary, cache,</text><text class="s" x="266" y="248">environment variable</text>
+<rect class="g" x="484" y="190" width="200" height="70"/><text x="496" y="214">6. one batch</text><text class="s" x="496" y="232">all switches off, one arm per</text><text class="s" x="496" y="248">switch, all on; n=1 each</text>
+<rect class="box" x="714" y="190" width="182" height="70"/><text x="726" y="214">7. land</text><text class="s" x="726" y="232">only what passed, turned on</text><text class="s" x="726" y="248">in config the same day</text>
+<line class="ln" x1="224" y1="225" x2="254" y2="225" marker-end="url(#ar)"/><line class="ln" x1="454" y1="225" x2="484" y2="225" marker-end="url(#ar)"/><line class="ln" x1="684" y1="225" x2="714" y2="225" marker-end="url(#ar)"/>
+<text class="s" x="24" y="294">A run that cannot verify what it measures is void (a validity check runs after every arm). A regression after landing is reverted first, then investigated.</text>
+<text class="s" x="24" y="314">One owner per scarce resource (the timing machine, the build slot): everyone else files a request.</text>
+</svg>

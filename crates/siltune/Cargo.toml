@@ -1,0 +1,16 @@
+[package]
+name = "siltune"
+description = "Apple Silicon tuning helpers: machine profile (P/E clusters, GPU cores, memory), QoS and workgroup joining, real-time thread policy, and a small fan-out pool for the performance cores."
+keywords = ["apple-silicon", "macos", "qos", "threads", "performance"]
+categories = ["os::macos-apis", "concurrency"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"

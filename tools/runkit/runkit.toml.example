@@ -1,0 +1,73 @@
+# runkit.toml: copy to ./runkit.toml or $MPK_RUNKIT_HOME/runkit.toml (default ~/.runkit), or point MPK_RUNKIT_CONFIG at it.
+# Every key can also be set from the environment as MPK_RUNKIT_<SECTION>_<KEY>, which wins over this file.
+# Paths accept ~ and $MPK_RUNKIT_HOME.
+
+[heavy]                       # runkit-heavy, runkit-heavy-wait
+lock = "$MPK_RUNKIT_HOME/heavy.lock"
+busy_pattern = ""             # pgrep -f ERE that matches a measured run, e.g. "^[^ ]*/myapp (run|bench)"
+hold_file = "$MPK_RUNKIT_HOME/batch-hold"   # pid file of a running measured batch; heavy jobs wait for it
+wait_max = 7200               # seconds to wait for a busy run / the lock before giving up (exit 75)
+poll = 10
+timeout = 3600                # wall-clock limit of the job; the whole process group is killed (exit 124)
+pre_hook = ""                 # e.g. "/path/to/runkit/bin/runkit-fresh-gate --wrap --"
+min_free_mb = 0               # exclusive jobs wait for this much available memory (slot jobs: 1024 unless set)
+
+[caps]                        # wall cap in seconds by job class (0 = none); --timeout overrides
+build = 0
+check = 1800
+test = 3600
+
+[jobs]                        # runkit start / jobs / wait, idle watchdog
+idle_min = 20                 # report a job with ~0% CPU (tree) and no output growth for this many minutes (0 = off)
+idle_poll = 10                # seconds between idle samples
+heartbeat = 5                 # seconds between heartbeats written to the job record
+
+[pending]                     # runkit-pending
+registry = "$MPK_RUNKIT_HOME/pending-jobs.tsv"
+requeue_glob = "*requeue*.out"
+
+[stall]                       # runkit-stall-watch (flags override these)
+match = ""                    # ERE for the command line of the job
+dir_regex = ""                # ERE whose first group is the job's output directory, e.g. "--out (\\S+)"
+stall = 600
+interval = 60
+log = "$MPK_RUNKIT_HOME/stall-watch.log"
+
+[contention]                  # runkit-contention
+own_re = "runkit|(^|/)(ps|ioreg)( |$)|myapp"   # processes that are NOT foreign: your tools and the program under test
+foreign_max = 300             # summed CPU% of foreign processes (300 = three cores)
+cpu_max = 200                 # one foreign process above this
+sustain = 30                  # seconds the condition must hold
+interval = 10
+
+[gate]                        # runkit-fresh-gate
+repo = "."                    # git repository the binaries are built from
+head_ref = "HEAD"
+required_fixes = "$MPK_RUNKIT_HOME/required-fixes.txt"   # lines: "<commit> <summary>"
+bin_registry = "$MPK_RUNKIT_HOME/bin-commits.tsv"
+log = "$MPK_RUNKIT_HOME/fresh-gate.log"
+var_prefix = "APP_"           # variables with this prefix must be in the switch ledger
+bin_regex = ""                # with --wrap: command tokens matching this and existing as files are checked as binaries
+switches = "$MPK_RUNKIT_HOME/switches.tsv"
+behind_n = 20
+
+[cache]                       # runkit-cache and the cache check in runkit-fresh-gate
+registry = "$MPK_RUNKIT_HOME/cache-registry.tsv"
+canon = "$MPK_RUNKIT_HOME/caches"
+key_cmd = ""                  # prints the keys of a binary, one per line; {bin} is the path, e.g. "myapp --cache-keys {bin}"
+key_regex = "^[0-9a-f]{16}$"
+subdir = "keys"
+
+[switches]                    # runkit-switches
+ledger = "$MPK_RUNKIT_HOME/switches.tsv"
+prefix = "APP_"
+ext = ".rs,.c,.h,.cc,.cpp,.m,.mm,.swift,.go,.py,.sh,.js,.ts,.toml"
+
+[memguard]   # runkit-memfit / runkit-guard --wired-guard (lib/runkit_mem.py)
+# margin_gb = 3        # pre-flight keeps max(margin_gb, margin_pct % of RAM) unwired
+# margin_pct = 10
+# rt_gb = 2            # runtime: stop when unwired headroom < max(rt_gb, rt_pct % of RAM)
+# rt_pct = 4
+# rt_avail_mb = 256    # ... or available memory (free+inactive+speculative+purgeable) below this
+# poll_ms = 250
+# gpu_pct = 95         # GPU in-use may reach this % of the GPU limit

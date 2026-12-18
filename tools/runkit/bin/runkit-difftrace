@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+"""runkit-difftrace: align two semantic event traces of the same program (two builds, two hosts, or the same
+build twice) and name the FIRST place they differ, plus per-frame and per-event count deltas.
+
+  runkit-difftrace A.tsv B.tsv [--rules RULES.json] [--window N] [--context N] [--until-frame F] [--phase P] [--json]
+  runkit-difftrace --selftest          (writes and removes a scratch folder in the current directory)
+
+TRACE FORMAT (text, tab separated, '#' lines are comments; the first may be '#difftrace<TAB>1<TAB><label>'):
+  seq  frame  thread  cat  name  args  [t_ms]
+  seq    file order (integer).          frame  frame number when the event happened (integer).
+  thread a STABLE thread key (the same thread in both runs has the same key; never an OS thread id).
+  cat    category (e.g. gpu, sync, io).  name  the event.   args  free text, by convention key=value words.
+  t_ms   optional time, ignored for matching (shown in reports).
+Writers must never print host pointers or other per-run values in args: give objects stable ids.
+
+HOW IT MATCHES
+  Events are split into streams, one per (thread, cat). Within a stream the two sequences are matched in order,
+  allowing local reordering up to --window events (threads that share a key, e.g. a worker pool, interleave).
+  Frames are NOT compared: two builds present at different rates; the frame is only reported.
+  An unmatched event is a divergence when the other run went on past that point in the same stream; events after
+  the other run's stream ended are a truncated tail (the runs stopped at different moments), not a divergence.
+  The FIRST divergence is the one earliest in run A (an event only in B is placed at the A event that follows the last match before
+  it). When the two runs have an event of the same name at that place with different args, it is
+  reported as a changed event with the key=value words that differ.
+
+RULES (JSON, optional; project specifics live here, not in this tool):
+  {"ignore": ["regex on cat/name", ...],                 drop these events entirely
+   "mask": [{"event": "regex on cat/name", "args": "regex", "repl": "text"}, ...],   rewrite args before matching
+   "unordered": ["regex on cat/name or thread"],         match these streams as multisets (order ignored)
+   "merge_threads": [{"match": "regex", "as": "key"}],   fold thread keys together
+   "window": 64,
+   "aggregate_only": ["regex on cat/name"],              not matched one by one (content that varies run to run,
+                                                         e.g. per-frame work); still in totals and per-frame deltas
+   "window_for": [{"match": "regex on 'thread cat[/name]'", "window": N}],   a wider window for some streams
+   "unchecked_ids": ["regex"],                           ids whose references are not checked (pooled objects
+                                                         that the program picks by timing, e.g. recycled lists)
+   "split": "name",                                      one stream per (thread, cat/name) instead of (thread, cat):
+                                                         for thread keys that several unrelated threads share
+   "phases": [{"name": "x", "event": "regex on cat/name", "args": "regex"}, ...],
+                                                         split each run at the first event matching each anchor (in
+                                                         order): events before the first anchor are phase 'start'.
+                                                         Frames count from the anchor's frame ('rel frame'), so two
+                                                         runs that reach a point after different numbers of frames
+                                                         (load pace) line up; events never match across phases
+   "frame_slack": N,                                     per-frame alignment: an event matches an equal event of
+                                                         the other run at most N rel frames away, in any order
+                                                         (streams named in "ordered" keep the order and the window
+                                                         as well). An unmatched event is a divergence only when the
+                                                         other run went N rel frames past it in that phase
+   "frame_slack_for": {"phase": N},                      another slack for some phases
+   "ordered": ["regex on thread or cat/name"],           with frame_slack: streams matched in order (window + slack)
+   "rate": [{"match": "regex on cat/name", "tol": 0.25, "bucket": 200, "min": 50,
+             "args": "regex", "phase": "regex", "per": ["key", ...]}, ...],
+                                                         counts, not events: per phase and per bucket of rel frames
+                                                         that both runs cover, the counts differ when
+                                                         |a-b| > tol*max(a,b) and max(a,b) >= min (bucket 0 = the
+                                                         whole common range). For per-frame work and timing-paced
+                                                         events whose number, not identity, matters. Optional:
+                                                         only events whose args / phase match; 'per' counts each
+                                                         value of those keys apart (e.g. per format). The first
+                                                         rule that matches an event wins
+   "rate_refs": {"tol": 0.3, "bucket": 0, "min": 100},   events that name an object made by a rate event (a view
+                                                         of a streamed texture) are counted as '<event>(of rate
+                                                         objects)' instead of matched one by one
+   "normalize": [{"event": "regex on cat/name", "key": "value", "mode": "delta", "by": ["fence"]}, ...]}
+                                                         rewrite one key=value word before matching: 'delta' = the
+                                                         step from the previous value of the same group (event, key
+                                                         and the 'by' keys' values) in that run ('first' for the
+                                                         first), e.g. fence values that count from different bases;
+                                                         'drop' = '*'
+Exit status: 0 no divergence, 1 divergence found, 2 usage/input error.
+"""
+import argparse
+import bisect
+import collections
+import json
+import re
+import sys
+
+
+def read_trace(path, rules, until_frame=None):
+    """Returns (label, events, phases, agg). Aggregate-only events are counted, not kept (traces of tens of millions
+    of events); the file is in seq order (writers number lines as they write them), so phases are tracked here."""
+    events = []
+    label = path
+    agg_re = [re.compile(r) for r in rules.get("aggregate_only", [])]
+    agg_name = {}
+    comp = [(p["name"], re.compile(p.get("event", ".*")), re.compile(p.get("args", "")))
+            for p in rules.get("phases", [])]
+    cur, start, k = "start", 0, 0
+    phases = [("start", 0, 0)]
+    agg = {"tot": collections.Counter(), "pf": collections.Counter(), "prf": collections.Counter(), "order": {}, "n": 0,
+           "maxframe": 0}
+    ignore = [re.compile(r) for r in rules.get("ignore", [])]
+    masks = [(re.compile(m.get("event", ".*")), re.compile(m["args"]), m.get("repl", "*")) for m in rules.get("mask", [])]
+    merges = [(re.compile(m["match"]), m["as"]) for m in rules.get("merge_threads", [])]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for ln, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            if line.startswith("#"):
+                parts = line.split("\t")
+                if parts[0] == "#difftrace" and len(parts) > 2:
+                    label = parts[2]
+                continue
+            c = line.split("\t")
+            if len(c) < 6:
+                raise ValueError(f"{path}:{ln}: expected >= 6 tab-separated columns, got {len(c)}")
+            seq, frame, thread, cat, name, args = int(c[0]), int(c[1]), c[2], c[3], c[4], c[5]
+            if until_frame is not None and frame > until_frame:
+                continue
+            t = c[6] if len(c) > 6 else ""
+            ev = f"{cat}/{name}"
+            if any(r.search(ev) for r in ignore):
+                continue
+            if k < len(comp) and comp[k][1].search(ev) and comp[k][2].search(args):
+                cur, start = comp[k][0], frame
+                k += 1
+                phases.append((cur, start, seq))
+            a = agg_name.get(ev)
+            if a is None:
+                a = agg_name[ev] = any(r.search(ev) for r in agg_re)
+            if a:
+                fkey = frame if cur == "start" else f"{cur}+{frame - start}"
+                agg["tot"][ev] += 1
+                agg["pf"][(fkey, ev)] += 1
+                agg["prf"][(cur, ev, frame - start)] += 1
+                agg["order"].setdefault(fkey, (seq, frame))
+                agg["n"] += 1
+                agg["maxframe"] = max(agg["maxframe"], frame)
+                continue
+            for er, ar, repl in masks:
+                if er.search(ev):
+                    args = ar.sub(repl, args)
+            for mr, key in merges:
+                if mr.search(thread):
+                    thread = key
+                    break
+            events.append({"seq": seq, "frame": frame, "thread": thread, "cat": cat, "name": name, "args": args, "t": t,
+                           "phase": cur, "rf": frame - start})
+    events.sort(key=lambda e: e["seq"])
+    for i, e in enumerate(events):
+        e["i"] = i
+    normalize(events, rules)
+    return label, events, phases, agg
+
+
+def normalize(events, rules):
+    norms = [(re.compile(n.get("event", ".*")), n["key"], n.get("mode", "delta"), n.get("by", []))
+             for n in rules.get("normalize", [])]
+    if not norms:
+        return
+    last = {}
+    for e in events:
+        ev = f"{e['cat']}/{e['name']}"
+        for er, key, mode, by in norms:
+            if not er.search(ev):
+                continue
+            d = kv(e["args"])
+            if key not in d:
+                continue
+            if mode == "drop":
+                nv = "*"
+            else:
+                try:
+                    v = int(d[key], 0)
+                except ValueError:
+                    continue
+                g = (ev, key) + tuple(d.get(b, "") for b in by)
+                p = last.get(g)
+                last[g] = v
+                nv = "first" if p is None else str(v - p)
+            e["args"] = re.sub(rf"(^|\s){re.escape(key)}=\S+", lambda m: f"{m.group(1)}{key}={nv}", e["args"])
+
+
+ID = re.compile(r"@[^\s,+=]+")
+DEF = re.compile(r"->\s*(@[^\s,+=]+)")
+
+
+def token(e):
+    return e["tok"]
+
+
+def match_ordered(a, b, window, slack=None):
+    """Greedy in-order matching with a reorder window (and, with slack, at most that many rel frames apart).
+    Returns pairs (ai, bi) of stream indices."""
+    pos = collections.defaultdict(list)  # token -> sorted unmatched B indices
+    for j, e in enumerate(b):
+        pos[token(e)].append(j)
+    matched_b = [False] * len(b)
+    pairs = []
+    frontier = 0  # lowest unmatched B index
+    for i, e in enumerate(a):
+        while frontier < len(b) and matched_b[frontier]:
+            frontier += 1
+        lst = pos.get(token(e))
+        if not lst:
+            continue
+        k = bisect.bisect_left(lst, frontier)
+        while k < len(lst) and lst[k] - frontier <= window:
+            if slack is None or abs(b[lst[k]]["rf"] - e["rf"]) <= slack:
+                j = lst.pop(k)
+                matched_b[j] = True
+                pairs.append((i, j))
+                break
+            if b[lst[k]]["rf"] > e["rf"] + slack:
+                break
+            k += 1
+    return pairs
+
+
+def match_by_frame(a, b, slack):
+    """Per-frame alignment: equal tokens match in any order when at most `slack` rel frames apart (earliest first).
+    Both lists are in file order, so rel frames do not decrease within a phase."""
+    pa = collections.defaultdict(list)
+    pb = collections.defaultdict(list)
+    for i, e in enumerate(a):
+        pa[token(e)].append(i)
+    for j, e in enumerate(b):
+        pb[token(e)].append(j)
+    pairs = []
+    for t, la in pa.items():
+        lb = pb.get(t)
+        if not lb:
+            continue
+        p = 0
+        for i in la:
+            f = a[i]["rf"]
+            while p < len(lb) and b[lb[p]]["rf"] < f - slack:
+                p += 1
+            if p < len(lb) and b[lb[p]]["rf"] <= f + slack:
+                pairs.append((i, lb[p]))
+                p += 1
+    return pairs
+
+
+def match_unordered(a, b):
+    pos = collections.defaultdict(collections.deque)
+    for j, e in enumerate(b):
+        pos[token(e)].append(j)
+    pairs = []
+    for i, e in enumerate(a):
+        q = pos.get(token(e))
+        if q:
+            pairs.append((i, q.popleft()))
+    return pairs
+
+
+def rate_compare(A, B, rate, rate_rule, gA=None, gB=None):
+    """Count divergences of the rate events: per (phase, event), per bucket of rel frames covered by both runs.
+    Aggregate-only events (counted, not kept) take part by name when a rule with no 'args' or 'per' matches them."""
+    if not rate:
+        return []
+    span = {}
+    for side, evs in (("a", A), ("b", B)):
+        for e in evs:
+            lo, hi = span.get((side, e["phase"]), (e["rf"], e["rf"]))
+            span[(side, e["phase"])] = (min(lo, e["rf"]), max(hi, e["rf"]))
+    first_a = {}  # (phase, rel frame) -> first A event at or after it (placement of a rate divergence in A order)
+    by_phase_a = collections.defaultdict(list)
+    for e in A:
+        by_phase_a[e["phase"]].append(e)
+    cnt = collections.Counter()
+    rules_of = {}
+    for side, evs in (("a", A), ("b", B)):
+        for e in evs:
+            r = rate_rule(e)
+            if r:
+                n = f"{e['cat']}/{e['name']}"
+                if len(r) > 7:
+                    n += "(of rate objects)"
+                if r[6]:
+                    d = kv(e["args"])
+                    n += "[" + " ".join(f"{k}={d.get(k, '')}" for k in r[6]) + "]"
+                rules_of[n] = r
+                cnt[(side, e["phase"], n, e["rf"])] += 1
+    for side, g in (("a", gA), ("b", gB)):
+        for (ph, n, rf), c in (g or {}).get("prf", {}).items():
+            r = next((x for x in rate if x[0].search(n) and x[4].pattern == "" and not x[6] and x[5].search(ph)), None)
+            if r:
+                rules_of[n] = r
+                cnt[(side, ph, n, rf)] += c
+                lo, hi = span.get((side, ph), (rf, rf))
+                span[(side, ph)] = (min(lo, rf), max(hi, rf))
+    out = []
+    for (ph, n) in sorted({(k[1], k[2]) for k in cnt}):
+        tol, bucket, mn = rules_of[n][1:4]
+        if ("a", ph) not in span or ("b", ph) not in span:
+            continue
+        lo = max(span[("a", ph)][0], span[("b", ph)][0])
+        hi = min(span[("a", ph)][1], span[("b", ph)][1])  # last rel frame both runs reached (it may be partial)
+        if hi < lo:
+            continue
+        edges = list(range(lo, hi, bucket)) + [hi] if bucket > 0 else [lo, hi]
+        for b0, b1 in zip(edges, edges[1:]):
+            ca = sum(cnt[("a", ph, n, f)] for f in range(b0, b1))
+            cb = sum(cnt[("b", ph, n, f)] for f in range(b0, b1))
+            m = max(ca, cb)
+            if m >= mn and abs(ca - cb) > tol * m:
+                # Placed at the bucket's END in A order (a count is known only once the bucket is over), so an
+                # exact divergence inside the bucket is named first.
+                lst = by_phase_a[ph]
+                k = bisect.bisect_left([x["rf"] for x in lst], b1) if lst else 0
+                at = lst[k] if k < len(lst) else (lst[-1] if lst else None)
+                order_i = at["i"] if at else -1
+                ev = {"seq": at["seq"] if at else 0, "frame": at["frame"] if at else 0, "t": at["t"] if at else "",
+                      "thread": f"phase={ph}", "cat": n.split("/")[0], "name": n.split("/", 1)[1],
+                      "args": f"count A={ca} B={cb} rel_frames={b0}-{b1 - 1}"}
+                why = f"rate: {n} in phase {ph}, rel frames {b0}-{b1 - 1}: A {ca} B {cb} (tol {tol:g}, min {mn})"
+                out.append({"order": (order_i, 2), "side": "rate", "stream": (f"phase={ph}", n), "si": 0, "ev": ev,
+                            "why": why})
+    return out
+
+
+def kv(args):
+    d = {}
+    for w in args.split():
+        if "=" in w:
+            k, v = w.split("=", 1)
+            d[k] = v
+    return d
+
+
+def describe(e):
+    return f"seq={e['seq']} frame={e['frame']} t={e['t']} {e['thread']} {e['cat']}/{e['name']} {e['args']}"
+
+
+def compare(ta, tb, rules, window, context):
+    la, A, pha = ta[0], ta[1], (ta[2] if len(ta) > 2 else [("start", 0, 0)])
+    lb, B, phb = tb[0], tb[1], (tb[2] if len(tb) > 2 else [("start", 0, 0)])
+    empty = {"tot": collections.Counter(), "pf": collections.Counter(), "prf": collections.Counter(), "order": {},
+             "n": 0, "maxframe": 0}
+    gA = ta[3] if len(ta) > 3 else empty
+    gB = tb[3] if len(tb) > 3 else empty
+    for e in A + B:
+        e.setdefault("phase", "start")
+        e.setdefault("rf", e["frame"])
+    by_name = rules.get("split") == "name"
+    slack0 = rules.get("frame_slack")
+    slack_for = rules.get("frame_slack_for", {})
+    def slack_of(phase):
+        return slack_for.get(phase, slack0) if slack0 is not None else None
+    slack = slack0
+    # Stream key: (thread, cat[/name]) and the phase, which never mixes: (thread@phase, ...).
+    def ph(e):
+        return e["thread"] if e["phase"] == "start" else f"{e['thread']}@{e['phase']}"
+    skey = (lambda e: (ph(e), e["cat"] + "/" + e["name"])) if by_name else (lambda e: (ph(e), e["cat"]))
+    rate = [(re.compile(r["match"]), float(r.get("tol", 0.25)), int(r.get("bucket", 0)), int(r.get("min", 1)),
+             re.compile(r.get("args", "")), re.compile(r.get("phase", "")), list(r.get("per", [])))
+            for r in rules.get("rate", [])]
+    def rate_rule0(e):
+        n = f"{e['cat']}/{e['name']}"
+        return next((x for x in rate if x[0].search(n) and x[4].search(e["args"]) and x[5].search(e["phase"])), None)
+    # rate_refs: an event that names an object made by a rate event (e.g. a view of a streamed texture) is counted too.
+    rr = rules.get("rate_refs")
+    refs_rule = (re.compile(""), float(rr.get("tol", 0.25)), int(rr.get("bucket", 0)), int(rr.get("min", 1)),
+                 re.compile(""), re.compile(""), [], "refs") if rr else None
+    for evs in (A, B):
+        made = set()
+        for e in evs:
+            r = rate_rule0(e)
+            if r is not None:
+                made.update(DEF.findall(e["args"]))
+            elif refs_rule and made:
+                defs = set(DEF.findall(e["args"]))
+                if any(x in made and x not in defs for x in ID.findall(e["args"])):
+                    r = refs_rule
+            e["rr"] = r
+    def rate_rule(e):
+        return e["rr"]
+    unordered = [re.compile(r) for r in rules.get("unordered", [])]
+    sa = collections.defaultdict(list)
+    sb = collections.defaultdict(list)
+    agg = [re.compile(r) for r in rules.get("aggregate_only", [])]
+    for e in A:
+        if not any(r.search(f"{e['cat']}/{e['name']}") for r in agg) and not rate_rule(e):
+            sa[skey(e)].append(e)
+    for e in B:
+        if not any(r.search(f"{e['cat']}/{e['name']}") for r in agg) and not rate_rule(e):
+            sb[skey(e)].append(e)
+    wfor = [(re.compile(w["match"]), int(w["window"])) for w in rules.get("window_for", [])]
+
+    def win(key):
+        return next((n for r, n in wfor if r.search(key[0] + " " + key[1])), window)
+
+    ordered = [re.compile(r) for r in rules.get("ordered", [])]
+
+    def matcher(key, a, b):
+        if is_unordered(key, a, b):
+            return match_unordered(a, b)
+        slack = slack_of((a or b)[0]["phase"])
+        if slack is not None and not any(r.search(key[0]) or r.search(key[1]) for r in ordered):
+            return match_by_frame(a, b, slack)
+        return match_ordered(a, b, win(key), slack)
+
+    def is_unordered(key, a, b):
+        return any(r.search(key[0]) or r.search(key[1]) or any(r.search(f"{key[1]}/{e['name']}") for e in a[:1] + b[:1])
+                   for r in unordered)
+
+    # Pass 1: ids masked; matched definitions (`-> @id`) give the id map A -> B.
+    for e in A + B:
+        e["tok"] = e["name"] + "\t" + ID.sub("@", e["args"])
+    def_pairs = []
+    for key in set(sa) & set(sb):
+        a, b = sa[key], sb[key]
+        pairs = matcher(key, a, b)
+        def_pairs.extend((a[i], b[j]) for i, j in pairs if "->" in a[i]["args"])
+    def_pairs.sort(key=lambda p: p[0]["i"])
+    idmap, rev = {}, {}
+    for ea, eb in def_pairs:
+        for x, y in zip(DEF.findall(ea["args"]), DEF.findall(eb["args"])):
+            if x not in idmap and y not in rev:
+                idmap[x], rev[y] = y, x
+    loose = [re.compile(r) for r in rules.get("unchecked_ids", [])]
+
+    # Pass 2: references compared through the map (an id whose definition did not match compares as unknown).
+    def tok(e, side):
+        defs = set(DEF.findall(e["args"]))
+        def sub(m):
+            x = m.group(0)
+            if x in defs or any(r.search(x) for r in loose):
+                return "@"
+            if side == "a":
+                return idmap.get(x, "@")
+            return x if x in rev else "@"
+        return e["name"] + "\t" + ID.sub(sub, e["args"])
+    for e in A:
+        e["tok"] = tok(e, "a")
+    for e in B:
+        e["tok"] = tok(e, "b")
+
+    phase_end = {"a": {}, "b": {}}
+    for side, evs in (("a", A), ("b", B)):
+        for e in evs:
+            if e["rf"] > phase_end[side].get(e["phase"], -1):
+                phase_end[side][e["phase"]] = e["rf"]
+    divs = []
+    tails = {"a": 0, "b": 0}
+    tail_items = []
+    stream_stats = []
+    for key in sorted(set(sa) | set(sb)):
+        a, b = sa.get(key, []), sb.get(key, [])
+        pairs = matcher(key, a, b)
+        ma = {i: j for i, j in pairs}
+        mb = {j: i for i, j in pairs}
+        last_a = max(ma) if ma else -1
+        last_b = max(mb) if mb else -1
+        # Truncated tails: events past the last match, when the other side has nothing left after its last match.
+        a_rest = len(a) - 1 - last_a
+        b_rest = len(b) - 1 - last_b
+        a_tail_from = last_a + 1 if b_rest == 0 else len(a)
+        b_tail_from = last_b + 1 if a_rest == 0 else len(b)
+        slack = slack_of((a or b)[0]["phase"])
+        if slack is not None:
+            # By frames: past the other run's last rel frame in this phase (minus the slack) is a tail.
+            pha_end = phase_end["b"].get(a[0]["phase"] if a else b[0]["phase"], -1)
+            phb_end = phase_end["a"].get(a[0]["phase"] if a else b[0]["phase"], -1)
+            a_tail_from = next((i for i, x in enumerate(a) if x["rf"] + slack > pha_end), len(a))
+            b_tail_from = next((j for j, x in enumerate(b) if x["rf"] + slack > phb_end), len(b))
+        stream_stats.append((key, len(a), len(b), len(pairs)))
+        # Map each B index to the A index matched at or before it (placement of B-only events in A order).
+        prev_a_for_b = []
+        cur = -1
+        for j in range(len(b)):
+            if j in mb:
+                cur = mb[j]
+            prev_a_for_b.append(cur)
+        a_rf = [x["rf"] for x in a]
+        for i, e in enumerate(a):
+            if i in ma:
+                continue
+            if i >= a_tail_from:
+                tails["a"] += 1
+                tail_items.append({"side": "a", "stream": key, "si": i, "ev": e})
+                continue
+            divs.append({"order": (e["i"], 0), "side": "a", "stream": key, "si": i, "ev": e})
+        for j, e in enumerate(b):
+            if j in mb:
+                continue
+            if j >= b_tail_from:
+                tails["b"] += 1
+                tail_items.append({"side": "b", "stream": key, "si": j, "ev": e})
+                continue
+            pa = prev_a_for_b[j]
+            if slack is not None and a:
+                # Per-frame alignment: placed at this stream's first A event at or after its rel frame.
+                k = bisect.bisect_left(a_rf, e["rf"])
+                order_i = a[min(k, len(a) - 1)]["i"]
+            else:
+                # Placed at the next A event of this stream after the last match (an A-only event there sorts first).
+                order_i = a[pa + 1]["i"] if pa + 1 < len(a) else (a[pa]["i"] if pa >= 0 else -1)
+            divs.append({"order": (order_i, 1, j), "side": "b", "stream": key, "si": j, "ev": e, "after_a": pa})
+    # Rates: per phase, per bucket of rel frames both runs cover.
+    rate_divs = rate_compare(A, B, rate, rate_rule, gA, gB)
+    divs.extend(rate_divs)
+    only = rules.get("report_phase")
+    if only:
+        # Report one phase: everything is still matched, only that phase's divergences are named.
+        divs = [d for d in divs if (d["ev"].get("phase") == only if d["side"] != "rate" else d["stream"][0] == f"phase={only}")]
+        rate_divs = [d for d in rate_divs if d["stream"][0] == f"phase={only}"]
+    divs.sort(key=lambda d: d["order"])
+    report = {"a": la, "b": lb, "events": [len(A) + gA["n"], len(B) + gB["n"]], "streams": len(stream_stats),
+              "divergences": len(divs), "truncated_tail": tails, "first": None,
+              "phases": [[f"{n}@{f}" for n, f, _ in pha], [f"{n}@{f}" for n, f, _ in phb]],
+              "rate_divergences": len(rate_divs)}
+    by = collections.Counter(f"{d['stream'][0]} {d['stream'][1]}" for d in divs)
+    report["by_stream"] = dict(by.most_common(20))
+    report["rates"] = [d["why"] for d in sorted(rate_divs, key=lambda d: d["order"])][:30]
+    if divs:
+        d = divs[0]
+        key = d["stream"]
+        a, b = sa.get(key, []), sb.get(key, [])
+        first = {"side": d["side"], "stream": {"thread": key[0], "cat": key[1]}, "event": describe(d["ev"])}
+        if d["side"] == "rate":
+            first["why"] = d["why"]
+        if d["side"] == "ref":
+            first["other"] = describe(d["other"])
+            first["why"] = d["why"]
+        # What the other run had at that place: the first unmatched event of the other side in this stream nearby.
+        other = [] if d["side"] in ("ref", "rate") else [x for x in divs + tail_items if x["stream"] == key and x["side"] not in (d["side"], "ref")]
+        if other:
+            o = min(other, key=lambda x: abs(x["si"] - d["si"]))
+            first["other"] = describe(o["ev"])
+            if o["ev"]["name"] == d["ev"]["name"]:
+                ka, kb = kv(d["ev"]["args"]), kv(o["ev"]["args"])
+                first["changed"] = {k: [ka.get(k), kb.get(k)] for k in sorted(set(ka) | set(kb)) if ka.get(k) != kb.get(k)}
+        if d["side"] == "rate":
+            pass
+        elif d["side"] in ("a", "ref"):
+            ia = d["si"] if d["side"] == "a" else next(k for k, x in enumerate(a) if x is d["ev"])
+            first["context_a"] = [describe(x) for x in a[max(0, ia - context): ia + context + 1]]
+        else:
+            ib = d["si"]
+            first["context_b"] = [describe(x) for x in b[max(0, ib - context): ib + context + 1]]
+        report["first"] = first
+        report["next"] = [f"{x['side']}: {describe(x['ev'])}" for x in divs[1:6]]
+    # Aggregates: totals per event, and per frame (frames reported as they are; they need not align).
+    ca = collections.Counter(f"{e['cat']}/{e['name']}" for e in A) + gA["tot"]
+    cb = collections.Counter(f"{e['cat']}/{e['name']}" for e in B) + gB["tot"]
+    report["totals"] = {k: [ca[k], cb[k]] for k in sorted(set(ca) | set(cb)) if ca[k] != cb[k]}
+    # Frames as (phase, rel frame) when phases are set: the same point of the program in both runs.
+    def fk(e):
+        return e["frame"] if e["phase"] == "start" else f"{e['phase']}+{e['rf']}"
+    fa = collections.Counter((fk(e), f"{e['cat']}/{e['name']}") for e in A) + gA["pf"]
+    fb = collections.Counter((fk(e), f"{e['cat']}/{e['name']}") for e in B) + gB["pf"]
+    per_frame = []
+    names_at = collections.defaultdict(set)
+    for f, n in list(fa) + list(fb):
+        names_at[f].add(n)
+    order = {}
+    for e in A + B:
+        order.setdefault(fk(e), (e["seq"], e["frame"]))
+    for g in (gA, gB):
+        for f, o in g["order"].items():
+            if f not in order or o < order[f]:
+                order[f] = o
+    for fr in sorted(names_at, key=lambda f: order[f]):
+        names = names_at[fr]
+        deltas = {n: [fa[(fr, n)], fb[(fr, n)]] for n in sorted(names) if fa[(fr, n)] != fb[(fr, n)]}
+        if deltas:
+            per_frame.append({"frame": fr, "deltas": deltas})
+    report["frames"] = [max(max((e["frame"] for e in A), default=0), gA["maxframe"]),
+                        max(max((e["frame"] for e in B), default=0), gB["maxframe"])]
+    report["per_frame_deltas"] = per_frame[:20]
+    report["frames_with_deltas"] = len(per_frame)
+    return report
+
+
+def print_report(r):
+    print(f"A: {r['a']} ({r['events'][0]} events, last frame {r['frames'][0]})")
+    print(f"B: {r['b']} ({r['events'][1]} events, last frame {r['frames'][1]})")
+    print(f"streams={r['streams']} divergences={r['divergences']} (rate {r.get('rate_divergences', 0)}) truncated_tail a={r['truncated_tail']['a']} b={r['truncated_tail']['b']}")
+    if r.get("phases") and (len(r["phases"][0]) > 1 or len(r["phases"][1]) > 1):
+        print(f"phases (name@anchor frame): A {' '.join(r['phases'][0])}  B {' '.join(r['phases'][1])}")
+    f = r["first"]
+    if not f:
+        print("FIRST DIVERGENCE: none")
+    else:
+        only = {"a": "only in A", "b": "only in B", "ref": "same event, different object",
+                "rate": "count outside tolerance"}[f["side"]]
+        print(f"FIRST DIVERGENCE ({only}) stream thread={f['stream']['thread']} cat={f['stream']['cat']}")
+        print(f"  {f['event']}")
+        if "other" in f:
+            print(f"  other run here: {f['other']}")
+        if "why" in f:
+            print(f"  {f['why']}")
+        if f.get("changed"):
+            print("  changed: " + " ".join(f"{k}: {v[0]} -> {v[1]}" for k, v in f["changed"].items()))
+        for k in ("context_a", "context_b"):
+            if k in f:
+                print(f"  context ({k[-1].upper()}):")
+                for line in f[k]:
+                    print(f"    {line}")
+        if r.get("next"):
+            print("  next divergences:")
+            for line in r["next"]:
+                print(f"    {line}")
+    if r.get("by_stream"):
+        print("divergences by stream: " + ", ".join(f"{k}={v}" for k, v in r["by_stream"].items()))
+    if r.get("rates"):
+        print(f"count divergences (rate rules), first {len(r['rates'])}:")
+        for line in r["rates"]:
+            print(f"  {line}")
+    if r["totals"]:
+        print("event totals that differ (A B):")
+        for k, (x, y) in list(r["totals"].items())[:30]:
+            print(f"  {k}: {x} {y}")
+    print(f"frames with count deltas: {r['frames_with_deltas']} (first {len(r['per_frame_deltas'])} below)")
+    for fr in r["per_frame_deltas"][:5]:
+        print(f"  frame {fr['frame']}: " + " ".join(f"{k}={v[0]}/{v[1]}" for k, v in list(fr["deltas"].items())[:8]))
+
+
+def selftest():
+    import os
+    d = os.path.join(os.getcwd(), f".difftrace-selftest-{os.getpid()}")
+    os.makedirs(d)
+    def write(name, rows):
+        p = os.path.join(d, name)
+        with open(p, "w") as f:
+            f.write("#difftrace\t1\t" + name + "\n")
+            for i, r in enumerate(rows, 1):
+                f.write(f"{i}\t" + "\t".join(str(x) for x in r) + "\n")
+        return p
+    base = []
+    for fr in range(3):
+        base += [(fr, "main", "gpu", "res", f"w={100 + fr}"), (fr, "pool", "io", "read", f"n={fr}"),
+                 (fr, "pool", "io", "read", f"n={fr + 10}"), (fr, "main", "frame", "present", f"n={fr + 1}")]
+    # Same events, pool reads swapped (interleaving) and a different frame split: no divergence.
+    shuffled = list(base)
+    shuffled[1], shuffled[2] = shuffled[2], shuffled[1]
+    shuffled = [(r[0] + (1 if i > 5 else 0),) + r[1:] for i, r in enumerate(shuffled)]
+    a = write("a.tsv", base)
+    b = write("b.tsv", shuffled)
+    r = compare(read_trace(a, {}), read_trace(b, {}), {}, 64, 3)
+    assert r["divergences"] == 0, r
+    # One changed arg: named first, as a change of w.
+    changed = list(base)
+    changed[4] = (1, "main", "gpu", "res", "w=999")
+    c = write("c.tsv", changed)
+    r = compare(read_trace(a, {}), read_trace(c, {}), {}, 64, 3)
+    assert r["first"]["changed"] == {"w": ["101", "999"]}, r["first"]
+    assert "w=101" in r["first"]["event"]
+    # A truncated run is not a divergence.
+    t = write("t.tsv", base[:6])
+    r = compare(read_trace(a, {}), read_trace(t, {}), {}, 64, 3)
+    assert r["divergences"] == 0 and r["truncated_tail"]["a"] > 0, r
+    # A missing event in the middle is one.
+    m = write("m.tsv", base[:4] + base[5:])
+    r = compare(read_trace(a, {}), read_trace(m, {}), {}, 64, 3)
+    assert r["divergences"] == 1 and r["first"]["side"] == "a" and "w=101" in r["first"]["event"], r
+    # Masks make per-run values equal.
+    rules = {"mask": [{"event": "gpu/res", "args": r"w=\d+", "repl": "w=*"}]}
+    r = compare(read_trace(a, rules), read_trace(c, rules), rules, 64, 3)
+    assert r["divergences"] == 0, r
+    # Ids are labels: other names for the same objects match; a reference to the wrong object does not.
+    ida = write("ida.tsv", [(0, "t", "gpu", "heap", "-> @Ht.1"), (0, "t", "gpu", "heap", "-> @Ht.2"),
+                            (0, "t", "gpu", "res", "heap=@Ht.1 -> @Rt.1"), (0, "t", "gpu", "res", "heap=@Ht.2 -> @Rt.2")])
+    idb = write("idb.tsv", [(0, "t", "gpu", "heap", "-> @Hx.7"), (0, "t", "gpu", "heap", "-> @Hx.9"),
+                            (0, "t", "gpu", "res", "heap=@Hx.7 -> @Rx.1"), (0, "t", "gpu", "res", "heap=@Hx.9 -> @Rx.2")])
+    idc = write("idc.tsv", [(0, "t", "gpu", "heap", "-> @Hx.7"), (0, "t", "gpu", "heap", "-> @Hx.9"),
+                            (0, "t", "gpu", "res", "heap=@Hx.9 -> @Rx.1"), (0, "t", "gpu", "res", "heap=@Hx.9 -> @Rx.2")])
+    r = compare(read_trace(ida, {}), read_trace(idb, {}), {}, 64, 3)
+    assert r["divergences"] == 0, r
+    r = compare(read_trace(ida, {}), read_trace(idc, {}), {}, 64, 3)
+    assert r["first"]["side"] == "a" and "heap=@Ht.1" in r["first"]["event"], r["first"]
+    assert r["first"]["changed"] == {"heap": ["@Ht.1", "@Hx.9"]}, r["first"]
+    # Phases + per-frame alignment: run B reaches the anchor 50 frames later (slower load) and makes the same
+    # objects in another order; fence values count from another base; per-frame work differs within tolerance.
+    def run(shift, order, base, work, extra=None):
+        rows = [(0, "t", "gpu", "pipe", "-> @Pt.1"), (0, "t", "io", "open", "path=boot")]
+        rows += [(f, "t", "frame", "present", f"n={f}") for f in range(1, 10 + shift)]
+        rows.append((10 + shift, "t", "io", "open", "path=world"))
+        objs = [(11 + shift, "t", "gpu", "res", f"w={w} -> @Rt.{w}") for w in order]
+        rows += objs
+        for f in range(12 + shift, 112 + shift):
+            rows.append((f, "t", "sync", "signal", f"fence=@Ft.1 value={base + f}"))
+            rows += [(f, "t", "gpu", "close", "cmds=1")] * work
+        if extra:
+            rows.append((20 + shift, "t", "gpu", "res", extra))
+        return rows
+    rules = {"phases": [{"name": "world", "event": "^io/open$", "args": "path=world"}], "frame_slack": 5,
+             "split": "name", "unchecked_ids": ["^@F"],
+             "normalize": [{"event": "^sync/signal$", "key": "value", "mode": "delta", "by": ["fence"]}],
+             "rate": [{"match": "^gpu/close$", "tol": 0.25, "bucket": 50, "min": 10},
+                      {"match": "^frame/present$", "phase": "^start$", "tol": 10, "min": 1}]}
+    pa = write("pa.tsv", run(0, [1, 2, 3], 0, 2))
+    pb = write("pb.tsv", run(50, [3, 1, 2], 1000, 2))
+    r = compare(read_trace(pa, rules), read_trace(pb, rules), rules, 64, 3)
+    assert r["divergences"] == 0 and r["phases"][1][1] == "world@60", r
+    # A changed object in the world is named, at its rel frame, with what changed.
+    pc = write("pc.tsv", run(50, [3, 1, 2], 1000, 2, extra="w=9 -> @Rt.9"))
+    pd = write("pd.tsv", run(0, [1, 2, 3], 0, 2, extra="w=8 -> @Rt.9"))
+    r = compare(read_trace(pd, rules), read_trace(pc, rules), rules, 64, 3)
+    assert r["first"]["changed"] == {"w": ["8", "9"]}, r["first"]
+    # Without phases the same pair diverges (the object is 50 frames away).
+    r = compare(read_trace(pa, {"frame_slack": 5}), read_trace(pb, {"frame_slack": 5}), {"frame_slack": 5}, 64, 3)
+    assert r["divergences"] > 0, r
+    # Counts: 2 closes a frame against 3 is outside 25 % (a count divergence), placed after the exact ones.
+    pe = write("pe.tsv", run(50, [3, 1, 2], 1000, 3))
+    r = compare(read_trace(pa, rules), read_trace(pe, rules), rules, 64, 3)
+    assert r["rate_divergences"] > 0 and r["first"]["side"] == "rate" and "gpu/close" in r["first"]["why"], r["first"]
+    # rate_refs: a view of a counted object is counted too, not matched one by one.
+    rr = dict(rules, rate=[{"match": "^gpu/res$"}] + rules["rate"], rate_refs={"tol": 0.5, "min": 100})
+    pf = write("pf.tsv", run(0, [1, 2, 3], 0, 2) + [(30, "t", "desc", "srv", "res=@Rt.2")])
+    pg = write("pg.tsv", run(0, [1, 2, 4], 0, 2) + [(30, "t", "desc", "srv", "res=@Rt.4")])
+    r = compare(read_trace(pf, rr), read_trace(pg, rr), rr, 64, 3)
+    assert r["divergences"] == 0, r
+    # --phase: only that phase's divergences are named.
+    r = compare(read_trace(pd, dict(rules, report_phase="start")), read_trace(pc, rules), dict(rules, report_phase="start"), 64, 3)
+    assert r["divergences"] == 0, r
+    for f in os.listdir(d):
+        os.remove(os.path.join(d, f))
+    os.rmdir(d)
+    print("runkit-difftrace selftest: PASS (13 cases)")
+
+
+def main():
+    if "--selftest" in sys.argv:
+        selftest()
+        return 0
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--rules")
+    p.add_argument("--window", type=int)
+    p.add_argument("--context", type=int, default=5)
+    p.add_argument("--until-frame", type=int, help="drop events after this frame in both runs")
+    p.add_argument("--split", choices=["cat", "name"], help="stream granularity (default cat; rules 'split')")
+    p.add_argument("--phase", help="name only the divergences of this phase (rules 'phases')")
+    p.add_argument("--json", action="store_true")
+    o = p.parse_args()
+    rules = {}
+    if o.rules:
+        with open(o.rules) as f:
+            rules = json.load(f)
+    window = o.window or rules.get("window", 64)
+    if o.split:
+        rules["split"] = o.split
+    if o.phase:
+        rules["report_phase"] = o.phase
+    try:
+        ta, tb = read_trace(o.a, rules, o.until_frame), read_trace(o.b, rules, o.until_frame)
+    except (OSError, ValueError) as e:
+        print(f"runkit-difftrace: {e}", file=sys.stderr)
+        return 2
+    r = compare(ta, tb, rules, window, o.context)
+    if o.json:
+        print(json.dumps(r, indent=1))
+    else:
+        print_report(r)
+    return 1 if r["divergences"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

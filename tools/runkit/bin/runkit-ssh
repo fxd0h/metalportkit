@@ -1,0 +1,4 @@
+#!/bin/bash
+# runkit-ssh [--timeout S] ssh-args...: ssh that cannot hang (BatchMode, ConnectTimeout, ServerAlive*, hard deadline).
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+exec python3 "$(cd "$(dirname "$self")/../lib" && pwd)/runkit_lock.py" ssh "$@"

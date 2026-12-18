@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""labfarm: coordinate a small farm of machines and agents. See README.md. Run `labfarm COMMAND -h` for each command.
+Also: `labfarm build -h` (route a build to a host, bring artefacts back verified), `labfarm verify MANIFEST`."""
+import argparse, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import labfarm_core as core, labfarm_flow as flow, labfarm_ops as ops, labfarm_incr as incr
+
+
+def main(argv):
+    if argv and argv[0] in ("build", "verify"):
+        import labfarm_build
+        sys.exit(labfarm_build.main(argv[1:]) if argv[0] == "build" else labfarm_build.verify_main(argv[1:]))
+    cmd = []
+    if "--" in argv:  # everything after -- is the command to run, untouched
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    p = argparse.ArgumentParser(prog="labfarm", description=__doc__)
+    p.add_argument("--version", action="version", version="labfarm 0.1.0")
+    sp = p.add_subparsers(dest="c", required=True)
+
+    s = sp.add_parser("hosts", help="the machine inventory")
+    s.add_argument("--json", action="store_true"); s.set_defaults(f=core.cmd_hosts)
+    s = sp.add_parser("status", help="probe every machine: reachable, memory, load, disk floor, slots, timing lock")
+    s.add_argument("--strict", action="store_true", help="exit 1 if a machine is down"); s.add_argument("--json", action="store_true")
+    s.set_defaults(f=core.cmd_status)
+    s = sp.add_parser("can", help="may KIND of job run on HOST? exit 0 yes, 1 no")
+    s.add_argument("host"); s.add_argument("kind"); s.set_defaults(f=core.cmd_can)
+    s = sp.add_parser("pick", help="print the first machine that allows KIND, is up, above its disk floor, free of timing runs and has a free slot")
+    s.add_argument("kind"); s.add_argument("--role"); s.set_defaults(f=core.cmd_pick)
+
+    s = sp.add_parser("run", help="HOST [--src DIR] -- COMMAND: sync a worktree, wait for a slot, run niced with a job count from free memory")
+    s.add_argument("host"); s.add_argument("--src"); s.add_argument("--name", help="directory name on the machine (default: basename of --src)")
+    s.add_argument("--kind", default="build"); s.add_argument("--wait", type=int, default=7200); s.add_argument("--poll", type=int, default=5)
+    s.add_argument("--jobs", type=int); s.add_argument("--pull", action="append", metavar="REL[:LOCALDIR]", help="fetch a path of the work dir after success")
+    s.set_defaults(f=core.cmd_run, cmd=cmd)
+
+    incr.add_parser(sp)
+    s = sp.add_parser("pipeline", help="staged pipeline across machines with done-markers and resume")
+    s.add_argument("action", choices=["run", "status", "reset"]); s.add_argument("file")
+    s.add_argument("--run", help="run id (marker namespace), default 'default'"); s.add_argument("--set", action="append", metavar="K=V")
+    s.add_argument("--from", dest="from_stage"); s.add_argument("--to", dest="to_stage"); s.add_argument("--stage", help="reset: first stage to forget")
+    s.add_argument("--force", action="store_true"); s.set_defaults(f=flow.cmd_pipe)
+
+    for n, h in (("pause", "stop the registered jobs and compilers of a machine now (runkit-timing pause on each target)"),
+                 ("resume", "continue what pause stopped")):
+        s = sp.add_parser(n, help=h)
+        s.add_argument("machines", nargs="*"); s.add_argument("--force", action="store_true", help="also machines with pausable=false")
+        s.set_defaults(f=core.cmd_pause)
+
+    s = sp.add_parser("ci", help="once | watch | rotate | status: branch-head CI with artefact key rotation and a disk floor")
+    s.add_argument("action", choices=["once", "watch", "rotate", "status"]); s.add_argument("--dry", action="store_true"); s.add_argument("-n", type=int, default=15)
+    s.set_defaults(f=ops.cmd_ci)
+
+    s = sp.add_parser("claims", help="who owns which machine/lock: list | take | release | who | gc")
+    s.add_argument("action", choices=["list", "take", "release", "who", "gc"]); s.add_argument("--role"); s.add_argument("--resource")
+    s.add_argument("--for", dest="for_", help="expected duration: 40m, 2h"); s.add_argument("--note"); s.add_argument("--shared", action="store_true")
+    s.add_argument("--all", action="store_true"); s.add_argument("--archive", action="store_true"); s.add_argument("target", nargs="?", help="release: claim id")
+    s.set_defaults(f=ops.cmd_claims)
+
+    s = sp.add_parser("batch", help="arms to run on the next build: add | list | seal --train T | done | drop | switches")
+    s.add_argument("action", choices=["add", "list", "seal", "done", "drop", "switches"]); s.add_argument("label", nargs="?")
+    s.add_argument("--ref"); s.add_argument("--switches"); s.add_argument("--read"); s.add_argument("--train"); s.add_argument("--force", action="store_true")
+    s.add_argument("--all", action="store_true"); s.set_defaults(f=ops.cmd_batch)
+
+    s = sp.add_parser("pending", help="registry of queued jobs: handled by runkit-pending (not duplicated)")
+    s.add_argument("args", nargs=argparse.REMAINDER); s.set_defaults(f=ops.cmd_pending)
+
+    s = sp.add_parser("idle", help="find idle machines and hand them the next task through a hook")
+    s.add_argument("--watch", action="store_true"); s.add_argument("--hook"); s.add_argument("--tasks"); s.add_argument("--min-idle")
+    s.set_defaults(f=ops.cmd_idle)
+    s = sp.add_parser("tasks", help="the next-task list used by `idle`: add TARGET COMMAND | list (TARGET = machine, role:NAME or *)")
+    s.add_argument("action", choices=["add", "list"]); s.add_argument("target", nargs="?"); s.add_argument("command", nargs="?")
+    s.set_defaults(f=ops.cmd_tasks)
+
+    a = p.parse_args(argv)
+    if a.c in ("claims",) and a.action in ("take", "who") and not a.resource:
+        core.die("--resource is required")
+    if a.c == "claims" and a.action == "take" and not a.role:
+        core.die("--role is required")
+    if a.c == "batch" and a.action in ("add", "done", "drop", "switches") and not a.label:
+        core.die("LABEL is required")
+    if a.c == "batch" and a.action == "seal" and not a.train:
+        core.die("--train is required")
+    if a.c == "pending":
+        a.args = [x for x in a.args if x != "--"]
+    sys.exit(a.f(a) or 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

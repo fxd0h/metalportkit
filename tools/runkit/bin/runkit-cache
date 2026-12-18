@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""runkit-cache: the one canonical cache directory per key.
+
+  runkit-cache for BIN|KEY           print the cache dir. exit 0 registered and present; 3 not registered (prints the dir
+                                     it would have; the caller prepares it); 4 registered but the dir is gone
+  runkit-cache keys BIN              the keys BIN asks for (config [cache] key_cmd)
+  runkit-cache register KEY DIR y|n [NOTE]   (re)write the row; warm y or n; prepped = today
+  runkit-cache list                  the registry
+
+Per-run isolation is the caller's job: use a copy-on-write clone of the canonical dir on the same disk and discard it
+after the run; never edit the canonical dir by hand. See lib/runkit_cache.py for the config keys."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_cache as rc
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    c = a[0]
+    if c == "list":
+        print("\n".join("\t".join(r[:5]) for r in rc.rows())); return 0
+    if c == "keys" and len(a) == 2:
+        print("\n".join(rc.keys_of(a[1]))); return 0
+    if c == "register" and len(a) >= 4:
+        rc.register(a[1], a[2], a[3], a[4] if len(a) > 4 else ""); return 0
+    if c == "for" and len(a) == 2:
+        code, d, msg = rc.lookup(a[1])
+        print(d)
+        if msg:
+            print("runkit-cache: " + msg, file=sys.stderr)
+        return code
+    print(__doc__); return 2
+
+try:
+    sys.exit(main(sys.argv[1:]))
+except (rc.KeyError_, FileNotFoundError) as e:
+    print("runkit-cache: %s" % e, file=sys.stderr)
+    sys.exit(3)

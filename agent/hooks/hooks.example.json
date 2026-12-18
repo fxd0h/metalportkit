@@ -1,0 +1,12 @@
+{
+  "discard_dir": "~/discard",
+  "run_pattern": "(^|[\\s/])(bench|run-bench|measured-run)(\\.sh)?(\\s|$)",
+  "gate_cmd": "runkit-fresh-gate --wrap --",
+  "gate_bins": [],
+  "heavy_pattern": "^(cargo|make|cmake|ninja|xcodebuild|swift|go|npm|pytest|rsync|zstd|xz|tar|cp|ditto)(\\s|$)",
+  "timing_check_cmd": "labfarm timing status",
+  "local_roles": ["analysis"],
+  "hosts": { "buildbox": ["build"], "timingbox": ["timing"] },
+  "forbid": { "timing": ["build", "analysis"], "analysis": ["timing"], "build": ["timing"] },
+  "role_mode": "ask"
+}

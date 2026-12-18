@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 440" width="940" height="440" role="img" aria-labelledby="t1">
+<title id="t1">ringtrace architecture: threads write to per-thread rings in shared memory, a collector process drains, compresses and writes the file, a reader decodes it</title>
+<style>
+ .bg{fill:#f6f8fa;stroke:#d0d7de}
+ text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
+ .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+ .t{font-size:15px;font-weight:600}
+ .s{font-size:11.5px;fill:#57606a}
+ .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
+ .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
+ .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
+ .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
+ .ln{stroke:#57606a;stroke-width:1.6;fill:none}
+ .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
+ </style>
+ <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
+<rect class="bg" x="0.5" y="0.5" width="939" height="439" rx="8"/>
+
+<text class="t" x="30" y="32">Traced process</text>
+<rect class="box" x="20" y="44" width="190" height="300" rx="6" style="fill:none;stroke-dasharray:5 4"/>
+<rect class="p" x="36" y="64" width="158" height="60" rx="5"/>
+<text x="46" y="86">thread 1</text><text class="m s" x="46" y="106">emit(): ~2.77 ns</text>
+<rect class="p" x="36" y="154" width="158" height="60" rx="5"/>
+<text x="46" y="176">thread 2</text><text class="m s" x="46" y="196">emit(): ~2.77 ns</text>
+<rect class="p" x="36" y="244" width="158" height="60" rx="5"/>
+<text x="46" y="266">thread N (N &lt;= 128)</text><text class="m s" x="46" y="286">ring made on 1st event</text>
+
+<text class="t" x="270" y="32">Shared memory</text>
+<text class="m s" x="270" y="48">MPK_RINGTRACE_SHM=name</text>
+<rect class="box" x="250" y="58" width="220" height="286" rx="6" style="fill:none;stroke-dasharray:5 4"/>
+<rect class="g" x="266" y="64" width="188" height="60" rx="5"/>
+<text x="276" y="86">ring 0</text><text class="m s" x="276" y="106">2^18 x 32 B = 8 MiB</text>
+<rect class="g" x="266" y="154" width="188" height="60" rx="5"/>
+<text x="276" y="176">ring 1</text><text class="m s" x="276" y="196">head, prov, tail, drops</text>
+<rect class="g" x="266" y="244" width="188" height="60" rx="5"/>
+<text x="276" y="266">ring N-1</text><text class="m s" x="276" y="286">1 producer, 1 consumer</text>
+<text class="s" x="266" y="332">size: MPK_RINGTRACE_CAP_LOG2</text>
+
+<text class="t" x="530" y="32">Collector process</text>
+<text class="m s" x="530" y="48">ringtrace-collect --shm --out</text>
+<rect class="box" x="510" y="58" width="230" height="286" rx="6" style="fill:none;stroke-dasharray:5 4"/>
+<rect class="o" x="526" y="64" width="198" height="62" rx="5"/>
+<text x="536" y="86">1. drain loop</text><text class="s" x="536" y="106">poll all rings, 2 ms nap if idle</text>
+<rect class="o" x="526" y="150" width="198" height="62" rx="5"/>
+<text x="536" y="172">2. encode a block</text><text class="s" x="536" y="192">planes | cols | rows</text>
+<rect class="o" x="526" y="236" width="198" height="62" rx="5"/>
+<text x="536" y="258">3. zstd frame</text><text class="s" x="536" y="278">--level 1, --threads 1</text>
+<text class="s" x="526" y="326">buffer 8 MiB, then one write</text>
+
+<text class="t" x="790" y="32">Disk</text>
+<rect class="box" x="780" y="58" width="140" height="130" rx="6"/>
+<text class="m" x="792" y="84">run.rtr.zst</text>
+<text class="s" x="792" y="106">zstd frames, written</text>
+<text class="s" x="792" y="122">sequentially</text>
+<text class="s" x="792" y="146">kinds: header, data,</text>
+<text class="s" x="792" y="162">footer, meta</text>
+<rect class="box" x="780" y="236" width="140" height="62" rx="6"/>
+<text class="m" x="792" y="260">ringtrace-read.py</text>
+<text class="s" x="792" y="280">--stats --tsv --frames</text>
+
+<path class="ln" marker-end="url(#ar)" d="M194 94H262"/>
+<path class="ln" marker-end="url(#ar)" d="M194 184H262"/>
+<path class="ln" marker-end="url(#ar)" d="M194 274H262"/>
+<path class="ln" marker-end="url(#ar)" d="M454 94H522"/>
+<path class="ln" marker-end="url(#ar)" d="M625 126V146"/>
+<path class="ln" marker-end="url(#ar)" d="M625 212V232"/>
+<path class="ln" marker-end="url(#ar)" d="M724 267C752 267 752 140 776 140"/>
+<path class="ln" marker-end="url(#ar)" d="M850 188V232"/>
+
+<text class="s" x="20" y="372">Producer side: store 4 words, publish the head. No lock, no syscall, no wait.</text>
+<text class="s" x="20" y="392">Collector side: reads rings it does not own, never blocks the producer. A full ring drops new events (counted in drops).</text>
+<text class="s" x="20" y="412">The traced program never touches the disk. The collector exits when the producer calls shutdown() or its pid is gone.</text>
+</svg>

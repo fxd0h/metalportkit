@@ -1,0 +1,28 @@
+#!/bin/bash
+# runkit-heavy [--timeout S] [--wait-max S] [--] COMMAND...
+#
+# Run a heavy job (build, test run, big copy) without spoiling a measured run, and without letting it hang the queue.
+#   1. Optional pre-hook (heavy.pre_hook): a command run with COMMAND as arguments; non-zero stops here with its
+#      exit code. Use it to put the freshness gate in front of every job: pre_hook = "runkit-fresh-gate --wrap --".
+#   2. Waits while a measured run is active: a process named in heavy.busy_exe (comma list, exact process name through
+#      lib/runkit_app.py, preferred), any other process whose command line matches heavy.busy_pattern (legacy ERE;
+#      this tool, its ancestors and other runkit supervisors are never counted), or a live pid in heavy.hold_file (a pid file written by whoever runs a measured batch).
+#      Gives up after --wait-max seconds with exit 75.
+#   3. Takes an exclusive lock (heavy.lock) with lockf (macOS/BSD) or flock (Linux): jobs queue behind each other.
+#      The wait for the lock counts against --wait-max too (exit 75).
+#   4. Runs COMMAND in its own process group with a wall-clock cap (--timeout; default by --class: build none, check
+#      1800 s, test 3600 s, otherwise heavy.timeout = 3600 s; 0 = none). On expiry the whole group gets TERM, then KILL
+#      5 s later, the lock is released, the exit code is 124 and the job record says why (never a silent kill).
+#   5. Every run is a registered job (`runkit jobs`). --slots N --class C makes it a parallel job: up to N of the class
+#      run together, never beside an exclusive job (which waits for them to drain); slot jobs also wait for
+#      --min-free-mb of free RAM. --idle-min M reports (--kill-idle: kills, exit 71) a job idle for M minutes.
+#      --result FILE writes outcome, job_rc, exit, reason: use it when a wrapper code and the job's rc could clash.
+# Exit codes: the command's own; 75 gave up waiting; 78 refused by pre_hook; 124 wall cap; 71 idle kill; 128+N signal N.
+# The engine is tools/runkit/lib/runkit_jobs.py (this file only starts it); `runkit-heavy -h` lists all options.
+# Env MPK_RUNKIT_TOOL_PREFIX: prefix of the messages (default "runkit-heavy: "; a wrapper script sets its own name, "" for none).
+# Config (env MPK_RUNKIT_HEAVY_<KEY> or runkit.toml [heavy]): lock, busy_exe, busy_pattern, hold_file, wait_max (7200),
+# poll (10), timeout (3600), pre_hook.
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+RK_DIR=$(cd "$(dirname "$self")/.." && pwd)
+export MPK_RUNKIT_TOOL_PREFIX=${MPK_RUNKIT_TOOL_PREFIX-runkit-heavy: }
+exec python3 "$RK_DIR/lib/runkit_jobs.py" _heavy "$@"

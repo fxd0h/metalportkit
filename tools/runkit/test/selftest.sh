@@ -1,0 +1,777 @@
+#!/bin/bash
+# runkit selftest: exercises every tool against synthetic data. No network, no global state: everything lives in
+# $MPK_RUNKIT_TEST_DIR (default scratch/selftest-<pid> inside this repo, git-ignored). Takes about 40 s (it waits for timeouts).
+# Usage: test/selftest.sh [name-filter]
+ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
+T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
+export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
+pass=0; fail=0; only=${1:-}
+ok() { # ok NAME CONDITION-EXIT-STATUS
+  if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
+}
+want() { [ -z "$only" ] || [[ $1 == *$only* ]]; }
+eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
+
+# ---------------------------------------------------------------- heavy: process-group timeout
+if want heavy; then
+  export MPK_RUNKIT_HEAVY_LOCK=$T/heavy.lock MPK_RUNKIT_HEAVY_POLL=1
+  # The job starts a grandchild that would outlive a plain kill of the wrapper.
+  t0=$(date +%s)
+  "$B/runkit-heavy" --timeout 2 -- bash -c 'sleep 300 & echo $! > '"$T"'/child.pid; wait' 2>"$T/heavy-timeout.err"; rc=$?
+  el=$(( $(date +%s) - t0 ))
+  eq "heavy timeout exit code" $rc 124
+  [ $el -lt 15 ]; ok "heavy timeout returns promptly (${el}s)" $?
+  sleep 1; kill -0 "$(cat "$T/child.pid")" 2>/dev/null; [ $? -ne 0 ]; ok "heavy timeout killed the grandchild (process group)" $?
+  "$B/runkit-heavy-wait"; eq "heavy lock free after timeout" $? 0
+  "$B/runkit-heavy" -- bash -c 'exit 7'; eq "heavy passes the command's exit code" $? 7
+  "$B/runkit-heavy" -- bash -c 'kill -TERM $$'; eq "heavy reports death by signal as 128+N" $? 143
+  # queue: two jobs never overlap
+  ( "$B/runkit-heavy" -- bash -c 'echo a-start >> '"$T"'/order; sleep 2; echo a-end >> '"$T"'/order' ) &
+  sleep 0.6
+  ( "$B/runkit-heavy" -- bash -c 'echo b-start >> '"$T"'/order; echo b-end >> '"$T"'/order' ) &
+  wait
+  eq "heavy jobs run one at a time, in order" "$(tr '\n' ' ' < "$T/order")" "a-start a-end b-start b-end "
+  # heavy-wait sees a held lock
+  ( "$B/runkit-heavy" -- sleep 4 ) & sleep 1
+  MPK_RUNKIT_HEAVY_WAIT_MAX=2 "$B/runkit-heavy-wait" 2>/dev/null; eq "heavy-wait gives up with 75 while a job holds the lock" $? 75
+  wait
+  # a busy measured run blocks the queue (pattern match), then 75
+  sleep 33 & busy=$!; sleep 0.3
+  MPK_RUNKIT_HEAVY_BUSY_PATTERN='^sleep 33$' "$B/runkit-heavy" --wait-max 2 -- true 2>/dev/null; eq "heavy waits behind a busy measured run, gives up with 75" $? 75
+  kill -9 $busy 2>/dev/null; wait $busy 2>/dev/null
+  # pre-hook refusal stops the job
+  printf '#!/bin/bash\nexit 78\n' > "$T/hook.sh"; chmod +x "$T/hook.sh"
+  MPK_RUNKIT_HEAVY_PRE_HOOK="$T/hook.sh" "$B/runkit-heavy" -- touch "$T/should-not-exist" 2>/dev/null; rc=$?
+  eq "heavy pre_hook refusal propagates" $rc 78; [ ! -e "$T/should-not-exist" ]; ok "heavy pre_hook refusal: job did not run" $?
+  unset MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HEAVY_POLL
+fi
+
+# ---------------------------------------------------------------- pending
+if want pending; then
+  export MPK_RUNKIT_PENDING_REGISTRY=$T/pending.tsv; mkdir -p "$T/p1" "$T/p2" "$T/pendtest-p3"
+  echo "result: DONE-OK" > "$T/p1/a.out"
+  echo "partial" > "$T/p2/b.out"; echo "again" > "$T/p2/b.requeue1.out"; echo "result: DONE-OK" >> "$T/p2/b.requeue1.out"
+  echo "partial" > "$T/pendtest-p3/c.out"
+  "$B/runkit-pending" add job-one "$T/p1/a.out" 'DONE-OK' q1 nextA
+  "$B/runkit-pending" add job-two "$T/p2/b.out" 'DONE-OK'
+  "$B/runkit-pending" add job-three "$T/pendtest-p3/c.out" 'DONE-OK'
+  out=$("$B/runkit-pending" check); rc=$?
+  echo "$out" | grep -q 'job-one *DONE'; ok "pending: marker in output = DONE" $?
+  echo "$out" | grep -q 'job-two *DONE.*requeue1'; ok "pending: marker in a requeue sibling = DONE" $?
+  echo "$out" | grep -q 'job-three *LOST'; ok "pending: no marker, no process = LOST" $?
+  eq "pending check exits 1 when something is LOST" $rc 1
+  bash -c 'sleep 34; true' pendtest-p3 & sp=$!; sleep 0.3
+  "$B/runkit-pending" check | grep -q 'job-three *QUEUED/RUNNING'; ok "pending: a live process carrying the output dir name = QUEUED/RUNNING" $?
+  kill -9 $sp 2>/dev/null; wait $sp 2>/dev/null
+  bash -c 'sleep 35; true' unrelated-p3 other & sp=$!; sleep 0.3
+  out=$("$B/runkit-pending" check); echo "$out" | grep -q 'job-three *LOST'; [ $? = 0 ] || echo "$out"; echo "$out" | grep -q 'job-three *LOST'; ok "pending: a process that only contains the name as a substring does not count" $?
+  kill -9 $sp 2>/dev/null; wait $sp 2>/dev/null
+  "$B/runkit-pending" done job-three; "$B/runkit-pending" list | grep -q job-three; [ $? -ne 0 ]; ok "pending: done removes the row" $?
+  unset MPK_RUNKIT_PENDING_REGISTRY
+fi
+
+# ---------------------------------------------------------------- stall watch
+if want stall; then
+  mkdir -p "$T/stall-old" "$T/stall-new"; echo x > "$T/stall-old/f"; touch -t 202001010000 "$T/stall-old/f"; echo y > "$T/stall-new/f"
+  bash -c 'sleep 36; true' stalltest-job --out "$T/stall-old" & p_old=$!
+  bash -c 'sleep 37; true' stalltest-job --out "$T/stall-new" & p_new=$!
+  sleep 0.5
+  "$B/runkit-stall-watch" --match 'stalltest-job' --dir-regex='--out (\S+)' --stall 5 --once --dry-run --log "$T/stall.log" >/dev/null
+  kill -0 $p_old 2>/dev/null; ok "stall: --dry-run does not kill" $?
+  "$B/runkit-stall-watch" --match 'stalltest-job' --dir-regex='--out (\S+)' --stall 5 --once --log "$T/stall.log" >/dev/null
+  sleep 0.5; kill -0 $p_old 2>/dev/null; [ $? -ne 0 ]; ok "stall: job with an old output dir is terminated" $?
+  kill -0 $p_new 2>/dev/null; ok "stall: job with a fresh output dir is left alone" $?
+  grep -q "KILL pid $p_old" "$T/stall.log"; ok "stall: kill is logged" $?
+  kill -9 $p_new 2>/dev/null; wait 2>/dev/null
+fi
+
+# ---------------------------------------------------------------- contention
+if want contention; then
+  printf '3.1|42|20 app|10 sh|1 vim\n' > "$T/calm.txt"
+  printf '5.0|90|180 builder|150 indexer|10 vim\n' > "$T/busy.txt"
+  printf '5.0|90|250 builder|10 sh|1 vim\n' > "$T/hot.txt"
+  : > "$T/step.tsv"
+  "$B/runkit-contention" step --state "$T/step2.state" --tsv "$T/step.tsv" --foreign-tsv "$T/stepf.tsv" --t0 100 --now 100 --sustain 5 --sample-file "$T/busy.txt" >/dev/null
+  w=$("$B/runkit-contention" step --state "$T/step2.state" --tsv "$T/step.tsv" --t0 100 --now 110 --sustain 5 --sample-file "$T/busy.txt"); echo "$w" | grep -q '^WHY	foreign cpu 340'; ok "contention: step keeps its streak in --state and names the culprit" $?
+  [ "$(wc -l < "$T/step.tsv")" -eq 2 ] && grep -q '^foreign' "$T/stepf.tsv"; ok "contention: step appends a row to --tsv and --foreign-tsv" $?
+  printf 'a\t1\nb\t2\n' > "$T/d1.tsv"; printf 'a\t1\nb\t3\n' > "$T/d2.tsv"
+  "$B/runkit-compare" digest --json "$T/d1.tsv" "$T/d1.tsv" "$T/d2.tsv" | grep -q '"differ": \["b"\]'; ok "compare: digest --json" $?
+  "$B/runkit-contention" sample --sample-file "$T/busy.txt" | grep -q 'foreign_cpu=340'; ok "contention: sample sums the foreign CPU" $?
+  out=$("$B/runkit-contention" run --sample-file "$T/calm.txt" --interval 0.3 --sustain 1 --tsv "$T/c1.tsv" -- sleep 2); rc=$?
+  echo "$out" | grep -q 'verdict=CLEAN'; ok "contention: calm machine = CLEAN" $?; eq "contention: exit code is the command's" $rc 0
+  out=$("$B/runkit-contention" run --sample-file "$T/busy.txt" --interval 0.3 --sustain 1 --tsv "$T/c2.tsv" -- sleep 2)
+  echo "$out" | grep -q 'verdict=CONTENDED.*foreign cpu 340'; ok "contention: sustained foreign CPU above the limit = CONTENDED" $?
+  out=$("$B/runkit-contention" run --sample-file "$T/hot.txt" --interval 0.3 --sustain 1 -- sleep 2)
+  echo "$out" | grep -q 'verdict=CONTENDED.*builder 250%'; ok "contention: one hot foreign process = CONTENDED, named" $?
+  out=$("$B/runkit-contention" run --sample-file "$T/busy.txt" --interval 0.3 --sustain 60 -- sleep 1)
+  echo "$out" | grep -q 'verdict=CLEAN'; ok "contention: a spike shorter than --sustain is ignored" $?
+  "$B/runkit-contention" run --sample-file "$T/busy.txt" --interval 0.3 --sustain 1 --strict -- sleep 2 >/dev/null; eq "contention: --strict exits 3 when CONTENDED" $? 3
+  "$B/runkit-contention" run --sample-file "$T/calm.txt" --interval 0.3 -- bash -c 'exit 5' >/dev/null; eq "contention: command's failure passes through" $? 5
+  grep -q "CL\|L" "$T/c2.tsv"; ok "contention: TSV carries the flags" $?
+  "$B/runkit-contention" sample >/dev/null; eq "contention: real sample works on this machine" $? 0
+fi
+
+# ---------------------------------------------------------------- config: the installed metalportkit.toml, any Python >= 3.9
+if want config; then
+  mkdir -p "$T/cfg"; printf '[runkit.heavy]\nlock = "/x/from-mpk"\nbin_regex = %s\n' "'(^|/)app\$'" > "$T/cfg/metalportkit.toml"
+  for PY in python3 /usr/bin/python3; do
+    command -v "$PY" >/dev/null || continue
+    v=$(env -u MPK_RUNKIT_CONFIG -u MPK_RUNKIT_HEAVY_LOCK MPK_CONFIG=$T/cfg/metalportkit.toml "$PY" "$ROOT/lib/runkit_config.py" heavy lock dflt)
+    eq "config: runkit reads [runkit.heavy] of metalportkit.toml ($("$PY" -c 'import sys;print("%d.%d"%sys.version_info[:2])'))" "$v" "/x/from-mpk"
+    v=$(env -u MPK_RUNKIT_CONFIG MPK_CONFIG=$T/cfg/metalportkit.toml "$PY" "$ROOT/lib/runkit_config.py" heavy bin_regex)
+    eq "config: TOML literal string kept raw" "$v" '(^|/)app$'
+  done
+  printf '[heavy]\nlock = "/x/explicit"\n' > "$T/cfg/rk.toml"
+  v=$(env -u MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_CONFIG=$T/cfg/rk.toml MPK_CONFIG=$T/cfg/metalportkit.toml python3 "$ROOT/lib/runkit_config.py" heavy lock dflt); eq "config: MPK_RUNKIT_CONFIG is the one file when set" "$v" "/x/explicit"
+  printf '[runkit.heavy]\nlock = {a = 1}\n' > "$T/cfg/bad.toml"
+  # the subset parser (used on Python < 3.11 without tomli) names the construct it cannot read: checked directly, so the count is the same on every machine
+  python3 -c "import sys; sys.path.insert(0, '$ROOT/../lib'); import mpk_config as c
+try:
+    c.parse_toml_subset(open('$T/cfg/bad.toml').read()); sys.exit(1)
+except c.TomlSubsetError as e:
+    sys.exit(0 if 'inline tables need Python >= 3.11' in str(e) else 1)"; ok "config: the subset parser names the construct it cannot read (Python < 3.11 path)" $?
+fi
+
+# ---------------------------------------------------------------- budget gate (PASS / FAIL / VOID)
+if want budget; then
+  BG=$B/runkit-budget-gate; D=$T/budget; mkdir -p "$D"
+  { echo "scene	ms"; for i in $(seq 1 400); do echo "street	20"; done; for i in $(seq 1 400); do echo "cafe	$([ $i -le 380 ] && echo 25 || echo 40)"; done; } > "$D/ok.tsv"
+  "$BG" --budget-ms 33.3 --pct 90 "$D/ok.tsv" > "$D/o1"; eq "budget: p90 inside the budget passes" $? 0
+  grep -q 'BUDGET verdict=PASS n=2' "$D/o1"; ok "budget: summary line with n" $?
+  "$BG" --budget-ms 33.3 --pct 90,99 "$D/ok.tsv" > "$D/o2"; eq "budget: p99 over the budget fails (seeded)" $? 1
+  grep -q 'scene=cafe' "$D/o2" && grep -q 'BUDGET verdict=FAIL n=400 scene=cafe' "$D/o2"; ok "budget: names the failing scene" $?
+  { echo "scene	ms"; for i in $(seq 1 50); do echo "street	20"; done; } > "$D/small.tsv"
+  "$BG" "$D/small.tsv" >/dev/null; eq "budget: n below --min-n is VOID (seeded)" $? 3
+  echo "scene	ms" > "$D/empty.tsv"; "$BG" "$D/empty.tsv" >/dev/null; eq "budget: n=0 is VOID (seeded)" $? 3
+  "$BG" "$D/nosuch.tsv" >/dev/null; eq "budget: a missing input is VOID (seeded)" $? 3
+  "$BG" --pct 90 --contended "$D/ok.tsv" >/dev/null; eq "budget: a contended run is VOID even when fast (seeded)" $? 3
+  echo "CONTENTION verdict=CONTENDED samples=10" > "$D/cont"; "$BG" --pct 90 --contention "$D/cont" "$D/ok.tsv" >/dev/null; eq "budget: contention file not CLEAN is VOID" $? 3
+  "$BG" --pct 90 --contention "$D/nocont" "$D/ok.tsv" >/dev/null; eq "budget: missing contention file is VOID" $? 3
+  echo "CONTENTION verdict=CLEAN samples=10" > "$D/cont"; "$BG" --pct 90 --contention "$D/cont" "$D/ok.tsv" >/dev/null; eq "budget: CLEAN contention and fast: PASS" $? 0
+  { cat "$D/ok.tsv"; echo "street	nan"; } > "$D/bad.tsv"; "$BG" --pct 90 "$D/bad.tsv" >/dev/null; eq "budget: a bad frame time makes the scene VOID" $? 3
+  "$BG" >/dev/null 2>&1; eq "budget: no input is usage" $? 2
+  python3 -c "import sys; sys.path.insert(0,'$ROOT/../lib'); import mpk_verdict as v; assert v.worst([])=='VOID' and v.worst(['PASS','FAIL'])=='FAIL' and v.worst(['FAIL','VOID'])=='VOID'"; ok "verdict helper: VOID beats FAIL beats PASS, nothing judged is VOID" $?
+  MPK_TEST_REQUIRE=1 python3 -c "import sys; sys.path.insert(0,'$ROOT/../lib'); import mpk_verdict as v; sys.exit(0 if v.skip('x','no numpy') is False else 1)" >/dev/null; ok "verdict helper: a skip is a failure under MPK_TEST_REQUIRE=1" $?
+fi
+
+# ---------------------------------------------------------------- fresh gate + cache (fail closed: every refusal below is a SEEDED failure that must refuse)
+if want gate; then
+  R=$T/repo; mkdir -p "$R"; G="git -C $R -c user.name=t -c user.email=t@t"
+  git -C "$R" init -q; echo 1 > "$R/f"; $G add f; $G commit -qm "first"; C1=$($G rev-parse --short=8 HEAD)
+  echo 2 > "$R/f"; $G commit -qam "second: the fix"; C2=$($G rev-parse --short=8 HEAD)
+  echo 3 > "$R/f"; $G commit -qam "third"; C3=$($G rev-parse --short=8 HEAD)
+  export MPK_RUNKIT_GATE_REPO=$R MPK_RUNKIT_GATE_REQUIRED_FIXES=$T/fixes.txt MPK_RUNKIT_GATE_BIN_REGISTRY=$T/bins.tsv MPK_RUNKIT_GATE_LOG=$T/gate.log
+  export MPK_RUNKIT_GATE_SWITCHES=$T/ledger.tsv MPK_RUNKIT_GATE_VAR_PREFIX=APP_
+  export MPK_RUNKIT_CACHE_KEY_CMD='echo 1111111111111111; echo 2222222222222222' MPK_RUNKIT_CACHE_REGISTRY=$T/cache-reg.tsv MPK_RUNKIT_CACHE_CANON=$T/canon MPK_RUNKIT_CACHE_SUBDIR=keys
+  FG=$B/runkit-fresh-gate
+  echo "$C2 second: the fix" > "$T/fixes.txt"
+  mkdir -p "$T/bins/app-$C1" "$T/bins/app-$C3" "$T/bins/other"; echo old > "$T/bins/app-$C1/app"; echo new > "$T/bins/app-$C3/app"; echo anon > "$T/bins/other/app"
+  printf 'name\tstatus\tconflict_rules\nAPP_FAST\tLIVE\t-\nAPP_OLD\tDEAD\t-\nAPP_DIAG\tPROBE\t-\n' > "$T/ledger.tsv"
+  mkdir -p "$T/cacheOK/keys/1111111111111111" "$T/cacheOK/keys/2222222222222222"; CK=(--cache "$T/cacheOK")
+  "$FG" --bin "$T/bins/app-$C1/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: binary without a required fix is refused (78)" $? 78
+  "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >"$T/g.out" 2>&1; eq "gate: binary containing the fix, complete cache: passes" $? 0
+  grep -q '^FRESH-GATE verdict=PASS refusals=0' "$T/g.out"; ok "gate: summary line FRESH-GATE verdict=PASS" $?
+  "$FG" --bin "$T/bins/other/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: binary of unknown commit is refused" $? 78
+  "$FG" --register "$T/bins/other/app" "$C3"; "$FG" --bin "$T/bins/other/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: registered binary passes" $? 0
+  "$FG" --bin "$T/bins/nosuch/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: missing binary is refused" $? 78
+  # LIST: missing / empty required-fixes and ledger (seeded)
+  MPK_RUNKIT_GATE_REQUIRED_FIXES=$T/nofixes.txt "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: missing required-fixes file is refused" $? 78
+  printf '# only a comment\n' > "$T/emptyfixes.txt"; MPK_RUNKIT_GATE_REQUIRED_FIXES=$T/emptyfixes.txt "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: required-fixes with zero rows is refused (need=0)" $? 78
+  MPK_RUNKIT_GATE_SWITCHES=$T/noledger.tsv "$FG" --env "APP_FAST=1" >/dev/null 2>&1; eq "gate: missing switch ledger is refused" $? 78
+  printf 'name\tstatus\n' > "$T/emptyledger.tsv"; MPK_RUNKIT_GATE_SWITCHES=$T/emptyledger.tsv "$FG" --env "APP_FAST=1" >/dev/null 2>&1; eq "gate: switch ledger with no rows is refused" $? 78
+  # registry v2: a combination forbidden in play (off = emulated path) refuses the launch; allowed in measure
+  printf '# runkit.switches 2\nname\tdefault\toff\tcache_class\tlive\tstatus\tconsequences\tforbid\nAPP_FAST\t0\t\tno\tno\tLIVE\t-\t-\nAPP_HW\t0\tunset,0\tyes\tno\tLIVE\t!APP_HW => emul\tplay: path:emul\n' > "$T/ledger2.tsv"
+  MPK_RUNKIT_GATE_SWITCHES=$T/ledger2.tsv "$FG" --env "APP_HW=0" >"$T/g2.out" 2>&1; eq "gate: registry v2 forbidden-in-play combination is refused" $? 78
+  grep -q 'FORBIDDEN APP_HW' "$T/gate.log"; ok "gate: the refusal names the forbidden switch" $?
+  MPK_RUNKIT_GATE_SWITCHES=$T/ledger2.tsv MPK_RUNKIT_GATE_CONTEXT=measure "$FG" --env "APP_HW=0" >/dev/null 2>&1; eq "gate: the same combination passes in another context" $? 0
+  MPK_RUNKIT_GATE_SWITCHES=$T/ledger2.tsv "$FG" --env "APP_HW=1" >/dev/null 2>&1; eq "gate: registry v2 with the hardware path on passes" $? 0
+  "$FG" >/dev/null 2>&1; eq "gate: no arguments is usage (2)" $? 2
+  "$FG" --job nothing >/dev/null 2>&1; eq "gate: a gate run that checks nothing is refused" $? 78
+  # retired env overrides are ignored (seeded: they must NOT let a stale binary through)
+  MPK_RUNKIT_ALLOW_STALE=1 "$FG" --bin "$T/bins/app-$C1/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: MPK_RUNKIT_ALLOW_STALE=1 no longer lifts a refusal" $? 78
+  MPK_RUNKIT_FRESH_GATE=off "$FG" --bin "$T/bins/app-$C1/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: MPK_RUNKIT_FRESH_GATE=off no longer skips" $? 78
+  grep -q "IGNORED MPK_RUNKIT_FRESH_GATE=off" "$T/gate.log"; ok "gate: the retired variable is logged as IGNORED" $?
+  # --dry: report only
+  "$FG" --bin "$T/bins/app-$C1/app" "${CK[@]}" --dry >"$T/g.out" 2>&1; eq "gate: --dry exits 0" $? 0
+  grep -q 'verdict=WOULD-REFUSE.*dry=1 (report only)' "$T/g.out"; ok "gate: --dry says WOULD-REFUSE and report only" $?
+  # one-time override tokens
+  "$FG" --grant BINARY --job 'tok-*' >/dev/null 2>&1; eq "gate: --grant without a reason is usage" $? 2
+  "$FG" --grant BINARY --job 'tok-*' --reason "seeded test" >/dev/null; eq "gate: --grant writes a token" $? 0
+  "$FG" --job other --bin "$T/bins/app-$C1/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: a token for another job does not apply" $? 78
+  "$FG" --job tok-1 --bin "$T/bins/app-$C1/app" "${CK[@]}" --dry >/dev/null 2>&1; ls "$MPK_RUNKIT_HOME/overrides/"*.token >/dev/null 2>&1; ok "gate: --dry spends no token" $?
+  "$FG" --job tok-1 --bin "$T/bins/app-$C1/app" "${CK[@]}" >"$T/g.out" 2>&1; eq "gate: the matching token lifts the refusal once" $? 0
+  grep -q 'overrides=1' "$T/g.out" && grep -q "check=BINARY OVERRIDE token" "$T/gate.log"; ok "gate: the override is counted and logged with the token" $?
+  "$FG" --job tok-2 --bin "$T/bins/app-$C1/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: the token is spent (one time)" $? 78
+  ls "$MPK_RUNKIT_HOME/overrides/used/" | grep -q token; ok "gate: the spent token is kept in used/" $?
+  "$FG" --grant CACHE --job 'tok-*' --reason "x" --uses 2 --ttl 1 >/dev/null; sleep 2
+  "$FG" --job tok-3 --bin "$T/bins/app-$C3/app" --no-cache >/dev/null 2>&1; eq "gate: an expired token does not apply" $? 78
+  # CACHE (seeded failures)
+  "$FG" --bin "$T/bins/app-$C3/app" --no-cache >/dev/null 2>&1; eq "gate: --no-cache without a token is refused" $? 78
+  "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" --no-env --env APP_FAST=1 >/dev/null 2>&1; eq "gate: --no-env without a token is refused" $? 78
+  eq "cache: keys of a binary" "$("$B/runkit-cache" keys "$T/bins/app-$C3/app" | tr '\n' ' ')" "1111111111111111 2222222222222222 "
+  d=$("$B/runkit-cache" for "$T/bins/app-$C3/app" 2>/dev/null); rc=$?; eq "cache: not registered exits 3" $rc 3; eq "cache: ... and names the dir it would use" "$d" "$T/canon/1111111111111111"
+  mkdir -p "$T/canon/1111111111111111/keys/2222222222222222" "$T/canon/1111111111111111/keys/1111111111111111"
+  "$B/runkit-cache" register 2222222222222222 "$T/canon/1111111111111111" y note1
+  d=$("$B/runkit-cache" for "$T/bins/app-$C3/app"); rc=$?; eq "cache: registered exits 0" $rc 0; eq "cache: ... and prints the dir" "$d" "$T/canon/1111111111111111"
+  "$B/runkit-cache" for 2222222222222222 >/dev/null; eq "cache: a bare key works" $? 0
+  "$FG" --bin "$T/bins/app-$C3/app" >/dev/null 2>&1; eq "gate: no --cache: the registry's canonical dir is checked" $? 0
+  "$B/runkit-cache" register 1111111111111111 "$T/canon/gone" y; "$B/runkit-cache" for 1111111111111111 >/dev/null 2>&1; eq "cache: registered but the dir is missing exits 4" $? 4
+  MPK_RUNKIT_CACHE_KEY_CMD='exit 3' "$B/runkit-cache" keys "$T/bins/app-$C3/app" >/dev/null 2>&1; eq "cache: a failing key_cmd is an error, not zero keys" $? 3
+  mkdir -p "$T/cacheA/keys/9999999999999999" "$T/cacheB/keys/1111111111111111" "$T/cacheC"
+  "$FG" --bin "$T/bins/app-$C3/app" --cache "$T/cacheA" >/dev/null 2>&1; eq "gate: cache with entries but none of the binary's keys is STALE (78)" $? 78
+  "$FG" --bin "$T/bins/app-$C3/app" --cache "$T/cacheB" >/dev/null 2>&1; eq "gate: cache holding 1 of the binary's 2 keys is refused" $? 78
+  "$FG" --bin "$T/bins/app-$C3/app" --cache "$T/cacheC" >/dev/null 2>&1; eq "gate: an empty cache dir (cold) is refused" $? 78
+  "$FG" --bin "$T/bins/app-$C3/app" --cache "$T/nocache" >/dev/null 2>&1; eq "gate: a missing cache dir is refused" $? 78
+  MPK_RUNKIT_CACHE_KEY_CMD='exit 3' "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: a failing key command is refused" $? 78
+  MPK_RUNKIT_CACHE_KEY_CMD='true' "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: a key command that prints no key is refused" $? 78
+  MPK_RUNKIT_CACHE_KEY_CMD= "$FG" --bin "$T/bins/app-$C3/app" >/dev/null 2>&1; eq "gate: no --cache and no key_cmd is refused" $? 78
+  MPK_RUNKIT_CACHE_KEY=1111111111111111 MPK_RUNKIT_CACHE_KEY_CMD='echo 3333333333333333' "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: MPK_RUNKIT_CACHE_KEY cannot inject a key" $? 78
+  # variables
+  "$FG" --env "APP_FAST=1" >/dev/null 2>&1; eq "gate: known live variable passes" $? 0
+  "$FG" --env "APP_TYPO=1" >/dev/null 2>&1; eq "gate: unknown variable is refused" $? 78
+  "$FG" --env "APP_OLD=1" >/dev/null 2>&1; eq "gate: DEAD variable is refused" $? 78
+  "$FG" --env "APP_DIAG=1" >/dev/null 2>&1; eq "gate: PROBE variable refused without --probe" $? 78
+  "$FG" --env "APP_DIAG=1" --probe >/dev/null 2>&1; eq "gate: PROBE variable allowed with --probe" $? 0
+  echo "APP_FAST=1
+APP_GONE=1" > "$T/run.env"; "$FG" --config "$T/run.env" >/dev/null 2>&1; eq "gate: unknown variable inside a config file is refused" $? 78
+  # probejack identity files
+  S3=$(shasum -a 1 "$T/bins/app-$C3/app" | cut -c1-8); S1=$(shasum -a 1 "$T/bins/app-$C1/app" | cut -c1-8)
+  printf '%s\t%s\n%s\t%s\n' "$S3" "$C3" "$S1" "$C1" > "$T/bins.tsv"
+  idf() { printf '{"format":"probejack.identity","version":1,"exe":"x","sha1":"","sha1_8":"%s","switches":{%s},"cache_key":"%s","counters":{}}\n' "$1" "$2" "${3:-}" > "$T/id.json"; }
+  idf "$S3" '"APP_FAST":"1"'; "$FG" --identity "$T/id.json" >/dev/null 2>&1; eq "gate: identity of a fresh binary with a live switch passes" $? 0
+  idf "$S1" ''; "$FG" --identity "$T/id.json" >/dev/null 2>&1; eq "gate: identity of a binary lacking a required fix is refused" $? 78
+  idf "00000000" ''; "$FG" --identity "$T/id.json" >/dev/null 2>&1; eq "gate: identity of an unregistered binary is refused" $? 78
+  idf "$S3" '"APP_OLD":"1"'; "$FG" --identity "$T/id.json" >/dev/null 2>&1; eq "gate: identity with a DEAD switch is refused" $? 78
+  idf "$S3" '' 1111111111111111; "$FG" --identity "$T/id.json" "${CK[@]}" >/dev/null 2>&1; eq "gate: identity whose cache_key is in the cache passes" $? 0
+  idf "$S3" ''; "$FG" --identity "$T/id.json" "${CK[@]}" >/dev/null 2>&1; eq "gate: identity without a cache_key, cache given: refused" $? 78
+  idf "$S3" '' 1111111111111111; "$FG" --identity "$T/id.json" --cache "$T/cacheC" >/dev/null 2>&1; eq "gate: identity against an empty cache: refused" $? 78
+  echo '{"schema":1}' > "$T/id.json"; "$FG" --identity "$T/id.json" >/dev/null 2>&1; eq "gate: identity file of another format is exit 3" $? 3
+  # WRAP (seeded: a wrapped job with no binary must refuse unless it declares itself a tool job)
+  APP_NOPE=1 "$FG" --wrap --kind tool -- true >/dev/null 2>&1; eq "gate: --wrap checks the process environment" $? 78
+  "$FG" --wrap -- env APP_FAST=1 true >/dev/null 2>&1; eq "gate: --wrap with no bin_regex and no --kind is refused" $? 78
+  "$FG" --wrap --kind tool -- env APP_FAST=1 true >/dev/null 2>&1; eq "gate: --wrap --kind tool passes a clean tool command" $? 0
+  MPK_RUNKIT_JOB_KIND=tool "$FG" --wrap -- true >/dev/null 2>&1; eq "gate: MPK_RUNKIT_JOB_KIND=tool declares a tool job" $? 0
+  MPK_RUNKIT_GATE_RUN_MARKERS='replay|--bench' "$FG" --wrap --kind tool -- sh run.sh --bench >/dev/null 2>&1; eq "gate: a tool job that matches run_markers is refused" $? 78
+  MPK_RUNKIT_GATE_BIN_REGEX='/bins/' "$FG" --wrap "${CK[@]}" -- "$T/bins/app-$C1/app" >/dev/null 2>&1; eq "gate: --wrap refuses a stale binary named in the command" $? 78
+  MPK_RUNKIT_GATE_BIN_REGEX='/bins/' "$FG" --wrap "${CK[@]}" -- "$T/bins/app-$C3/app" >/dev/null 2>&1; eq "gate: --wrap passes a fresh binary named in the command" $? 0
+  MPK_RUNKIT_GATE_BIN_REGEX='/bins/' "$FG" --wrap -- sh hidden-binary.sh >/dev/null 2>&1; eq "gate: --wrap with no binary found is refused" $? 78
+  # MANIFEST: launch only from a verified copy
+  python3 - "$T/bins/app-$C3" "$C3" <<'PY'
+import sys, os; sys.path.insert(0, os.environ["MPK_LIB"]); import mpk_manifest as m
+d = sys.argv[1]; m.save(os.path.join(d, "labfarm.manifest.json"), m.make(d, ["app"], sys.argv[2], host="host-a"))
+PY
+  "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" --manifest "$T/bins/app-$C3/labfarm.manifest.json" >/dev/null 2>&1; eq "gate: binary in a matching manifest passes" $? 0
+  MPK_RUNKIT_GATE_MANIFEST_REQUIRED=true "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: manifest_required finds <bindir>/labfarm.manifest.json" $? 0
+  MPK_RUNKIT_GATE_MANIFEST_REQUIRED=true "$FG" --bin "$T/bins/other/app" "${CK[@]}" >/dev/null 2>&1; eq "gate: manifest_required and no manifest: refused" $? 78
+  cp "$T/bins/app-$C3/app" "$T/app.keep"; echo tampered >> "$T/bins/app-$C3/app"
+  "$FG" --register "$T/bins/app-$C3/app" "$C3"
+  "$FG" --bin "$T/bins/app-$C3/app" "${CK[@]}" --manifest "$T/bins/app-$C3/labfarm.manifest.json" >/dev/null 2>&1; eq "gate: a copy that differs from its manifest is refused" $? 78
+  cp "$T/app.keep" "$T/bins/app-$C3/app"
+  # sections, OFF values, queue file, extra check, extra log, measure-ok
+  printf 'name\tstatus\tconflict_rules\nAPP_FAST\tLIVE\t-\nAPP_OLD\tDEAD\t-\nAPP_DIAG\tPROBE\t-\nAPP_REJ\tREJECTED\t-\nAPP_CFG\tCONFIG\t-\nAPP_MEAS\tPROBE\t-\n' > "$T/ledger.tsv"
+  printf '[common]\nAPP_FAST=1  # live\n# APP_OLD=1\n[small]\nAPP_REJ=1\n[big]\nAPP_CFG=1\n' > "$T/sect.cfg"
+  "$FG" --config "$T/sect.cfg" --section big >/dev/null 2>&1; eq "gate: config section that holds only live names passes" $? 0
+  "$FG" --config "$T/sect.cfg" --section small >/dev/null 2>&1; eq "gate: REJECTED name set on in the chosen section is refused" $? 78
+  "$FG" --env "APP_REJ=0 APP_DIAG=off" >/dev/null 2>&1; eq "gate: REJECTED and PROBE names set to an OFF value are allowed" $? 0
+  "$FG" --env "APP_OLD=0" >/dev/null 2>&1; eq "gate: DEAD is refused even set to 0" $? 78
+  "$FG" --env "APP_FAST=1" --env "APP_TYPO=1" >/dev/null 2>&1; eq "gate: --env may be repeated" $? 78
+  MPK_RUNKIT_GATE_MEASURE_OK=APP_MEAS "$FG" --env "APP_MEAS=1" --measure-ok >/dev/null 2>&1; eq "gate: --measure-ok allows the configured names" $? 0
+  "$FG" --env "APP_TYPO=1" --log "$T/extra.log" >/dev/null 2>&1; grep -q "REFUSE" "$T/extra.log"; ok "gate: --log appends the lines to a second file" $?
+  printf 'name\tsection\tx\ty\tz\tbin\tenv\nok\tbig\t-\t-\t-\t%s\tAPP_FAST=1\nbad\tbig\t-\t-\t-\t%s\tAPP_FAST=1\n' "$T/bins/app-$C3/app" "$T/bins/app-$C1/app" > "$T/queue.tsv"
+  "$FG" --queue-file "$T/queue.tsv" >/dev/null 2>&1; eq "gate: queue file with one stale row is refused" $? 78
+  "$FG" --queue-file "$T/queue.tsv" --dry >/dev/null 2>&1; eq "gate: queue file --dry exits 0" $? 0
+  printf 'name\tsection\tx\ty\tz\tbin\tenv\n' > "$T/queue0.tsv"; "$FG" --queue-file "$T/queue0.tsv" >/dev/null 2>&1; eq "gate: a queue file with no rows is refused" $? 78
+  printf '#!/bin/sh\ngrep -q APP_FAST "$FRESH_VARS" && echo "extra said no" && exit 1\nexit 0\n' > "$T/extra.sh"; chmod +x "$T/extra.sh"
+  MPK_RUNKIT_GATE_EXTRA_CHECK="sh $T/extra.sh" "$FG" --env "APP_FAST=1" >/dev/null 2>&1; eq "gate: extra_check refuses (78)" $? 78
+  MPK_RUNKIT_GATE_EXTRA_CHECK="sh $T/extra.sh" "$FG" --env "APP_CFG=1" >/dev/null 2>&1; eq "gate: extra_check passes" $? 0
+  MPK_RUNKIT_GATE_EXTRA_CHECK="$T/no-such-check" "$FG" --env "APP_CFG=1" >/dev/null 2>&1; eq "gate: an extra_check that cannot start is refused" $? 78
+  # the gate in front of the heavy queue
+  MPK_RUNKIT_HEAVY_LOCK=$T/heavy2.lock MPK_RUNKIT_HEAVY_PRE_HOOK="$FG --wrap --kind tool --" "$B/runkit-heavy" -- env APP_TYPO=1 true >/dev/null 2>&1; eq "gate in front of runkit-heavy: refused job exits 78" $? 78
+  MPK_RUNKIT_HEAVY_LOCK=$T/heavy2.lock MPK_RUNKIT_HEAVY_PRE_HOOK="$FG --wrap --kind tool --" "$B/runkit-heavy" -- true >/dev/null 2>&1; eq "gate in front of runkit-heavy: clean tool job runs" $? 0
+  MPK_RUNKIT_HEAVY_LOCK=$T/heavy2.lock MPK_RUNKIT_HEAVY_PRE_HOOK="$FG --wrap --" "$B/runkit-heavy" -- true >/dev/null 2>&1; eq "gate in front of runkit-heavy: undeclared job without a binary is refused" $? 78
+  unset MPK_RUNKIT_GATE_REPO MPK_RUNKIT_GATE_REQUIRED_FIXES MPK_RUNKIT_GATE_BIN_REGISTRY MPK_RUNKIT_GATE_LOG MPK_RUNKIT_GATE_SWITCHES MPK_RUNKIT_GATE_VAR_PREFIX MPK_RUNKIT_CACHE_KEY_CMD MPK_RUNKIT_CACHE_REGISTRY MPK_RUNKIT_CACHE_CANON MPK_RUNKIT_CACHE_SUBDIR
+fi
+
+# ---------------------------------------------------------------- switches
+if want switch; then
+  export MPK_RUNKIT_SWITCHES_LEDGER=$T/sw.tsv MPK_RUNKIT_SWITCHES_PREFIX=APP_
+  printf 'name\tstatus\tconflict_rules\tnote\nAPP_A\tLIVE\tAPP_A=0|APP_B=1;APP_C>0|APP_D=1\tx\nAPP_B\tLIVE\t-\ty\nAPP_C\tLIVE\t-\t\nAPP_D\tLIVE\t-\t\nAPP_E\tDEAD\t-\t\nAPP_F\tLIVE\t-\t\n' > "$T/sw.tsv"
+  "$B/runkit-switches" check APP_A=0 APP_B=1 | grep -q 'SWITCH-CONFLICT APP_A=0 + APP_B=1'; ok "switches: equality conflict found" $?
+  "$B/runkit-switches" check APP_A=1 APP_B=1 >/dev/null; eq "switches: no conflict when A is not 0" $? 0
+  "$B/runkit-switches" check APP_C=32 APP_D=1 >/dev/null; eq "switches: greater-than conflict found (exit 1)" $? 1
+  "$B/runkit-switches" check APP_C=0 APP_D=1 >/dev/null; eq "switches: greater-than boundary not a conflict" $? 0
+  "$B/runkit-switches" check APP_E=1 | grep -q 'WARN DEAD-SWITCH APP_E'; ok "switches: DEAD switch set = warning" $?
+  mkdir -p "$T/src"; printf 'let a = std::env::var("APP_A");\nlet b = std::env::var("APP_B");\n// APP_C mentioned only\nlet z = std::env::var("APP_ZED");\n' > "$T/src/x.rs"
+  inv=$("$B/runkit-switches" inventory --src "$T/src"); rc=$?
+  echo "$inv" | grep -q '^UNLISTED *APP_ZED'; ok "switches: inventory finds a name used in code but not in the ledger" $?
+  echo "$inv" | grep -q '^NO-READER *APP_C'; ok "switches: inventory flags a ledger name that is only mentioned" $?
+  echo "$inv" | grep -q '^NO-READER *APP_F'; ok "switches: inventory flags a ledger name that is not in the code at all" $?
+  echo "$inv" | grep -q '^ok *APP_A readers=1'; ok "switches: inventory counts a reader" $?
+  eq "switches: inventory exit 1 when anything is off" $rc 1
+  "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
+  # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
+  py=$(command -v python3); out=$(MPK_TEST_DIR=$T "$py" "$ROOT/test/test_experiment.py" 2>&1); rc=$?
+  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | head -1))" $rc 0
+  [ $rc = 0 ] || echo "$out" | tail -20
+  unset MPK_RUNKIT_SWITCHES_LEDGER MPK_RUNKIT_SWITCHES_PREFIX
+fi
+
+# ---------------------------------------------------------------- guard: idle / helper activity / time / exit code
+if want guard; then
+  "$B/runkit-guard" -- bash -c 'exit 5' 2>/dev/null; eq "guard passes the command's exit code" $? 5
+  "$B/runkit-guard" --idle-s 3 --gpu-busy 0 -- sleep 60 2>"$T/guard-idle.err"; rc=$?
+  eq "guard aborts an idle job with 97" $rc 97
+  grep -q 'RUNKIT-GUARD abort job idle' "$T/guard-idle.err"; ok "guard says why (idle)" $?
+  "$B/runkit-guard" --max-s 2 -- sleep 60 2>/dev/null; eq "guard aborts a job past --max-s with 97" $? 97
+  # a job that sleeps while a helper process (matched by --activity-re) burns CPU is not idle
+  bash -c 'exec -a rkhelperbusy perl -e "\$e=time+9; while(time<\$e){}"' & hp=$!
+  "$B/runkit-guard" --idle-s 3 --gpu-busy 0 --activity-re rkhelperbusy --helper-cpu 20 -- sleep 6 2>"$T/guard-help.err"; rc=$?
+  eq "guard: helper activity (MTLCompilerService-style) keeps a quiet job alive" $rc 0
+  wait $hp 2>/dev/null
+  echo 5 > "$T/free.txt"
+  MPK_RUNKIT_GUARD_FREE_FILE="$T/free.txt" "$B/runkit-guard" --min-free 10 -- sleep 60 2>/dev/null; eq "guard aborts when free memory stays below the limit" $? 97
+fi
+
+# ---------------------------------------------------------------- memfit / wired guard (injected fake limits)
+if want memfit; then
+  # 24 GB machine, 10 GB wired already, GPU limit 18 GB, nothing in use: floor = max(3 GB, 10 %) = 3 GB (3072 MB; 10 % = 2457)
+  export MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=10240,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=0"
+  "$B/runkit-memfit" --need-mb 8000 2>/dev/null; eq "memfit: 10 GB wired + 8 GB on 24 GB fits" $? 0
+  "$B/runkit-memfit" --need-mb 12000 2>"$T/mf.err"; eq "memfit: 10 GB wired + 12 GB refuses with 75" $? 75
+  grep -q 'REFUSE' "$T/mf.err"; ok "memfit: says REFUSE" $?
+  "$B/runkit-memfit" --need-mb 11264 2>/dev/null; eq "memfit: exactly the room (11264) fits" $? 0
+  "$B/runkit-memfit" --need-mb 11265 2>/dev/null; eq "memfit: 1 MB past the floor edge (room 11264) refuses" $? 75
+  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=1000,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=12000" "$B/runkit-memfit" --need-mb 8000 2>"$T/mf.err"; eq "memfit: GPU room (in use 12 GB of 18) refuses" $? 75
+  grep -q 'GPU room' "$T/mf.err"; ok "memfit: names the GPU limit" $?
+  "$B/runkit-memfit" --need-mb 100 --json 2>/dev/null | grep -q '"ok": true'; ok "memfit: --json" $?
+  "$B/runkit-memfit" --need-mb 100 -- bash -c 'exit 9'; eq "memfit: runs the command when it fits, returns its code" $? 9
+  "$B/runkit-memfit" --need-mb 99999 -- bash -c 'touch '"$T"'/memfit-ran'; [ ! -e "$T/memfit-ran" ]; ok "memfit: a refused command is not started" $?
+  # the incident: 24 GB, 22.5 GB wired, 14 MB free
+  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=23040,avail_mb=14,gpu_limit_mb=18432,gpu_inuse_mb=0" "$B/runkit-memfit" --need-mb 1 2>/dev/null; eq "memfit: the panic state refuses even 1 MB" $? 75
+  # runtime: the file changes while the job runs
+  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000\n' > "$T/mem.txt"
+  ( sleep 2; printf 'memsize_mb=24576,wired_mb=23000,avail_mb=14\n' > "$T/mem.txt" ) &
+  t0=$(date +%s)
+  MPK_RUNKIT_MEM_FAKE_FILE="$T/mem.txt" "$B/runkit-guard" --wired-guard -- sleep 60 2>"$T/wg.err"; rc=$?
+  eq "wired guard: aborts with 76 when wired grows past the floor" $rc 76
+  [ $(( $(date +%s) - t0 )) -lt 8 ]; ok "wired guard: reacts within seconds" $?
+  grep -q 'abort wired' "$T/wg.err"; ok "wired guard: says why" $?
+  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000\n' > "$T/mem.txt"
+  MPK_RUNKIT_MEM_FAKE_FILE="$T/mem.txt" "$B/runkit-guard" --wired-guard -- sleep 2 2>/dev/null; eq "wired guard: healthy machine, exit 0" $? 0
+  unset MPK_RUNKIT_MEM_FAKE
+fi
+
+# ---------------------------------------------------------------- compare
+if want compare; then
+  printf 'a\t1\nb\t2\nc\t3\nd\t4\ne\t5\n' > "$T/off1.tsv"; printf 'a\t1\nb\t2\nc\t3\nd\tX\ne\t5\n' > "$T/off2.tsv"; printf 'a\t1\nb\tCHANGED\nc\t3\nd\tY\n' > "$T/on.tsv"
+  out=$("$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/on.tsv"); rc=$?
+  eq "compare digest: exit 1 when a stable key differs" $rc 1
+  echo "$out" | grep -q 'stable 4 noisy 1; ON differs on 1 stable keys \[.b.\]; ON missing 1'; ok "compare digest: noisy key d ignored, b reported, e missing apart ($out)" $?
+  printf 'a\t1\nb\t2\nc\t3\n' > "$T/s1.tsv"; printf 'a\t1\nb\t2\nc\t3\n' > "$T/s2.tsv"; printf 'a\t1\nb\t2\nc\t3\n' > "$T/s3.tsv"
+  printf 'k1\t10,20,30\nk2\t100,100\nk3\t0,0\n' > "$T/g1.tsv"; printf 'k1\t10,26,30\nk2\t100,100\nk3\t0,0\n' > "$T/g2.tsv"
+  printf 'k1\t10,40,30\nk2\t100,100\nk3\t0,30\n' > "$T/g3.tsv"
+  out=$("$B/runkit-compare" sig --floor 12 --noise-out "$T/noise.tsv" "$T/g1.tsv" "$T/g2.tsv" "$T/g3.tsv"); rc=$?
+  eq "compare sig: exit 1 when a key moved more than its allowance" $rc 1
+  echo "$out" | grep -q 'CHANGED k3 distance=30 allowed=12'; ok "compare sig: quiet key k3 changed by 30 > 12" $?
+  echo "$out" | grep -q 'CHANGED k1 distance=20 allowed=18'; ok "compare sig: noisy key k1 (noise 6) allowance 18, change 20 reported" $?
+  grep -q "^k1	6" "$T/noise.tsv"; ok "compare sig: noise file written" $?
+  "$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/g2.tsv" >/dev/null; eq "compare sig: change within noise allowance passes" $? 0
+  # N >= 2 baselines: a key that differs only across the third run is noise; ON inside the baseline set is noise
+  printf 'a\t1\nb\t2\nc\t3\nd\t4\ne\t5\n' > "$T/n3.tsv"; sed -i.bak 's/^c\t3/c\tZ/' "$T/n3.tsv"
+  out=$("$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/n3.tsv" "$T/on.tsv"); rc=$?
+  eq "compare digest N=3: exit 1 (b still stable and differs)" $rc 1
+  echo "$out" | grep -q 'stable 3 noisy 2; ON differs on 1 stable keys \[.b.\]'; ok "compare digest N=3: c becomes noisy only with the third run ($out)" $?
+  echo "$out" | grep -q 'baselines 3; noisy keys with ON outside the baseline set 1 \[.d.\]'; ok "compare digest N=3: d (ON=Y not in {4,X,4}) listed apart" $?
+  printf 'a\t1\nb\t2\nc\t3\nd\tX\n' > "$T/on2.tsv"
+  "$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/n3.tsv" "$T/on2.tsv" >/dev/null; eq "compare digest N=3: ON inside baseline set is noise, exit 0" $? 0
+  "$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/off1.tsv" "$T/off2.tsv" "$T/on.tsv" | grep -q 'baselines 4'; ok "compare digest N=4 accepted" $?
+  printf 'k1\t10,32,30\n' > "$T/h1.tsv"; printf 'k1\t10,20,30\n' > "$T/h2.tsv"; printf 'k1\t10,26,30\n' > "$T/h3.tsv"
+  printf 'k1\t10,50,30\n' > "$T/hon.tsv"
+  out=$("$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/h3.tsv" "$T/hon.tsv"); rc=$?
+  echo "$out" | grep -q 'noise_max=12'; ok "compare sig N=4: noise is the largest pairwise distance ($out)" $?
+  printf 'k1\t10,28,30\n' > "$T/hin.tsv"
+  "$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/hin.tsv" >/dev/null; eq "compare sig N=3: value inside the baseline range passes" $? 0
+fi
+
+# ---------------------------------------------------------------- timing: lock, wait, pause and resume by process group
+if want timing; then
+  export MPK_RUNKIT_TIMING_DIR=$T/timing; mkdir -p "$T/timing"
+  "$B/runkit-timing" hold -- sh -c 'exit 9'; eq "timing hold passes the command's exit code" $? 9
+  "$B/runkit-timing" status --quiet; eq "timing lock free after hold" $? 0
+  ( "$B/runkit-timing" hold --label measured -- sleep 5 ) & holder=$!; sleep 1
+  "$B/runkit-timing" status --quiet; eq "timing status: held" $? 1
+  "$B/runkit-timing" hold --wait 1 -- true 2>/dev/null; eq "second hold gives up with 75" $? 75
+  "$B/runkit-timing" job --wait 1 --poll 1 -- true 2>/dev/null; eq "job waits for the timing run, gives up with 75" $? 75
+  wait $holder
+  ( "$B/runkit-timing" job -- sh -c 'sleep 6; echo done > '"$T"'/timing-job.out' ) & sleep 1
+  ( "$B/runkit-timing" hold -- sleep 3 ) & holder=$!; sleep 1
+  "$B/runkit-timing" pause >/dev/null
+  n=$(pgrep -f '^sleep 6$' | while read p; do ps -o state= -p $p; done | grep -c T); eq "pause stops the registered job's whole group" "$n" 1
+  eq "pause leaves this script alone" "$(ps -o state= -p $$ | grep -c T)" 0
+  "$B/runkit-timing" resume >/dev/null
+  n=$(pgrep -f '^sleep 6$' | while read p; do ps -o state= -p $p; done | grep -c T); eq "resume continues it" "$n" 0
+  wait; [ -f "$T/timing-job.out" ]; ok "the paused job finished" $?
+  grep -q STOP "$T/timing/events.tsv" && grep -q CONT "$T/timing/events.tsv"; ok "events file has STOP and CONT" $?
+  "$B/runkit-timing" job -- sh -c 'kill -TERM $$'; eq "job reports death by signal as 128+N" $? 143
+  unset MPK_RUNKIT_TIMING_DIR
+fi
+
+# ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
+if want jobs || want wait || want slots || want idle || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+  export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
+  export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
+  export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
+  R=$B/runkit
+  jf() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]+"/jobs/"+sys.argv[2]+".json")).get(sys.argv[3]); print("" if v is None else v)' "$MPK_RUNKIT_HOME" "$1" "$2"; }
+  jid() { sed -n 's/^JOB \([^ ]*\) .*/\1/p' <<<"$1"; }
+  killjob() { kill -9 -- "-$(jf "$1" pgid)" 2>/dev/null; kill -9 "$(jf "$1" waiter)" 2>/dev/null; }
+fi
+
+if want wait; then
+  # --pid / --done / --job; none of them has a command line another process could match
+  sleep 2 & sp=$!
+  t0=$(date +%s); "$R" wait --pid $sp >/dev/null; rc=$?; el=$(( $(date +%s) - t0 ))
+  eq "wait --pid returns 0 when the process ends" $rc 0; [ $el -ge 1 ] && [ $el -le 6 ]; ok "wait --pid actually waited (${el}s)" $?
+  sleep 30 & sp=$!
+  "$R" wait --pid $sp --timeout 1 >/dev/null; eq "wait --pid --timeout gives up with 75 while the process lives" $? 75
+  kill $sp; wait $sp 2>/dev/null
+  rm -f "$T/done-flag"; ( sleep 1; touch "$T/done-flag" ) &
+  "$R" wait --done "$T/done-flag" --timeout 10 >/dev/null; eq "wait --done returns 0 when the file appears" $? 0
+  "$R" wait --done "$T/never-flag" --timeout 1 >/dev/null; eq "wait --done --timeout gives up with 75" $? 75
+  "$R" wait >/dev/null 2>&1; eq "wait with no selector is a usage error (2)" $? 2
+  "$R" wait --pid 1 --done x >/dev/null 2>&1; eq "wait with two selectors is a usage error (2)" $? 2
+  "$R" wait --job nosuch-job >/dev/null 2>&1; eq "wait --job of an unknown job is 3" $? 3
+  # The failure this tool exists to prevent: a wait that matches command lines (its own, its launcher's) instead of a pid.
+  sleep 3 & sp=$!
+  timeout_run() { # run a command for at most N s; 124 when it had to be killed
+    perl -e 'my $t=shift; my $p=fork; if(!$p){exec @ARGV or die} $SIG{ALRM}=sub{kill "KILL",$p; exit 124}; alarm $t; waitpid($p,0); exit($?>>8)' "$@"; }
+  timeout_run 8 bash -c '"'"$R"'" wait --pid '$sp' >/dev/null; echo ended SELFMATCH-MARK' >/dev/null 2>&1; rc=$?
+  eq "runkit wait inside a command line that contains the pattern ends" $rc 0
+  wait
+fi
+
+if want jobs; then
+  # start: returns only once the job really runs; prints the state
+  out=$("$R" start --name t1 -- sleep 30); rc=$?; J1=$(jid "$out")
+  eq "start exits 0" $rc 0
+  case "$out" in *"state=running"*) ok "start printed state=running" 0;; *) ok "start printed state=running ($out)" 1;; esac
+  pid=$(sed -n 's/.* pid=\([0-9]*\).*/\1/p' <<<"$out"); kill -0 "$pid" 2>/dev/null; ok "the job pid printed by start is alive when start returns" $?
+  [ -n "$(jf "$J1" waiter)" ] && kill -0 "$(jf "$J1" waiter)" 2>/dev/null; ok "record names a live supervisor" $?
+  # heartbeat advances
+  h1=$(jf "$J1" heartbeat); sleep 2.3; h2=$(jf "$J1" heartbeat)
+  python3 -c "import sys; sys.exit(0 if float('$h2') > float('$h1') else 1)"; ok "heartbeat advances while the job runs" $?
+  # a second exclusive job queues behind a LIVE waiter, and start says so
+  out2=$("$R" start -- sleep 30); rc=$?; J2=$(jid "$out2")
+  eq "start of a queued job exits 0" $rc 0
+  case "$out2" in *"state=queued"*) ok "start printed state=queued" 0;; *) ok "start printed state=queued ($out2)" 1;; esac
+  kill -0 "$(jf "$J2" waiter)" 2>/dev/null; ok "queued job has a live waiter" $?
+  lst=$("$R" jobs); rc=$?
+  eq "jobs exits 0 with no lost job" $rc 0
+  echo "$lst" | grep "$J1" | grep -q RUNNING; ok "jobs lists the running job" $?
+  echo "$lst" | grep "$J2" | grep -q QUEUED; ok "jobs lists the queued job" $?
+  echo "$lst" | grep -q '^JOBS queued=1 running=1 lost=0'; ok "jobs summary counts queued=1 running=1 lost=0" $?
+  "$R" wait --job "$J1" --timeout 1 >/dev/null; eq "wait --job times out with 75 while the job runs" $? 75
+  # kill the running one: it died of a signal, wait says so, and the queued one takes over
+  kill -TERM -- "-$(jf "$J1" pgid)"
+  "$R" wait --job "$J1" --timeout 10 >/dev/null; eq "wait --job: job killed by TERM returns 143" $? 143
+  sleep 2; eq "queued job started once the lock freed" "$(jf "$J2" state)" running
+  killjob "$J2"; sleep 1
+  # LOST (queued, waiter killed): found by `jobs`, recorded, wait says 70
+  out=$("$R" start -- sleep 30); JA=$(jid "$out")
+  out=$("$R" start -- sleep 30); JB=$(jid "$out")
+  eq "second job is queued" "$(jf "$JB" state)" queued
+  kill -9 "$(jf "$JB" waiter)"; sleep 0.3
+  lst=$("$R" jobs); rc=$?
+  eq "jobs exits 1 when a job is lost" $rc 1
+  echo "$lst" | grep "$JB" | grep -q 'LOST.*waiter process .* is gone'; ok "jobs reports the queued-without-waiter job as LOST with the reason" $?
+  eq "the lost state is recorded in the job file" "$(jf "$JB" state)" lost
+  "$R" wait --job "$JB" >/dev/null; eq "wait --job of a lost job returns 70" $? 70
+  "$R" jobs --ack-lost >/dev/null; "$R" jobs >/dev/null; eq "after --ack-lost jobs exits 0 again" $? 0
+  # LOST (running, supervisor killed -9): the orphan is named
+  kill -9 "$(jf "$JA" waiter)"; sleep 0.3
+  "$R" jobs 2>&1 | grep "$JA" | grep -q 'STILL RUNNING'; ok "running job whose supervisor died is LOST and its orphan is named" $?
+  killjob "$JA"; "$R" jobs --ack-lost >/dev/null
+  # pid reuse: a live pid that is not runkit's must not count as the waiter
+  sleep 20 & other=$!
+  python3 -I - "$MPK_RUNKIT_HOME" "$other" <<'PY'
+import json, sys, time
+h, pid = sys.argv[1], int(sys.argv[2])
+r = dict(id="fake-reuse", name="", cmd=["x"], cwd="/", **{"class": "heavy"}, slots=0, exclusive=True, cap_s=0, idle_min=0,
+         kill_idle=False, min_free_mb=0, wait_max=1, out="", result="", state="running", outcome="", reason="", rc=None,
+         sig=None, exit=None, queued_at=time.time(), started_at=time.time(), finished_at=None, heartbeat=time.time(),
+         waiter=pid, pid=pid, pgid=pid, ready=True, waiting="", idle=None, idle_events=0, host_pid=0)
+json.dump(r, open(h + "/jobs/fake-reuse.json", "w"))
+PY
+  "$R" jobs --job fake-reuse | grep -q LOST; ok "a reused pid (not runkit) is not mistaken for the supervisor" $?
+  kill $other; wait $other 2>/dev/null
+  "$R" jobs --ack-lost >/dev/null
+  # finished: own rc is kept apart from the wrapper's
+  out=$("$R" start -- bash -c 'exit 3'); J3=$(jid "$out"); "$R" wait --job "$J3" >"$T/w3.out"; rc=$?
+  eq "wait --job: a job that exited 3 gives 1" $rc 1; grep -q 'rc=3' "$T/w3.out"; ok "the wait line shows the job's own rc=3" $?
+  out=$("$R" start -- bash -c 'echo hello'); J4=$(jid "$out"); "$R" wait --job "$J4" >/dev/null; eq "wait --job: rc 0 gives 0" $? 0
+  grep -q hello "$(jf "$J4" out)"; ok "job output went to its out file" $?
+  # refused by pre_hook
+  printf '#!/bin/bash\nexit 78\n' > "$T/jhook.sh"; chmod +x "$T/jhook.sh"
+  out=$(MPK_RUNKIT_HEAVY_PRE_HOOK="$T/jhook.sh" "$R" start -- true); rc=$?
+  eq "start of a job refused by pre_hook exits 7" $rc 7; echo "$out" | grep -q 'outcome=refused'; ok "start says outcome=refused" $?
+  "$R" jobs --json | python3 -I -c 'import sys,json; [json.loads(l) for l in sys.stdin]'; ok "jobs --json is one JSON object per line" $?
+  "$R" jobs --prune 0 >/dev/null; eq "jobs --prune runs" $? 0
+fi
+
+if want slots; then
+  export MPK_RUNKIT_HEAVY_LOCK=$T/slots.lock
+  mkdir -p "$T/conc"; : > "$T/conc.log"
+  sj() { # a slot job that records how many run at once
+    "$B/runkit-heavy" --slots 2 --class check -- bash -c 'touch "'"$T"'/conc/$$"; ls "'"$T"'/conc" | wc -l >> "'"$T"'/conc.log"; sleep 1.5; rm -f "'"$T"'/conc/$$"' 2>/dev/null; }
+  sj & sj & sj & sj & wait
+  eq "slots: 4 jobs with --slots 2 never exceed 2 at once" "$(tr -d ' ' < "$T/conc.log" | sort -n | tail -1)" 2
+  eq "slots: and did reach 2" "$(tr -d ' ' < "$T/conc.log" | grep -c '^2$')" "$(tr -d ' ' < "$T/conc.log" | grep -c '^2$')"
+  grep -q '^2$' <(tr -d ' ' < "$T/conc.log"); ok "slots: two jobs really ran side by side" $?
+  # exclusive waits for slots to drain
+  : > "$T/ord"
+  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo s-start >> '"$T"'/ord; sleep 2; echo s-end >> '"$T"'/ord' 2>/dev/null ) &
+  for i in $(seq 1 100); do grep -q s-start "$T/ord" && break; sleep 0.1; done   # the slot job is really running
+  ( "$B/runkit-heavy" -- bash -c 'echo x-start >> '"$T"'/ord; sleep 1; echo x-end >> '"$T"'/ord' 2>/dev/null ) &
+  for i in $(seq 1 100); do "$R" jobs | grep -q QUEUED && break; sleep 0.1; done   # the exclusive job is waiting for the slot to drain
+  # heavy-wait must also see the slot job (same lock, shared)
+  MPK_RUNKIT_HEAVY_WAIT_MAX=1 "$B/runkit-heavy-wait" 2>/dev/null; eq "heavy-wait gives up with 75 while a slot job runs" $? 75
+  # a slot job started while the exclusive one is waiting/running does not start beside it
+  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo t-start >> '"$T"'/ord; echo t-end >> '"$T"'/ord' 2>/dev/null ) &
+  wait
+  eq "exclusive waited for the slot job; a later slot job did not start beside it" "$(tr '\n' ' ' < "$T/ord")" "s-start s-end x-start x-end t-start t-end "
+  # free-RAM gate and unambiguous codes
+  MPK_RUNKIT_FREE_MB_FAKE=100 "$B/runkit-heavy" --slots 2 --class check --min-free-mb 500 --wait-max 2 --result "$T/res-ram" -- true 2>/dev/null; rc=$?
+  eq "slot job waits on low free RAM, gives up with 75" $rc 75
+  grep -q '^outcome=gave-up' "$T/res-ram" && grep -q 'RAM' "$T/res-ram"; ok "result file: outcome=gave-up, reason names RAM" $?
+  grep -q '^job_rc=$' "$T/res-ram"; ok "result file: job_rc is empty when the job never ran" $?
+  echo 100 > "$T/ram"; ( sleep 2; echo 9000 > "$T/ram" ) &
+  MPK_RUNKIT_FREE_MB_FAKE= MPK_RUNKIT_FREE_MB_FAKE_FILE="$T/ram" "$B/runkit-heavy" --slots 2 --class check --min-free-mb 500 --wait-max 15 -- true 2>/dev/null
+  eq "slot job starts once RAM is free again" $? 0
+  "$B/runkit-heavy" --result "$T/res-own" -- bash -c 'exit 75' 2>/dev/null; rc=$?
+  eq "a job that exits 75 itself gives 75" $rc 75
+  grep -q '^outcome=failed' "$T/res-own" && grep -q '^job_rc=75$' "$T/res-own"; ok "result file tells the job's own 75 (outcome=failed job_rc=75) from lock-busy" $?
+  ( "$B/runkit-heavy" -- sleep 3 2>/dev/null ) & sleep 0.7
+  "$B/runkit-heavy" --wait-max 1 --result "$T/res-busy" -- true 2>/dev/null; rc=$?
+  eq "lock busy gives 75" $rc 75; grep -q '^outcome=gave-up' "$T/res-busy" && grep -q '^job_rc=$' "$T/res-busy"; ok "result file: lock busy is outcome=gave-up with no job_rc" $?
+  wait
+  "$B/runkit-heavy" --slots 0 -- true 2>/dev/null; eq "--slots 0 is a usage error" $? 2
+  export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock
+fi
+
+if want idle; then
+  out=$("$R" start --idle-min 0.03 -- sleep 60); JI=$(jid "$out"); sleep 5
+  "$R" jobs | grep "$JI" | grep -q 'IDLE'; ok "idle watchdog reports a ~0% CPU job without killing it" $?
+  eq "idle job (report only) is still running" "$(jf "$JI" state)" running
+  [ "$("$R" jobs | sed -n 's/^JOBS.* idle=\([0-9]*\)$/\1/p')" = 1 ]; ok "jobs summary counts idle=1" $?
+  killjob "$JI"; "$R" jobs --ack-lost >/dev/null
+  t0=$(date +%s)
+  "$B/runkit-heavy" --idle-min 0.03 --kill-idle --result "$T/res-idle" -- sleep 60 2>/dev/null; rc=$?; el=$(( $(date +%s) - t0 ))
+  eq "--kill-idle kills an idle job: exit 71" $rc 71; [ $el -lt 20 ]; ok "idle kill came promptly (${el}s)" $?
+  grep -q '^outcome=idle-killed' "$T/res-idle" && grep -q 'idle watchdog' "$T/res-idle"; ok "idle kill is recorded with its reason" $?
+  # a busy job is not idle (CPU), and a quiet-CPU job that writes output is not idle (output growth)
+  "$B/runkit-heavy" --idle-min 0.03 --kill-idle --timeout 6 -- bash -c 'while :; do :; done' 2>/dev/null; eq "a CPU-bound job is not killed as idle (hits the cap, 124)" $? 124
+  "$B/runkit-heavy" --idle-min 0.03 --kill-idle --out "$T/idle-out.txt" -- bash -c 'for i in 1 2 3 4 5 6 7 8; do echo line $i; sleep 1; done' 2>/dev/null
+  eq "a job that keeps writing output is not idle" $? 0
+fi
+
+if want cap; then
+  out=$("$R" start --class check -- true); JC=$(jid "$out"); "$R" wait --job "$JC" >/dev/null
+  eq "class check default cap is 1800 s" "$(jf "$JC" cap_s)" 1800
+  out=$("$R" start --class build -- true); JC=$(jid "$out"); "$R" wait --job "$JC" >/dev/null
+  eq "class build has no cap by default" "$(jf "$JC" cap_s)" 0
+  out=$("$R" start --class build --timeout 7 -- true); JC=$(jid "$out"); "$R" wait --job "$JC" >/dev/null
+  eq "--timeout overrides the class cap" "$(jf "$JC" cap_s)" 7
+  eq "MPK_RUNKIT_CAPS_<CLASS> sets a class cap" "$(MPK_RUNKIT_CAPS_TEST=11 "$R" start --class test -- true | sed -n 's/^JOB \([^ ]*\) .*/\1/p' | while read i; do sleep 0.5; jf "$i" cap_s; done)" 11
+  "$B/runkit-heavy" --class check --timeout 2 --result "$T/res-cap" -- sleep 60 2>/dev/null; rc=$?
+  eq "a cap kill exits 124" $rc 124
+  grep -q '^outcome=cap' "$T/res-cap" && grep -q 'wall cap of class check exceeded' "$T/res-cap"; ok "the cap kill is recorded with its reason" $?
+  out=$(MPK_RUNKIT_CAPS_CHECK=2 "$R" start --class check -- sleep 60); JC=$(jid "$out")
+  "$R" wait --job "$JC" --timeout 20 >/dev/null; eq "wait --job of a cap-killed job returns 124" $? 124
+  eq "job record: outcome=cap" "$(jf "$JC" outcome)" cap
+  "$R" jobs --all | grep "$JC" | grep -q 'reason: wall cap'; ok "jobs shows the cap reason" $?
+  "$B/runkit-heavy" --class build --timeout 0 -- bash -c 'sleep 1' 2>/dev/null; eq "--timeout 0 means no cap" $? 0
+fi
+
+if want prio; then
+  # priority: a low-priority waiter queued first must not take the slot before a high-priority one
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  P=$T/prio; mkdir -p "$P"; rm -f "$P"/*
+  out=$("$R" start --name holder -- sleep 3); JH=$(jid "$out")
+  sleep 0.5
+  out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6
+  out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")
+  eq "priority is recorded" "$(jf "$JHI" priority)" 9
+  "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
+  [ -s "$P/low" ] && [ -s "$P/high" ] && python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
+  ok "priority inversion: the high-priority job queued LATER starts before the low-priority one" $?
+  # slot jobs of one class: same rule
+  : > "$P/s"; rm -f "$P/low" "$P/high"
+  out=$("$R" start --class check --slots 1 -- sleep 3); sleep 0.5
+  out=$("$R" start --class check --slots 1 --priority 0 -- bash -c "date +%s.%N > $P/low"); JL=$(jid "$out"); sleep 0.6
+  out=$("$R" start --class check --slots 1 --priority 5 -- bash -c "date +%s.%N > $P/high"); JHI=$(jid "$out")
+  "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
+  python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
+  ok "priority: slot jobs of a class obey it too" $?
+  # equal priority keeps working (no deadlock), default 0
+  "$R" wait --job "$JH" >/dev/null
+  "$B/runkit-heavy" -- true; eq "priority: default jobs still run" $? 0
+  "$R" start --priority x -- true >/dev/null 2>&1; eq "priority: a non-number is a usage error" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL
+fi
+
+if want class; then
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  # the bug: a check whose command line contains the busy pattern was counted as a measured run
+  out=$("$R" start --class check --slots 1 -- bash -c 'sleep 8; :' --bench); JC=$(jid "$out"); sleep 0.5
+  t0=$(date +%s)
+  MPK_RUNKIT_HEAVY_BUSY_PATTERN='--bench' "$B/runkit-heavy" --class check --slots 2 --wait-max 20 -- true; rc=$?; el=$(( $(date +%s) - t0 ))
+  eq "class check: --bench in its command line is not a measured run" $rc 0
+  [ $el -lt 6 ]; ok "class check: the build did not wait for it (${el}s)" $?
+  # control: the same text in an unregistered process still counts
+  bash -c 'sleep 4; :' --bench & sp=$!; sleep 0.3
+  MPK_RUNKIT_HEAVY_BUSY_PATTERN='--bench' "$B/runkit-heavy" --wait-max 1 -- true 2>/dev/null; eq "class: an unregistered --bench process is still a measured run (75)" $? 75
+  kill $sp 2>/dev/null; wait $sp 2>/dev/null; killjob "$JC"
+  # measured excludes everything else, slot jobs included
+  M=$T/measured; mkdir -p "$M"; rm -f "$M"/*
+  out=$("$R" start --class measured -- bash -c "date +%s.%N > $M/m-start; sleep 2; date +%s.%N > $M/m-end"); JM=$(jid "$out"); sleep 0.5
+  out=$("$R" start --class check --slots 3 -- bash -c "date +%s.%N > $M/c"); JC=$(jid "$out")
+  out=$("$R" start --class build -- bash -c "date +%s.%N > $M/b"); JB=$(jid "$out")
+  eq "class measured: a check queues behind it" "$(jf "$JC" state)" queued
+  "$R" wait --job "$JC" --timeout 30 >/dev/null; "$R" wait --job "$JB" --timeout 30 >/dev/null
+  python3 -c 'import sys; e=float(open(sys.argv[1]).read()); sys.exit(0 if float(open(sys.argv[2]).read())>=e and float(open(sys.argv[3]).read())>=e else 1)' "$M/m-end" "$M/c" "$M/b"
+  ok "class measured: nothing else ran until it ended" $?
+  "$R" start --class measured --slots 2 -- true >/dev/null 2>&1; eq "class measured cannot take --slots" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL
+fi
+
+if want build; then
+  # two fake hosts: each is its own state dir; the fake ssh runs the command line under that host's home
+  F=$T/fake; mkdir -p "$F/hosts/alpha" "$F/hosts/beta"
+  printf '#!/bin/bash\nh=$1; shift\nunset MPK_RUNKIT_HEAVY_LOCK\nexport MPK_RUNKIT_HOME=%s/hosts/${h#user@}\nexport MPK_RUNKIT_REMOTE_RUNKIT=%s\necho "$h" >> %s/ssh.log\nexec bash -c "$1"\n' "$F" "$R" "$F" > "$F/ssh"; chmod +x "$F/ssh"
+  export MPK_RUNKIT_SSH=$F/ssh MPK_RUNKIT_REMOTE_RUNKIT=$R MPK_RUNKIT_HOSTS_ALPHA=user@alpha MPK_RUNKIT_HOSTS_BETA=user@beta
+  hr() { env -u MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HOME=$F/hosts/$1 "$R" "${@:2}"; }
+  out=$("$R" build --hosts alpha,beta --max-queue 1 -- bash -c 'echo built'); rc=$?
+  eq "build: idle first host builds, exit 0" $rc 0
+  echo "$out" | grep -q '^BUILD host=alpha job='; ok "build: records the host that built (alpha)" $?
+  grep -q '"host": "alpha"' "$MPK_HOME/labfarm/builds.jsonl"; ok "build: builds.jsonl (labfarm state) has the host" $?
+  # alpha gets a running build: queue 1, not shorter than 1 -> beta
+  hr alpha start --class build -- sleep 40 >/dev/null; hr beta start --class check --slots 1 -- true >/dev/null
+  out=$("$R" build --hosts alpha,beta --max-queue 1 -- bash -c 'echo built'); rc=$?
+  eq "build: falls back to the next host, exit 0" $rc 0
+  echo "$out" | grep -q '^BUILD host=beta job='; ok "build: busy alpha skipped, beta built" $?
+  echo "$out" | grep -q 'HOST alpha busy: build queue 1 >= 1'; ok "build: says why alpha was skipped" $?
+  hr beta jobs --all | grep -q "BUILD\|build"; ok "build: the job lives in beta's registry, class build" $?
+  # both busy
+  hr beta start --class build -- sleep 40 >/dev/null
+  "$R" build --hosts alpha,beta --max-queue 1 -- true >/dev/null; eq "build: no host eligible -> 75" $? 75
+  # a larger queue limit takes busy alpha
+  out=$("$R" build --hosts alpha,beta --max-queue 2 --no-wait -- true); echo "$out" | grep -q '^BUILD host=alpha'; ok "build: --max-queue 2 accepts a host with one build" $?
+  # an unreachable host is skipped
+  out=$(MPK_RUNKIT_SSH=/nonexistent/ssh "$R" build --hosts alpha,beta --max-queue 9 -- true); rc=$?
+  eq "build: no reachable host -> 75" $rc 75
+  echo "$out" | grep -q 'HOST alpha skipped'; ok "build: unreachable host is reported as skipped" $?
+  # a failing build returns the wait's code
+  printf 'import json,os,signal,sys\nfor f in sys.argv[1:]:\n    d=json.load(open(f))\n    if d.get("state")=="running":\n        for t,k in ((os.killpg,"pgid"),(os.kill,"waiter")):\n            try: t(d[k],signal.SIGKILL)\n            except OSError: pass\n' > "$F/killall.py"
+  python3 -I "$F/killall.py" "$F"/hosts/alpha/jobs/2*[0-9a-f].json "$F"/hosts/beta/jobs/2*[0-9a-f].json
+  "$R" build --hosts beta --max-queue 3 -- bash -c 'exit 5' >/dev/null; eq "build: failed build -> exit 1 (job failed)" $? 1
+  # a host whose listing is not JSON lines is skipped, never counted as an empty queue (seeded)
+  printf '#!/bin/sh\necho "ID STATE CLASS"\necho "x running build"\n' > "$F/oldrunkit"; chmod +x "$F/oldrunkit"
+  out=$(MPK_LABFARM_REMOTE_RUNKIT=$F/oldrunkit "$R" build --hosts alpha --max-queue 9 -- true 2>/dev/null); rc=$?
+  eq "build: non-JSON job listing -> host skipped, 75" $rc 75
+  echo "$out" | grep -q 'HOST alpha skipped: unreadable job listing'; ok "build: says the listing was unreadable" $?
+  # verified artefacts
+  python3 -I "$F/killall.py" "$F"/hosts/alpha/jobs/2*[0-9a-f].json "$F"/hosts/beta/jobs/2*[0-9a-f].json 2>/dev/null
+  mkdir -p "$F/work" "$F/dest"
+  out=$("$R" build --hosts alpha --max-queue 9 --cwd "$F/work" --artefact out.bin --artefact lib --dest "$F/dest" --build-id b42 -- bash -c 'mkdir -p lib; echo payload > out.bin; chmod +x out.bin; echo l > lib/x.so' 2>&1); rc=$?
+  eq "build artefacts: build + copy + re-hash, exit 0" $rc 0
+  echo "$out" | grep -q 'ARTEFACTS verdict=VERIFIED build=b42 host=alpha files=2'; ok "build artefacts: ARTEFACTS verdict=VERIFIED with 2 files" $?
+  [ -x "$F/dest/out.bin" ] && [ -f "$F/dest/lib/x.so" ] && [ -f "$F/dest/labfarm.manifest.json" ]; ok "build artefacts: files and manifest in --dest, exec bit kept" $?
+  "$LF" verify "$F/dest/labfarm.manifest.json" >/dev/null; eq "verify: the local copy matches" $? 0
+  echo tampered >> "$F/dest/out.bin"; "$LF" verify "$F/dest/labfarm.manifest.json" >/dev/null 2>&1; eq "verify: a changed file is refused (78)" $? 78
+  "$LF" verify "$F/nosuch.json" >/dev/null 2>&1; eq "verify: a missing manifest is exit 3" $? 3
+  # seeded: the copy is corrupted in transit -> mismatch, nothing moved into dest
+  printf '#!/bin/bash\nh=$1; shift\nunset MPK_RUNKIT_HEAVY_LOCK\nexport MPK_RUNKIT_HOME=%s/hosts/${h#user@}\ncase "$1" in *" && cat "*) bash -c "$1"; echo X; exit 0;; esac\nexec bash -c "$1"\n' "$F" > "$F/badssh"; chmod +x "$F/badssh"
+  mkdir -p "$F/dest2"
+  out=$(MPK_RUNKIT_SSH=$F/badssh "$R" build --hosts alpha --max-queue 9 --cwd "$F/work" --artefact out.bin --dest "$F/dest2" -- true 2>&1); rc=$?
+  eq "build artefacts: corrupted copy -> exit 1" $rc 1
+  echo "$out" | grep -q 'ARTEFACTS verdict=MISMATCH'; ok "build artefacts: says MISMATCH" $?
+  [ ! -e "$F/dest2/out.bin" ] && [ ! -e "$F/dest2/labfarm.manifest.json" ]; ok "build artefacts: nothing moved into --dest on a mismatch" $?
+  out=$("$R" build --hosts alpha --max-queue 9 --cwd "$F/work" --artefact nosuch.bin --dest "$F/dest2" -- true 2>&1); eq "build artefacts: a missing artefact -> exit 1" $? 1
+  "$R" build --hosts alpha --max-queue 9 --artefact out.bin -- true >/dev/null 2>&1; eq "build artefacts: --artefact without --cwd/--dest is usage" $? 2
+  unset MPK_RUNKIT_SSH MPK_RUNKIT_REMOTE_RUNKIT MPK_RUNKIT_HOSTS_ALPHA MPK_RUNKIT_HOSTS_BETA
+fi
+
+if want relaunch; then
+  W=$T/relaunch-cwd; mkdir -p "$W"
+  out=$(cd "$W" && RELAUNCH_PROBE="v a l ue" OTHER_PROBE=2 "$R" start -- bash -c 'echo "$RELAUNCH_PROBE|$OTHER_PROBE|$PWD" '"> $T/relaunch.out"); JR=$(jid "$out")
+  "$R" wait --job "$JR" --timeout 20 >/dev/null; cp "$T/relaunch.out" "$T/relaunch.first"; rm -f "$T/relaunch.out"
+  out=$(cd / && env -u RELAUNCH_PROBE -u OTHER_PROBE "$R" jobs relaunch "$JR"); rc=$?
+  eq "relaunch: exit 0" $rc 0
+  JN=$(jid "$out"); [ -n "$JN" ] && [ "$JN" != "$JR" ]; ok "relaunch: a new job id" $?
+  "$R" wait --job "$JN" --timeout 20 >/dev/null
+  eq "relaunch: env vars and cwd survive (even called without them, from another dir)" "$(cat "$T/relaunch.out")" "$(cat "$T/relaunch.first")"
+  grep -q 'v a l ue|2|' "$T/relaunch.out"; ok "relaunch: the value with spaces is intact" $?
+  eq "relaunch: records where it came from" "$(jf "$JN" relaunch_of)" "$JR"
+  eq "relaunch: the env file is private (0600)" "$(stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$JR.env.json" 2>/dev/null || stat -c %a "$MPK_RUNKIT_HOME/jobs/$JR.env.json")" 600
+  out=$("$R" start -- sleep 20); JS=$(jid "$out")
+  "$R" jobs relaunch "$JS" >/dev/null 2>&1; eq "relaunch: a running job is refused (3)" $? 3
+  killjob "$JS"; "$R" jobs --ack-lost >/dev/null
+  rm -f "$MPK_RUNKIT_HOME/jobs/$JR.env.json"
+  "$R" jobs relaunch "$JR" >/dev/null 2>&1; eq "relaunch: no recorded env -> refused (3), never guessed from ps" $? 3
+  "$R" jobs relaunch nosuch-job >/dev/null 2>&1; eq "relaunch: unknown id is 3" $? 3
+fi
+
+if want lint || want doctor; then
+  L=$T/lint; mkdir -p "$L/bad" "$L/good"
+  printf '#!/bin/bash\nwhile pgrep -f foo >/dev/null; do sleep 1; done\n' > "$L/bad/loop.sh"
+  printf '#!/bin/bash\nbash -c "pgrep -f foo && echo up"\n' > "$L/bad/inline.sh"
+  printf '#!/bin/bash\nssh host '"'"'while pgrep -f server; do sleep 5; done'"'"'\n' > "$L/bad/ssh.sh"
+  printf '#!/bin/bash\nuntil ! pgrep -fl worker >/dev/null; do\n  sleep 2\ndone\n' > "$L/bad/multi.sh"
+  printf '#!/bin/sh\nfor i in 1 2 3; do\n  pkill -f stuck\ndone\n' > "$L/bad/pkill"
+  printf '#!/bin/bash\nwhile ps aux | grep worker | grep -qv xx; do sleep 1; done\n' > "$L/bad/psgrep.sh"
+  printf '#!/bin/bash\nrunkit wait --pid "$1"\nrunkit wait --done out.flag --timeout 60\nif pgrep -x worker; then echo up; fi\npgrep -f once | while read p; do echo $p; done\nwhile pgrep -f foo; do sleep 1; done # runkit-lint: ok\nwhile ps aux | grep [w]orker; do sleep 1; done\n' > "$L/good/ok.sh"
+  printf 'while pgrep -f foo; do sleep 1; done\n' > "$L/good/notes.txt"
+  for f in loop inline ssh multi; do
+    "$R" doctor --scripts "$L/bad/$f.sh" >"$T/lint.out"; rc=$?
+    eq "lint: bad/$f.sh is an error (exit 1)" $rc 1
+  done
+  grep -q RK002 <("$R" doctor --scripts "$L/bad/inline.sh"); ok "lint: bash -c with pgrep -f is RK002" $?
+  grep -q RK001 <("$R" doctor --scripts "$L/bad/loop.sh"); ok "lint: while pgrep -f is RK001" $?
+  "$R" doctor --scripts "$L/bad/pkill" | grep -q RK001; ok "lint: finds an extensionless sh script, pkill -f in a for loop" $?
+  "$R" doctor --scripts "$L/bad/psgrep.sh" | grep -q RK003; ok "lint: ps | grep in a loop is RK003 (warning)" $?
+  "$R" doctor --scripts "$L/bad/psgrep.sh" >/dev/null; eq "lint: a warning alone exits 0" $? 0
+  "$R" doctor --scripts "$L/bad/psgrep.sh" --strict >/dev/null; eq "lint --strict: a warning exits 1" $? 1
+  "$R" doctor --scripts "$L/good" | tail -1 | grep -q 'verdict=CLEAN files=1 errors=0 warnings=0'; ok "lint: clean directory (wait, pgrep -x, suppression, pipe into while, [w]orker, .txt ignored)" $?
+  "$R" doctor --scripts "$L/bad" | tail -1 | grep -q 'verdict=FAIL files=6'; ok "lint: directory scan counts files and fails" $?
+  printf '#!/bin/bash\nif pgrep -f "app run" >/dev/null; then echo up; fi\n' > "$L/rk4a.sh"
+  printf '#!/bin/bash\n[ -z "$X" ] && { pgrep -f "app run" >/dev/null || pgrep -f rec >/dev/null; } && exit 75\n' > "$L/rk4b.sh"
+  "$R" doctor --scripts "$L/rk4a.sh" | grep -q RK004; ok "lint: if pgrep -f >/dev/null is RK004" $?
+  "$R" doctor --scripts "$L/rk4b.sh" | grep -q RK004; ok "lint: pgrep -f in && { || } guard is RK004" $?
+  # runkit running: by argv[0] basename, never by command text
+  mkdir -p "$T/rr"; cp /usr/bin/yes "$T/rr/fakeapp"; codesign -f -s - "$T/rr/fakeapp" >/dev/null 2>&1
+  "$T/rr/fakeapp" run >/dev/null & fp=$!; sleep 0.5
+  "$R" running --name fakeapp --args ' run( |$)' --quiet; eq "running: real fakeapp run is found" $? 0
+  bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3
+  "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
+  kill $sp 2>/dev/null; wait $sp 2>/dev/null
+  "$R" running >/dev/null; eq "running: no --name is usage (2)" $? 2
+  "$R" doctor --scripts "$L/nosuch" >/dev/null 2>&1; eq "lint: missing path is 3" $? 3
+  "$R" doctor --scripts "$ROOT/bin" "$ROOT/lib" "$ROOT/test" "$ROOT/../../install.sh" >/dev/null; eq "lint: runkit's own scripts are clean" $? 0
+  "$R" doctor >/dev/null; eq "doctor (no args): the registry and locks work here" $? 0
+fi
+
+# ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
+if want selftests17; then
+  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
+fi
+
+# Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
+DECLARED=348
+if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
+  echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
+fi
+# ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
+if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?; fi
+
+echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
+[ "$fail" = 0 ]

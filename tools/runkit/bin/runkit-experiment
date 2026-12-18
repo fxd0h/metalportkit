@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""runkit-experiment: run an A/B experiment from an arms table and judge it; the verdict is data (verdict.json).
+
+  runkit-experiment check --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
+      nothing runs, nothing is queued: the whole static validation (arms parse, registry, forbid rules, unknown
+      variables, binary registry gaps, the cache stamp of every arm through the adapter's preflight with the arm's exact
+      env file), every problem printed (ARM-CHECK lines), the mode the engine would use and why in-run A/B is refused.
+      A failed stamp is a NOTE when the adapter has a "prebake" hook (it runs under the lock). Exit 0, 3 when an arm is VOID;
+      `run` performs the same check first and refuses (STATIC VOID, before any lock or queue ticket) when it fails.
+  runkit-experiment env --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] --out DIR <arm>|--all
+      writes DIR/<arm>.env: the EXACT env file that arm launches with (same code as launch, preflight and prebake).
+      Any external tool (prebake, cache check, a hand launch) reads this file; nobody rebuilds an env by hand.
+  runkit-experiment run --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F]
+                        [--mode auto|inrun|abab] [--repeats N]
+      under one lock: disk budget and quiet-machine gate before every run, launch, world-ready anchor, effect counters
+      (0 or overridden = VOID), scene fingerprint + label, window metric with coverage, evidence bundle per run
+      (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
+      DIR/plan.json, DIR/verdict.json, DIR/engine.log.
+  runkit-experiment judge --adapter A.json DIR          recompute DIR/verdict.json from the run bundles
+  runkit-experiment fingerprint --adapter A.json LOG    offline: world-ready time, fingerprint, label and window
+      metric of one finished log (no arrival times: an old run can be labelled after the fact)
+  runkit-experiment effects --adapter A.json [--env-file F] LOG VAR=VAL ...
+      offline: the registry check (ARM-CHECK lines) and the effect counters (EFFECT lines, from the world-ready
+      event to the end of the log) of the switches given as VAR=VAL; exit 0 all acted, 3 a finding or a counter at 0
+
+Arms (TSV, first line `# runkit.arms 1`, header `label env [binary] [note]`): row 1 is the base, every other row is
+compared with it; env = space-separated VAR=VAL. Adapter: JSON `runkit.experiment-adapter` 1 (see README).
+Decision: median of the units per arm (ABAB: one per run; in-run: one per block), bootstrap CI of the difference,
+FASTER / SLOWER / SAME / INCONCLUSIVE; runs of different scene labels are never compared.
+Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; exit 0 PASS, 1 FAIL, 3 VOID,
+2 usage, 75 lock busy / machine not quiet, 78 disk budget refused.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import mpk_verdict as V  # noqa: E402
+import runkit_experiment as E  # noqa: E402
+import runkit_switchreg as R  # noqa: E402
+
+
+def opts(a, names, flags=()):
+    o, rest, i = {}, [], 0
+    while i < len(a):
+        if a[i] in names:
+            o[a[i][2:]] = a[i + 1]
+            i += 2
+        elif a[i] in flags:
+            o[a[i][2:]] = True
+            i += 1
+        elif a[i].startswith("--"):
+            raise E.EngineError("unknown flag %s" % a[i])
+        else:
+            rest.append(a[i])
+            i += 1
+    return o, rest
+
+
+def summary(v):
+    decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
+    return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if a else 2
+    cmd, a = a[0], a[1:]
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all"))
+    if "adapter" not in o:
+        raise E.EngineError("--adapter is required")
+    ad = E.load_adapter(o["adapter"])
+    if cmd == "fingerprint":
+        if len(rest) != 1:
+            raise E.EngineError("fingerprint takes one log file")
+        t = E.parse_log_file(rest[0], ad)
+        w = E.world_t(t, ad.get("world_ready"))
+        out = {"log": rest[0], "samples": len(t.samples), "world_t": w}
+        if w is not None:
+            out["fingerprint"], out["label"] = E.fingerprint(t.samples, w, ad)
+            out["metric"] = E.window_metric(t.samples, w + float(ad["window"]["start_s"]), w + float(ad["window"]["end_s"]),
+                                            ad["metric"]["field"])
+        print(json.dumps(out))
+        return 0 if w is not None else 3
+    if cmd == "effects":
+        if not rest:
+            raise E.EngineError("effects takes a log file and VAR=VAL ...")
+        log, assigns = rest[0], dict(x.split("=", 1) for x in rest[1:] if "=" in x)
+        env = R.env_file(o["env-file"]) if o.get("env-file") else {}
+        env.update(assigns)
+        reg = R.load(ad["registry"]) if ad.get("registry") else R.Registry([], 2)
+        bad = 0
+        for k, n, m in reg.check_arm(env, ad["context"], touched=list(assigns)):
+            print("ARM-CHECK %s %s: %s" % (k, n, m))
+            bad += 1
+        t = E.parse_log_file(log, ad)
+        w = E.world_t(t, ad.get("world_ready"))
+        if w is None:
+            print("no world-ready event (%s) in %s" % (ad.get("world_ready"), log))
+            return V.finish("effects", "VOID", 0, world="none")
+        eff = E.effects(reg, list(assigns), env, E.cut(t.samples, w, 1e18), [l for _, at, l in t.lines if at is None or at >= w])
+        for e in eff:
+            print("EFFECT %s %s value=%s %s (%s)" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"], e["how"]))
+        bad += sum(1 for e in eff if not e["ok"])
+        return V.finish("effects", "VOID" if bad else "PASS", len(eff), findings=bad, world_t=w)
+    if cmd == "judge":
+        if len(rest) != 1:
+            raise E.EngineError("judge takes one experiment directory")
+        v = E.rejudge(rest[0], ad)
+        json.dump(v, open(os.path.join(rest[0], "verdict.json"), "w"), indent=1, default=str)
+        return summary(v)
+    if cmd not in ("check", "run", "env"):
+        raise E.EngineError("unknown command %s" % cmd)
+    arms = E.load_arms(o["arms"])
+    base_env = R.env_file(o["env-file"]) if o.get("env-file") else {}
+    mode = o.get("mode", "auto")
+    if mode not in ("auto", "inrun", "abab"):
+        raise E.EngineError("--mode auto|inrun|abab")
+    if cmd == "env":
+        if not o.get("out"):
+            raise E.EngineError("--out DIR is required")
+        if bool(o.get("all")) == bool(rest) or len(rest) > 1:
+            raise E.EngineError("env takes one arm label or --all")
+        eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
+        want = [x for x in arms if o.get("all") or x["label"] == rest[0]]
+        if not want:
+            raise E.EngineError("no arm %r (arms: %s)" % (rest[0], ", ".join(x["label"] for x in arms)))
+        for arm in want:
+            path = eng.write_env_file(os.path.join(os.path.abspath(o["out"]), arm["label"] + ".env"), arm)
+            print("ENV %s %s hash=%s binary=%s" % (arm["label"], path, E.env_hash(eng.arm_env(arm)),
+                                                     arm["binary"] or o.get("binary") or "-"))
+        return 0
+    if cmd == "check":
+        out = o.get("out") or os.path.join(os.getcwd(), "scratch", "experiment-check")
+        eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
+        p = eng.plan()
+        for x in p["arms"]:
+            for f in x["findings"]:
+                print("ARM-CHECK %s %s %s: %s" % (x["label"], f["kind"], f["switch"], f["why"]))
+        for w in p["warnings"]:
+            print("WARN " + w)
+        for w in p.get("notes", []):
+            print("NOTE " + w)
+        if p["registry_findings"]:
+            print("HINT " + p["registry_hint"])
+        print("MODE %s differing=%s inrun_refused=%s" % (p["mode"], ",".join(p["differing"]) or "-",
+                                                         "; ".join(p["inrun_refused"]) or "-"))
+        void = any(x["void"] for x in p["arms"])
+        return V.finish("experiment-check", "VOID" if void else "PASS", len(p["arms"]), mode=p["mode"])
+    if not o.get("out"):
+        raise E.EngineError("--out DIR is required (results never go to a temporary directory)")
+    eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode,
+                   repeats=int(o["repeats"]) if o.get("repeats") else None)
+    v = eng.run()
+    return summary(v)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except E.EngineError as x:
+        print("runkit-experiment: %s" % x, file=sys.stderr)
+        sys.exit(x.code)
+    except R.RegistryError as x:
+        print("runkit-experiment: %s" % x, file=sys.stderr)
+        sys.exit(3)

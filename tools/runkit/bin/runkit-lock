@@ -1,0 +1,4 @@
+#!/bin/bash
+# runkit-lock: stuck-proof locks, deadline waits, ssh with a hard timeout. `runkit-lock -h` lists the commands.
+self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+exec python3 "$(cd "$(dirname "$self")/../lib" && pwd)/runkit_lock.py" "$@"

@@ -1,0 +1,6 @@
+# mpk.edges 1
+from	to	reason
+ringtrace	mpk-base	L0 shared primitives
+framediff-metal	framediff	Metal readback for the framediff format
+rdna2-oracle	rdna2-decode	the oracle executes decoded instructions
+inputtape-macos	inputtape	the input layer hands state to inputtape (its state types)

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""runkit-app: is the application running, and the one-application-at-a-time lock (lib/runkit_app.py).
+
+  runkit-app running [--exe NAME]... [--pid-file F]...
+      one line per process of the application (pid, name, how found); exit 0 running, 1 not running.
+      Found by PROCESS NAME (pgrep -x) and pid files, never by command-line text: a shell, ssh or waiter whose command
+      line contains the run command is not the application.
+  runkit-app lock [--lock FILE] [--exe NAME]... [--pid-file F]... [--wait S] [--poll S] [--label L]
+                  [--quiet-window S] [--gpu-max PCT] [--cpu-max PCT] [--quiet-interval S] [--quiet-max-wait S]
+                  [--probe 'CMD printing gpu=N cpu=N'] -- COMMAND...
+      run COMMAND when it is this waiter's turn (first come, first served: tickets in FILE.queue/), the lock FILE is
+      free, the application is not running outside the lock, and (with --quiet-window) the machine has been quiet for
+      that long. The lock is held for the life of COMMAND. Exit: COMMAND's own; 75 gave up waiting (--wait); 2 usage;
+      128+N COMMAND died of signal N.
+Config [runkit.app] (env MPK_RUNKIT_APP_<KEY>): lock (default $MPK_RUNKIT_HOME/app.lock), exe (comma list),
+pid_files (comma list), wait (7200).
+"""
+import os
+import signal
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # noqa: E402  deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_app as A  # noqa: E402
+import runkit_config as cfg  # noqa: E402
+
+LISTS = ("--exe", "--pid-file")
+VALUES = ("--lock", "--wait", "--poll", "--label", "--quiet-window", "--gpu-max", "--cpu-max", "--quiet-interval",
+          "--quiet-max-wait", "--probe")
+
+
+def parse(a):
+    o = {"exe": [], "pid-file": []}
+    i = 0
+    while i < len(a):
+        x = a[i]
+        if x == "--":
+            return o, a[i + 1:]
+        if x in LISTS:
+            o[x[2:]].append(a[i + 1]); i += 2
+        elif x in VALUES:
+            o[x[2:]] = a[i + 1]; i += 2
+        else:
+            raise SystemExit("runkit-app: unknown argument %s (see --help)" % x)
+    return o, []
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if a else 2
+    cmd, (o, rest) = a[0], parse(a[1:])
+    exes = o["exe"] or [x for x in str(cfg.get("app", "exe", "")).split(",") if x]
+    pfs = o["pid-file"] or [x for x in str(cfg.get("app", "pid_files", "")).split(",") if x]
+    if not exes and not pfs:
+        print("runkit-app: give --exe NAME or --pid-file F (or [runkit.app] exe / pid_files)", file=sys.stderr)
+        return 2
+    if cmd == "running":
+        found = A.running(exes, pfs)
+        for pid, name, how in found:
+            print("%d\t%s\t%s" % (pid, name, how))
+        return 0 if found else 1
+    if cmd != "lock" or not rest:
+        print("runkit-app: lock needs -- COMMAND", file=sys.stderr)
+        return 2
+    lock = o.get("lock") or cfg.get("app", "lock", os.path.join(cfg.home(), "app.lock"))
+    log = lambda m: print("runkit-app: " + m, file=sys.stderr, flush=True)   # noqa: E731
+    q = {}
+    if o.get("quiet-window"):
+        q = {"window_s": float(o["quiet-window"]), "interval_s": float(o.get("quiet-interval", 5)),
+             "max_wait_s": float(o.get("quiet-max-wait", 900)),
+             "gpu_max": float(o["gpu-max"]) if o.get("gpu-max") else None,
+             "cpu_max": float(o["cpu-max"]) if o.get("cpu-max") else None,
+             "probe_argv": ["sh", "-c", o["probe"]] if o.get("probe") else None}
+    try:
+        with A.AppLock(lock, exes, pfs, wait_s=float(o.get("wait", cfg.get("app", "wait", 7200))),
+                       poll_s=float(o.get("poll", 1)), label=o.get("label", " ".join(rest)[:80]), log=log):
+            A.quiet(q, exes, pfs, log)
+            p = subprocess.Popen(rest, start_new_session=True)
+            for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(s, lambda n, f: os.killpg(p.pid, n))
+            rc = p.wait()
+            return 128 - rc if rc < 0 else rc
+    except A.Busy as x:
+        log(str(x))
+        return 75
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

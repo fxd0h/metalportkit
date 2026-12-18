@@ -1,0 +1,761 @@
+#!/usr/bin/env python3
+"""Tests of the switch registry (lib/runkit_switchreg.py), the decision rule (lib/runkit_decide.py) and the experiment
+engine (lib/runkit_experiment.py, bin/runkit-experiment) with a fake program (test/fake-app.py). Stdlib only.
+Every rule has a test; the cases are the ones that produced wrong conclusions in a real porting project:
+  - a switch silently replaced by another one (an explicit worker count winning over a pool setting),
+  - a switch structurally inert (its counter stays 0 all run),
+  - turning a switch off silently moves to another code path that is unsafe to play,
+  - two arms that reached different scenes (a fast and a slow mode) compared as if the switch made the difference,
+  - a window that mixes capped pre-world frames with in-world frames.
+Run: python3 test/test_experiment.py  (writes only under $MPK_TEST_DIR, default target/mpk-test/ at the repo root)
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+sys.path.insert(0, os.path.join(ROOT, "..", "lib"))
+import runkit_app as A  # noqa: E402
+import runkit_decide as D  # noqa: E402
+import runkit_experiment as E  # noqa: E402
+import runkit_switchreg as R  # noqa: E402
+
+BIN = os.path.join(ROOT, "bin", "runkit-experiment")
+SWB = os.path.join(ROOT, "bin", "runkit-switches")
+APPB = os.path.join(ROOT, "bin", "runkit-app")
+FAKE = os.path.join(HERE, "fake-app.py")
+TEST = os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.join(ROOT, "..", "..", "target", "mpk-test"),
+                    "experiment-%d" % os.getpid())
+
+REGISTRY = """# runkit.switches 2
+name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
+APP_FAST\t0\t\tno\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tfaster frames
+APP_SLOW\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tslower frames, not live
+APP_TURBO\t0\t\tno\tno\tstat:turbo_hits\tAPP_QUEUE=1\t-\t-\t-\t-\tLIVE\ttest\tneeds the queue
+APP_QUEUE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_LEGACY\t0\t\tno\tno\t-\t-\tAPP_SAFE=1\tAPP_TURBO;;APP_LANES if APP_LEGACY>0\t-\t-\tLIVE\ttest\texplicit count wins
+APP_LANES\t0\t\tno\tno\tlog:pool: lanes=([0-9]+)\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_INERT\t0\t\tno\tno\tdelta:inert_hits\t-\t-\t-\t-\t-\tLIVE\ttest\tnever acts
+APP_SAFE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_SHADE\t0\t\tyes\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tchanges translations
+APP_ODD\t0\t\t\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tno cache class
+APP_HWPATH\t0\tunset,0\tyes\tno\t-\t-\t-\t-\t!APP_HWPATH => emulated-path\tplay: path:emulated-path & !APP_DROPPED # emulated path corrupts memory\tLIVE\ttest\toff = emulated
+APP_DROPPED\tunset\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+"""
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+def adapter(d, **over):
+    a = {"format": "runkit.experiment-adapter", "version": 1, "name": "fake",
+         "registry": write(os.path.join(d, "switches.tsv"), REGISTRY),
+         "context": "measure",
+         "launch": [sys.executable, FAKE, "run"],
+         "samples": {"regex": r"stats t=([0-9.]+) (.*)$"},
+         "world_ready": "stat:world>0",
+         "metric": {"field": "frame_ms", "unit": "ms"},
+         "window": {"start_s": 0.1, "end_s": 1.1},
+         "effect_deadline_s": 0.4,
+         "fingerprint": [{"name": "tris", "field": "tris", "at_s": 0.2}],
+         "labels": [{"label": "slow", "when": "tris>10000000"}, {"label": "fast", "when": "tris<6000000"}],
+         "poll_s": 0.02, "max_run_s": 20, "stop_grace_s": 5, "min_coverage": 0.6,
+         "control": {"argv": [sys.executable, FAKE, "ctl", "{run_dir}", "{assign...}"], "ok_regex": "^ok "},
+         "inrun": {"warm_s": 0.2, "block_s": 0.5, "settle_s": 0.1, "pairs": 4},
+         "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 500, "ci": 0.95, "seed": 1},
+         "lock": {"path": os.path.join(d, "lock"), "wait_s": 1.0}}
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict):
+            a[k].update(v)
+        else:
+            a[k] = v
+    p = os.path.join(d, "adapter.json")
+    write(p, json.dumps(a))
+    return p
+
+
+def arms(d, rows):
+    return write(os.path.join(d, "arms.tsv"), "# runkit.arms 1\nlabel\tenv\n" + "".join("%s\t%s\n" % r for r in rows))
+
+
+def experiment(d, extra=(), env=None):
+    e = dict(os.environ)
+    e.update(env or {})
+    r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms",
+                        os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE] + list(extra),
+                       capture_output=True, text=True, env=e, timeout=180)
+    v = None
+    vp = os.path.join(d, "out", "verdict.json")
+    if os.path.isfile(vp):
+        v = json.load(open(vp))
+    return r, v
+
+
+class Registry(unittest.TestCase):
+    def setUp(self):
+        self.r = R.load(write(os.path.join(TEST, "reg", "switches.tsv"), REGISTRY))
+
+    def kinds(self, env, ctx="any", touched=None):
+        return sorted({(k, n) for k, n, _ in self.r.check_arm(env, ctx, touched)})
+
+    def test_override_voids_the_overridden_switch(self):
+        # an explicit count (APP_LEGACY) replaces the pool switch (APP_LANES): testing APP_LANES then proves nothing
+        self.assertIn(("OVERRIDDEN", "APP_LANES"), self.kinds({"APP_LANES": "8", "APP_LEGACY": "1"}, touched=["APP_LANES", "APP_LEGACY"]))
+        self.assertIn(("OVERRIDDEN", "APP_TURBO"), self.kinds({"APP_TURBO": "1", "APP_QUEUE": "1", "APP_LEGACY": "1"}))
+
+    def test_override_condition_and_off(self):
+        self.assertEqual(self.kinds({"APP_LANES": "8", "APP_LEGACY": "0"}), [])
+        self.assertEqual(self.kinds({"APP_LANES": "8"}), [])
+
+    def test_override_only_when_target_touched(self):
+        self.assertEqual(self.kinds({"APP_LANES": "8", "APP_LEGACY": "1"}, touched=["APP_LEGACY"]), [])
+
+    def test_depends(self):
+        self.assertIn(("DEPENDS", "APP_TURBO"), self.kinds({"APP_TURBO": "1"}))
+        self.assertNotIn(("DEPENDS", "APP_TURBO"), self.kinds({"APP_TURBO": "1", "APP_QUEUE": "1"}))
+
+    def test_conflict(self):
+        self.assertIn(("CONFLICT", "APP_LEGACY"), self.kinds({"APP_LEGACY": "1", "APP_SAFE": "1"}))
+
+    def test_unknown_switch(self):
+        self.assertIn(("UNKNOWN", "APP_NOPE"), self.kinds({"APP_NOPE": "1"}, touched=["APP_NOPE"]))
+
+    def test_consequence_path_and_forbidden_in_play(self):
+        # off (and unset: default 0) silently moves to the emulated path; that path is forbidden in play
+        self.assertIn("emulated-path", self.r.paths({"APP_HWPATH": "0"}))
+        self.assertIn("emulated-path", self.r.paths({}))
+        self.assertNotIn("emulated-path", self.r.paths({"APP_HWPATH": "1"}))
+        self.assertIn(("FORBIDDEN", "APP_HWPATH"), self.kinds({"APP_HWPATH": "0"}, "play"))
+        self.assertIn(("FORBIDDEN", "APP_HWPATH"), self.kinds({}, "play"))
+        self.assertEqual(self.kinds({"APP_HWPATH": "0"}, "measure"), [])
+        self.assertEqual(self.kinds({"APP_HWPATH": "0", "APP_DROPPED": "x"}, "play"), [])
+
+    def test_cache_class(self):
+        self.assertTrue(self.r.get("APP_SHADE").cache_affecting)
+        self.assertTrue(self.r.get("APP_ODD").cache_affecting)        # unknown = yes (fail closed)
+        self.assertFalse(self.r.get("APP_FAST").cache_affecting)
+
+    def test_effects(self):
+        on = {"APP_TURBO": "1", "APP_LANES": "4", "APP_INERT": "1"}
+        s = [{"t": 0, "turbo_hits": "0", "inert_hits": "5"}, {"t": 1, "turbo_hits": "7", "inert_hits": "5"}]
+        res = {n: R.eval_effect(e, s, ["pool: lanes=0", "x", "pool: lanes=4"]) for n, e in self.r.effects_of(list(on), on)}
+        self.assertTrue(res["APP_TURBO"][1])
+        self.assertTrue(res["APP_LANES"][1])
+        self.assertFalse(res["APP_INERT"][1])                          # delta 0: inert
+        v, ok, _ = R.eval_effect("log:pool: lanes=([0-9]+)", s, ["pool: lanes=0"])
+        self.assertFalse(ok)                                           # lanes never on
+        v, ok, _ = R.eval_effect("stat:missing", s, [])
+        self.assertFalse(ok)                                           # an absent counter is not a pass
+        self.assertEqual(self.r.effects_of(["APP_TURBO"], {"APP_TURBO": "0"}), [])
+
+    def test_lint(self):
+        self.assertEqual(self.r.lint(), ["APP_ODD: cache_class is not yes/no (treated as yes)"])
+        bad = REGISTRY + "APP_BAD\t0\t\tno\tno\tnope:x\t-\t-\tAPP_GHOST\t-\tplay: path:nowhere\t-\t-\t-\n"
+        probs = R.load(write(os.path.join(TEST, "reg", "bad.tsv"), bad)).lint()
+        self.assertTrue(any("unknown switch APP_GHOST" in p for p in probs))
+        self.assertTrue(any("path 'nowhere'" in p for p in probs))
+        self.assertTrue(any("bad effect kind" in p for p in probs))
+
+    def test_cli_arm_and_gate(self):
+        p = os.path.join(TEST, "reg", "switches.tsv")
+        r = subprocess.run([sys.executable, SWB, "--registry", p, "arm", "APP_LANES=8", "APP_LEGACY=1"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("ARM-CHECK OVERRIDDEN APP_LANES", r.stdout)
+        ef = write(os.path.join(TEST, "reg", "play.env"), "HOME=/x\nAPP_HWPATH=0\n")
+        r = subprocess.run([sys.executable, SWB, "--registry", p, "gate", "--context", "play", "--env-file", ef], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 78)
+        self.assertIn("SWITCH-GATE verdict=REFUSED", r.stdout)
+        r = subprocess.run([sys.executable, SWB, "--registry", p, "gate", "--context", "play", "APP_HWPATH=1"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        r = subprocess.run([sys.executable, SWB, "--registry", p, "lint"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+
+
+class Decide(unittest.TestCase):
+    def test_rules(self):
+        self.assertEqual(D.decide([40, 41, 40.5, 40.2], [34, 34.5, 34.2, 34.1])["decision"], "FASTER")
+        self.assertEqual(D.decide([40, 41, 40.5], [46, 47, 46.5])["decision"], "SLOWER")
+        self.assertEqual(D.decide([40.0, 40.1, 40.05, 40.02], [40.01, 40.06, 40.03, 40.08])["decision"], "SAME")
+        self.assertEqual(D.decide([30, 50, 40], [31, 52, 38])["decision"], "INCONCLUSIVE")
+        d = D.decide([40, 41], [30, 31, 32])
+        self.assertEqual((d["decision"], d["verdict"]), ("VOID", "VOID"))
+
+    def test_deterministic(self):
+        a, b = [40, 41, 39, 40.5], [38, 39, 37.5, 38.2]
+        self.assertEqual(D.decide(a, b), D.decide(a, b))
+
+
+def fake_run(idx, arm, label, value, verdict="PASS"):
+    return {"idx": idx, "arm": arm, "label": label, "verdict": verdict, "reasons": [],
+            "metric": {"value": value, "n": 50, "coverage": 1.0}}
+
+
+class Judge(unittest.TestCase):
+    def setUp(self):
+        self.a = E.load_adapter(adapter(os.path.join(TEST, "judge")))
+        self.plan = {"mode": "abab", "context": "play", "differing": ["APP_X"], "inrun_refused": [],
+                     "arms": [{"label": "base", "void": False, "findings": [], "env_hash": "e1", "binary_sha": "b1"},
+                              {"label": "cand", "void": False, "findings": [], "env_hash": "e2", "binary_sha": "b1"}]}
+
+    def test_cross_label_refused(self):
+        # base reached the fast scene 3 times, cand the slow one 3 times: the gap is the scene, not the switch
+        runs = [fake_run(i, "base", "fast", 43.5 + i * 0.1) for i in range(3)] + \
+               [fake_run(3 + i, "cand", "slow", 63.3 + i * 0.1) for i in range(3)]
+        v = E.judge(self.plan, runs, self.a)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("cross-label", v["comparisons"][0]["why"])
+
+    def test_same_label_decides_and_other_label_ignored(self):
+        runs = [fake_run(i, "base", "fast", 43.5 + i * 0.1) for i in range(3)] + \
+               [fake_run(3 + i, "cand", "fast", 40.0 + i * 0.1) for i in range(3)] + \
+               [fake_run(6, "cand", "slow", 63.0)]
+        v = E.judge(self.plan, runs, self.a)
+        c = v["comparisons"][0]
+        self.assertEqual((v["verdict"], c["decision"], c["label"]), ("PASS", "FASTER", "fast"))
+        self.assertEqual(c["runs_per_label"], {"fast": [3, 3], "slow": [0, 1]})
+        n = v["numbers"][0]
+        for k in ("binary_sha", "env_hash", "label", "n", "coverage_min", "source"):
+            self.assertIn(k, n["provenance"])
+
+    def test_void_runs_do_not_count(self):
+        runs = [fake_run(i, "base", "fast", 43.5) for i in range(3)] + \
+               [fake_run(3 + i, "cand", "fast", 40.0, verdict="VOID") for i in range(3)]
+        self.assertEqual(E.judge(self.plan, runs, self.a)["verdict"], "VOID")
+
+    def test_window_anchored_on_world(self):
+        # 2 s of capped pre-world frames at 33.3 ms, then the world at 40 ms: the window must hold world frames only
+        s = [{"t": i * 0.1, "frame_ms": "33.3", "world": "0", "tris": "0"} for i in range(20)] + \
+            [{"t": 2.0 + i * 0.1, "frame_ms": "40.0", "world": "1", "tris": "4000000"} for i in range(30)]
+
+        class T:
+            samples, lines = s, []
+        w = E.world_t(T, "stat:world>0")
+        self.assertAlmostEqual(w, 2.0)
+        m = E.window_metric(s, w + 0.1, w + 1.1, "frame_ms")
+        self.assertEqual(m["value"], 40.0)
+        self.assertGreaterEqual(m["coverage"], 0.95)
+        self.assertEqual(E.fingerprint(s, w, self.a)[1], "fast")
+        # K consecutive samples: a one-sample spike before the world does not anchor the window
+        s2 = list(s)
+        s2[5] = dict(s2[5], world="1")
+        T.samples = s2
+        self.assertAlmostEqual(E.world_t(T, "stat:world>0"), 0.5)
+        self.assertAlmostEqual(E.world_t(T, "stat:world>0 x5"), 2.0)
+
+    def test_label_unknown_when_metric_missing(self):
+        self.assertEqual(E.label_of({"tris": None}, self.a), "unknown")
+        self.assertEqual(E.label_of({"tris": 8e6}, self.a), "unknown")      # between the two modes
+
+
+class Plan(unittest.TestCase):
+    def mk(self, rows, **kw):
+        d = os.path.join(TEST, "plan-%d" % id(rows))
+        a = E.load_adapter(adapter(d, **kw))
+        return E.Engine(a, E.load_arms(arms(d, rows)), os.path.join(d, "out"), binary=FAKE, echo=False).plan()
+
+    def test_modes(self):
+        p = self.mk([("base", "-"), ("fast", "APP_FAST=1")])
+        self.assertEqual(p["mode"], "inrun")
+        self.assertTrue(any("APP_FAST: no effect counter" in w and "where it is read, test" in w for w in p["warnings"]))
+        p = self.mk([("base", "-"), ("slow", "APP_SLOW=1")])
+        self.assertEqual(p["mode"], "abab")
+        self.assertTrue(any("not live" in x for x in p["inrun_refused"]))
+        p = self.mk([("base", "-"), ("shade", "APP_SHADE=1")])
+        self.assertEqual(p["mode"], "abab")
+        self.assertTrue(p["arms"][1]["void"])                          # cache-affecting, no preflight
+        p = self.mk([("base", "-"), ("shade", "APP_SHADE=1")], preflight={"argv": ["true"]})
+        self.assertFalse(p["arms"][1]["void"])
+
+    def test_inrun_refused_for_cache_switch(self):
+        d = os.path.join(TEST, "plan-refuse")
+        a = E.load_adapter(adapter(d))
+        eng = E.Engine(a, E.load_arms(arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])), os.path.join(d, "out"), mode="inrun", echo=False)
+        with self.assertRaises(E.EngineError):
+            eng.plan()
+
+
+class EndToEnd(unittest.TestCase):
+    """Real processes (the fake program). About 30 s in total."""
+
+    def test_inrun_ab_faster(self):
+        d = os.path.join(TEST, "e2e-inrun")
+        adapter(d)
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(v["experiment"]["mode"], "inrun")
+        c = v["comparisons"][0]
+        self.assertEqual((c["decision"], c["label"]), ("FASTER", "fast"))
+        self.assertEqual(c["n_base"], 4)
+        self.assertTrue(r.stdout.strip().splitlines()[-1].startswith("EXPERIMENT verdict=PASS"))
+        rd = os.path.join(d, "out", "runs", "00-base")
+        for f in ("run.json", "samples.tsv", "flips.tsv", "launch.json", "arm.env", "reproduce.sh", "launcher.out"):
+            self.assertTrue(os.path.isfile(os.path.join(rd, f)), f)
+        flips = open(os.path.join(rd, "flips.tsv")).read().splitlines()[2:]
+        self.assertEqual(len(flips), 8)
+        self.assertTrue(all("\tTrue\t" in x for x in flips))
+        # judge again from the bundle: same decision
+        r2 = subprocess.run([sys.executable, BIN, "judge", "--adapter", os.path.join(d, "adapter.json"), os.path.join(d, "out")],
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual(json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]["decision"], "FASTER")
+
+    def test_inrun_scene_fork_is_void(self):
+        d = os.path.join(TEST, "e2e-fork")
+        adapter(d)
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d, env={"FAKE_SCENE": "fork", "FAKE_FORK_S": "1.5"})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("scene label changed", json.dumps(v["runs"]))
+
+    def test_abab_slower(self):
+        d = os.path.join(TEST, "e2e-abab")
+        adapter(d)
+        arms(d, [("base", "-"), ("slow", "APP_SLOW=1")])
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        c = v["comparisons"][0]
+        self.assertEqual((v["experiment"]["mode"], c["decision"], c["n_base"], c["n_cand"]), ("abab", "SLOWER", 3, 3))
+        order = [x["arm"] for x in v["runs"]]
+        self.assertEqual(order, ["base", "slow", "slow", "base", "base", "slow"])
+
+    def test_abab_effect_zero_is_void_and_stops_early(self):
+        d = os.path.join(TEST, "e2e-inert")
+        adapter(d)
+        arms(d, [("base", "-"), ("inert", "APP_INERT=1")])
+        t0 = time.time()
+        r, v = experiment(d, extra=["--repeats", "1"])
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        run = [x for x in v["runs"] if x["arm"] == "inert"][0]
+        self.assertIn("effect counter 0", " ".join(run["reasons"]))
+        self.assertIn("EFFECT APP_INERT ZERO", r.stdout)
+        self.assertLess(time.time() - t0, 30)
+
+    def test_stop_command_timeout_voids_the_run_and_the_series_continues(self):
+        d = os.path.join(TEST, "e2e-stop-timeout")
+        adapter(d, stop={"argv": [sys.executable, "-c", "import time; time.sleep(30)"]},
+                stop_cmd_timeout_s=0.5, stop_escalate_wait_s=0.5)
+        arms(d, [("base", "-"), ("slow", "APP_SLOW=1")])
+        t0 = time.time()
+        r, v = experiment(d, extra=["--repeats", "2"])
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertEqual(len(v["runs"]), 4, r.stdout + r.stderr)          # the series ran to its end
+        for run in v["runs"]:
+            self.assertEqual(run["verdict"], "VOID")
+            self.assertIn("stop escalated: stop command exceeded", " ".join(run["reasons"]))
+        self.assertLess(time.time() - t0, 120)
+
+    def test_static_override_runs_nothing(self):
+        d = os.path.join(TEST, "e2e-override")
+        adapter(d)
+        arms(d, [("base", "-"), ("lanes", "APP_LANES=8 APP_LEGACY=1")])
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(v["runs"], [])
+        self.assertIn("OVERRIDDEN", v["comparisons"][0]["why"])
+        self.assertFalse(os.path.isdir(os.path.join(d, "out", "runs")))
+
+    def test_forbidden_in_play_runs_nothing(self):
+        d = os.path.join(TEST, "e2e-forbid")
+        adapter(d, context="play")
+        arms(d, [("base", "APP_HWPATH=1"), ("emul", "APP_HWPATH=0")])
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("FORBIDDEN", v["comparisons"][0]["why"])
+
+    def test_lock_busy(self):
+        d = os.path.join(TEST, "e2e-lock")
+        adapter(d)
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        fd = os.open(os.path.join(d, "lock"), os.O_RDWR | os.O_CREAT)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            r, _ = experiment(d)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(r.returncode, 75, r.stderr)
+
+    def test_disk_budget(self):
+        d = os.path.join(TEST, "e2e-disk")
+        adapter(d, disk={"min_free_gb": 1e9})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, _ = experiment(d)
+        self.assertEqual(r.returncode, 78, r.stderr)
+
+    def test_quiet_gate(self):
+        d = os.path.join(TEST, "e2e-quiet")
+        probe = write(os.path.join(d, "probe.sh"), "#!/bin/sh\necho gpu=50 cpu=10\n")
+        os.chmod(probe, 0o755)
+        adapter(d, quiet={"window_s": 0.2, "interval_s": 0.05, "gpu_max": 2, "max_wait_s": 0.3, "probe_argv": [probe]})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, _ = experiment(d)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        write(probe, "#!/bin/sh\necho gpu=0 cpu=10\n")
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_fingerprint_offline(self):
+        # an old run can be labelled after the fact from its log alone
+        d = os.path.join(TEST, "e2e-offline")
+        adapter(d)
+        os.makedirs(d, exist_ok=True)
+        e = dict(os.environ, FAKE_RUN_S="1.6", FAKE_SCENE="slow")
+        log = os.path.join(d, "app.log")
+        with open(log, "w") as f:
+            subprocess.run([sys.executable, FAKE, "run"], stdout=f, env=e, cwd=d, timeout=30)
+        r = subprocess.run([sys.executable, BIN, "fingerprint", "--adapter", os.path.join(d, "adapter.json"), log],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["label"], "slow")
+        self.assertAlmostEqual(out["metric"]["value"], 60.0, delta=1.5)
+
+
+class Sync(unittest.TestCase):
+    """runkit-switches sync: parts from git refs named in a queue file, a converter, hand rules, binary gaps; the engine
+    refuses an experiment whose binary carries a name the registry lacks, and names the file to edit."""
+
+    def setUp(self):
+        self.d = os.path.join(TEST, "sync-" + self._testMethodName)
+        self.repo = os.path.join(self.d, "repo")
+        os.makedirs(self.repo, exist_ok=True)
+        g = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        led = "name\tstatus\teffect\nAPP_OLD\tLIVE\tstat:old_hits\n"
+        write(os.path.join(self.repo, "switches.tsv"), led)
+        subprocess.run(g + ["add", "."], check=True)
+        subprocess.run(g + ["commit", "-qm", "base"], check=True)
+        subprocess.run(g + ["checkout", "-qb", "fx/new"], check=True)
+        write(os.path.join(self.repo, "switches.tsv"), led + "APP_NEW\tCANDIDATE\tstat:new_hits\n")
+        subprocess.run(g + ["commit", "-qam", "new switch"], check=True)
+        self.sha = subprocess.run(["git", "-C", self.repo, "rev-parse", "--short=9", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(g + ["checkout", "-q", "-"], check=True)
+        # the queue: a date column first, then branch and commit (the format of a real queue file)
+        write(os.path.join(self.d, "queue.tsv"), "12-12 01:00\tfx/new\t0000000\tBUILD-OK\n12-12 02:00\tfx/new\t%s\tBUILD-OK\nfx/gone\tdeadbee\tx\n" % self.sha)
+        conv = write(os.path.join(self.d, "conv.py"), "import sys\nrows=[l.split('\\t') for l in open(sys.argv[1]).read().splitlines()[1:] if l]\n"
+                     "o=open(sys.argv[2],'w');o.write('# runkit.switches 2\\nname\\tdefault\\toff\\tcache_class\\teffects\\tstatus\\tsource\\n')\n"
+                     "[o.write('%s\\t0\\tunset,0\\tno\\t%s\\t%s\\t%s\\n'%(r[0],r[2],r[1],sys.argv[3])) for r in rows]\n")
+        write(os.path.join(self.d, "rules.tsv"), "# runkit.switches 2\nname\toverrides\tnote\nAPP_NEW\tAPP_OLD\tnew replaces old\n")
+        # a binary: packed literals, a glued-on artefact, a cut literal, a real new name and an unknown name
+        open(os.path.join(self.d, "app.bin"), "wb").write(b"\x00APP_OLDAPP_NEWrender\x00APP_NEWX\x00APP_NE\x00APP_NEW_DEPTH\x00APP_MYSTERY\x00")
+        self.reg = os.path.join(self.d, "reg.tsv")
+
+    def sync(self, *extra):
+        return subprocess.run([sys.executable, SWB, "sync", "--out", self.reg, "--git-repo", self.repo, "--refs-file",
+                               os.path.join(self.d, "queue.tsv"), "--git-path", "switches.tsv", "--convert",
+                               "%s %s {in} {out} {ref}" % (sys.executable, os.path.join(self.d, "conv.py")),
+                               "--rules", os.path.join(self.d, "rules.tsv")] + list(extra), capture_output=True, text=True)
+
+    def test_sync_from_queue_rules_and_binary(self):
+        r = self.sync("--binary", os.path.join(self.d, "app.bin"), "--prefixes", "APP_", "--hint", "edit switches.tsv")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        reg = R.load(self.reg)
+        self.assertEqual(reg.get("APP_NEW").effects, ["stat:new_hits"])         # the last queued commit of fx/new
+        self.assertEqual(reg.get("APP_NEW").source, self.sha)
+        self.assertEqual(reg.get("APP_NEW").overrides, [("APP_OLD", "")])        # hand rule merged in
+        self.assertIn("SYNC-SKIP fx/gone", r.stdout)
+        gaps = sorted(l.split()[1].rstrip(":") for l in r.stdout.splitlines() if l.startswith("SYNC-GAP"))
+        self.assertEqual(gaps, ["APP_MYSTERY", "APP_NEW_DEPTH"])                 # artefacts APP_NEWX / APP_NE dropped
+        self.assertEqual(reg.get("APP_MYSTERY").status, "UNDOCUMENTED")
+        self.assertIn("HINT edit switches.tsv", r.stdout)
+        r = self.sync("--binary", os.path.join(self.d, "app.bin"), "--prefixes", "APP_", "--strict")
+        self.assertEqual(r.returncode, 1)
+
+    def test_engine_refuses_unregistered_and_undocumented(self):
+        self.sync()                                                              # no binary: no UNDOCUMENTED rows
+        d = os.path.join(self.d, "exp")
+        adapter(d, registry=self.reg, binary_names={"prefixes": ["APP_"]}, registry_hint="edit switches.tsv of the branch")
+        arms(d, [("base", "-"), ("new", "APP_NEW=1")])
+        cmd = [sys.executable, BIN, "check", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"),
+               "--out", os.path.join(d, "out"), "--binary", os.path.join(self.d, "app.bin")]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("UNREGISTERED APP_MYSTERY", r.stdout)
+        self.assertIn("HINT edit switches.tsv of the branch", r.stdout)
+        self.sync("--binary", os.path.join(self.d, "app.bin"), "--prefixes", "APP_")
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertNotIn("UNREGISTERED", r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout)                              # gaps synced, arms do not set them
+        arms(d, [("base", "-"), ("myst", "APP_MYSTERY=1 APP_TYPO=1")])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("UNDOCUMENTED APP_MYSTERY", r.stdout)
+        self.assertIn("UNKNOWN APP_TYPO", r.stdout)
+
+    def test_merge_rules(self):
+        rows = R.merge_rows({}, [[{"name": "A", "cache_class": "yes", "depends": "B"}],
+                                 [{"name": "A", "cache_class": "unknown", "depends": "C;;B", "effects": "stat:x"}]])
+        self.assertEqual((rows["A"]["cache_class"], rows["A"]["depends"], rows["A"]["effects"]), ("yes", "B;;C", "stat:x"))
+
+
+class App(unittest.TestCase):
+    """The one 'is the application running?' answer (process name + pid file, never command-line text), the
+    queue-ordered application lock, and their use by the experiment runner."""
+
+    def setUp(self):
+        self.d = os.path.join(TEST, "app-" + self._testMethodName)
+        os.makedirs(self.d, exist_ok=True)
+        self.name = "mpkapp%d" % (os.getpid() % 100000)
+        self.exe = os.path.join(self.d, self.name)
+        if not os.path.exists(self.exe):           # a program with its own process name (a copied system binary
+            src = write(self.exe + ".c", "#include <unistd.h>\n#include <stdlib.h>\n"     # is killed by its signature)
+                        "int main(int c, char **v) { sleep(c > 1 ? atoi(v[1]) : 30); return 0; }\n")
+            if subprocess.run(["cc", "-o", self.exe, src], capture_output=True).returncode != 0:
+                if os.environ.get("MPK_TEST_REQUIRE", "") not in ("", "0"):
+                    self.fail("no C compiler (MPK_TEST_REQUIRE=1: a skip is a failure)")
+                self.skipTest("no C compiler to make a test program with its own process name")
+        self.procs = []
+
+    def tearDown(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    def start(self, argv):
+        p = subprocess.Popen(argv)
+        self.procs.append(p)
+        time.sleep(0.3)
+        return p
+
+    def test_waiter_with_the_run_command_is_not_the_app(self):
+        # the failure this prevents: a waiter whose own command line holds the run command matched `pgrep -f` and waited on itself
+        w = self.start(["bash", "-c", "sleep 30; : %s run --execute" % self.exe])
+        self.assertEqual(A.running([self.name]), [])
+        r = subprocess.run([sys.executable, APPB, "running", "--exe", self.name], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        app = self.start([self.exe, "30"])
+        self.assertEqual([x[0] for x in A.running([self.name])], [app.pid])
+        # pid files: the app's pid counts; a pid that now belongs to another program (the waiter, a shell) does not
+        write(os.path.join(self.d, "app.pid"), "%d\n" % app.pid)
+        write(os.path.join(self.d, "reused.pid"), "%d\n" % w.pid)
+        app.kill(); app.wait()
+        self.assertEqual(A.running([self.name], [os.path.join(self.d, "reused.pid")]), [])
+        app2 = self.start([self.exe, "30"])
+        write(os.path.join(self.d, "app.pid"), "%d\n" % app2.pid)
+        self.assertEqual([x[0] for x in A.running([], [os.path.join(self.d, "app.pid")])], [app2.pid])
+
+    def test_lock_queue_order_and_app_outside(self):
+        lock, order = os.path.join(self.d, "app.lock"), os.path.join(self.d, "order")
+        def job(tag, hold):
+            return subprocess.Popen([sys.executable, APPB, "lock", "--lock", lock, "--exe", self.name, "--poll", "0.05", "--",
+                                     "sh", "-c", "echo %s-in >> %s; sleep %s; echo %s-out >> %s" % (tag, order, hold, tag, order)],
+                                    stderr=subprocess.DEVNULL)
+        ps = []
+        for tag, hold in (("a", 1.0), ("b", 0.1), ("c", 0.1)):
+            ps.append(job(tag, hold))
+            time.sleep(0.25)
+        for p in ps:
+            self.assertEqual(p.wait(timeout=30), 0)
+        self.assertEqual(open(order).read().split(), ["a-in", "a-out", "b-in", "b-out", "c-in", "c-out"])
+        self.assertEqual([t for t in os.listdir(lock + ".queue")], [])            # tickets cleaned up
+        self.start([self.exe, "30"])                                              # the app started without the lock
+        r = subprocess.run([sys.executable, APPB, "lock", "--lock", lock, "--exe", self.name, "--wait", "1", "--poll", "0.1",
+                            "--", "true"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 75)
+        self.assertIn("runs outside the lock", r.stderr)
+        r = subprocess.run([sys.executable, APPB, "lock", "--lock", lock, "--exe", "nosuchapp", "--quiet-window", "0.2",
+                            "--quiet-interval", "0.05", "--quiet-max-wait", "0.3", "--gpu-max", "2", "--probe", "echo gpu=50 cpu=1",
+                            "--", "true"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        r = subprocess.run([sys.executable, APPB, "lock", "--lock", lock, "--exe", "nosuchapp", "--", "sh", "-c", "exit 7"])
+        self.assertEqual(r.returncode, 7)
+
+    def test_runner_refuses_beside_a_running_app(self):
+        d = self.d
+        adapter(d, app={"exe": [self.name]}, app_exit_wait_s=0.3)
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        self.start([self.exe, "30"])
+        r, _ = experiment(d)
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("runs outside the lock", r.stdout + r.stderr)
+
+    def test_busy_regex_retired(self):
+        adapter(self.d, lock={"path": os.path.join(self.d, "l"), "busy_regex": "app run"})
+        arms(self.d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, _ = experiment(self.d)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("busy_regex is retired", r.stderr)
+
+
+STAMP = """#!/usr/bin/env python3
+# test stand-in for a cache stamp: check ENVFILE = ok when a marker named by the env file's content exists; bake = make it
+import hashlib, os, sys
+mode, envf, root = sys.argv[1:4]
+m = os.path.join(root, hashlib.sha256(open(envf, "rb").read()).hexdigest()[:16])
+if mode == "bake":
+    open(m, "w").write("baked from " + envf + "\\n")
+    print("baked", envf)
+    sys.exit(int(os.environ.get("BAKE_RC", "0")))
+print("stamp", "present" if os.path.exists(m) else "none")
+sys.exit(0 if os.path.exists(m) else 1)
+"""
+
+
+def stamp_adapter(d, prebake=True, **over):
+    root = os.path.join(d, "stamps")
+    os.makedirs(root, exist_ok=True)
+    sc = write(os.path.join(d, "stamp.py"), STAMP)
+    kw = {"preflight": {"argv": [sys.executable, sc, "check", "{env_file}", root]}}
+    if prebake:
+        kw["prebake"] = {"argv": [sys.executable, sc, "bake", "{env_file}", root],
+                         "env": {"PLAY_ENV_FILE": "{env_file}", "BAKE_SUFFIX": "{label}"}}
+    kw.update(over)
+    return adapter(d, **kw), root
+
+
+class EnvCheckPrebakeExtends(unittest.TestCase):
+    def d(self, name):
+        return os.path.join(TEST, name)
+
+    def cli(self, cmd, d, *extra):
+        return subprocess.run([sys.executable, BIN, cmd, "--adapter", os.path.join(d, "adapter.json"), "--arms",
+                               os.path.join(d, "arms.tsv"), "--binary", FAKE] + list(extra), capture_output=True, text=True,
+                              timeout=120)
+
+    def test_env_writes_the_exact_launch_file(self):
+        d = self.d("env-exact")
+        adapter(d)
+        arms(d, [("base", "APP_SAFE=1"), ("fast", "APP_FAST=1 APP_LANES=")])
+        base = write(os.path.join(d, "base.env"), "APP_QUEUE=1\n")
+        r = self.cli("env", d, "--all", "--out", os.path.join(d, "envs"), "--env-file", base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(os.path.join(d, "envs", "fast.env")).read(), "APP_FAST=1\nAPP_LANES=\nAPP_QUEUE=1\n")
+        self.assertEqual(open(os.path.join(d, "envs", "base.env")).read(), "APP_QUEUE=1\nAPP_SAFE=1\n")
+        # the launched arm's own file is byte-identical (in-run mode: base arm launches)
+        r, v = experiment(d, extra=["--env-file", base])
+        self.assertEqual(open(os.path.join(d, "out", "runs", "00-base", "arm.env")).read(),
+                         open(os.path.join(d, "envs", "base.env")).read())
+        r = self.cli("env", d, "nosuch", "--out", os.path.join(d, "envs"))
+        self.assertEqual(r.returncode, 2)
+        r = self.cli("env", d, "--out", os.path.join(d, "envs"))
+        self.assertEqual(r.returncode, 2)
+
+    def test_prebake_hook_runs_under_the_lock_with_the_exact_file(self):
+        d = self.d("prebake-ok")
+        _, root = stamp_adapter(d)
+        arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])
+        r = self.cli("check", d, "--out", os.path.join(d, "chk"))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("NOTE shade: preflight failed", r.stdout)
+        r, v = experiment(d, extra=["--repeats", "1"])
+        self.assertEqual(len(v["runs"]), 2, r.stdout + r.stderr)      # both arms launched (APP_SHADE has no counter: not PASS)
+        log = open(os.path.join(d, "out", "engine.log")).read()
+        self.assertIn("PREBAKE shade rc=0", log)
+        self.assertIn("PREFLIGHT (after prebake) shade ok=True", log)
+        self.assertEqual(sorted(os.listdir(root)).__len__(), 2)       # one stamp per exact env file
+        self.assertIn("baked", open(os.path.join(d, "out", "prebake-shade.out")).read())
+
+    def test_prebake_failure_is_void(self):
+        d = self.d("prebake-fail")
+        stamp_adapter(d)
+        arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])
+        r, v = experiment(d, env={"BAKE_RC": "3"})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(v["runs"], [])
+        self.assertIn("PREFLIGHT", v["comparisons"][0]["why"])
+
+    def test_missing_stamp_without_a_hook_fails_check_and_run_before_the_lock(self):
+        d = self.d("stamp-nohook")
+        stamp_adapter(d, prebake=False, lock={"path": os.path.join(d, "lock"), "wait_s": 1.0})
+        arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])
+        r = self.cli("check", d, "--out", os.path.join(d, "chk"))
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("ARM-CHECK base PREFLIGHT", r.stdout)
+        self.assertIn("ARM-CHECK shade PREFLIGHT", r.stdout)           # every problem printed, not the first
+        r, v = experiment(d)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(v["runs"], [])
+        self.assertFalse(os.path.exists(os.path.join(d, "lock")))      # no queue ticket was taken
+        self.assertIn("STATIC VOID", open(os.path.join(d, "out", "engine.log")).read())
+
+    def test_check_prints_every_problem_at_once(self):
+        d = self.d("check-all")
+        stamp_adapter(d, prebake=False, binary_names={"prefixes": ["APP_"]}, context="play")
+        arms(d, [("base", "APP_HWPATH=1 APP_NOPE=1"), ("emul", "APP_HWPATH=0")])
+        r = self.cli("check", d, "--out", os.path.join(d, "chk"))
+        self.assertEqual(r.returncode, 3)
+        for want in ("base UNKNOWN APP_NOPE", "emul FORBIDDEN", "base PREFLIGHT", "emul PREFLIGHT"):
+            self.assertIn(want, r.stdout)
+
+    def test_extends_overlays_only_the_overridden_keys(self):
+        d = self.d("extends")
+        adapter(d)
+        ov = write(os.path.join(d, "sub", "over.json"), json.dumps({
+            "format": "runkit.experiment-adapter", "version": 1, "extends": "../adapter.json", "name": "over",
+            "window": {"start_s": 0.2}, "labels": [{"label": "any", "when": "tris>=0"}]}))
+        a = E.load_adapter(ov)
+        base = E.load_adapter(os.path.join(d, "adapter.json"))
+        self.assertEqual(a["window"], {"start_s": 0.2, "end_s": base["window"]["end_s"]})   # dicts merge
+        self.assertEqual(a["labels"], [{"label": "any", "when": "tris>=0"}])               # lists replace
+        self.assertEqual(a["launch"], base["launch"])
+        self.assertEqual(a["registry"], base["registry"])
+        self.assertEqual(a["_dir"], base["_dir"])
+        self.assertEqual(a["_extends"], [os.path.abspath(os.path.join(d, "adapter.json"))])
+        # a later fix of the shared adapter reaches the overlay
+        shared = json.load(open(os.path.join(d, "adapter.json")))
+        shared["stop"] = {"argv": ["x", "--nowait"]}
+        write(os.path.join(d, "adapter.json"), json.dumps(shared))
+        self.assertEqual(E.load_adapter(ov)["stop"]["argv"], ["x", "--nowait"])
+        # a chain of two, and a loop
+        ov2 = write(os.path.join(d, "o2.json"), json.dumps({"format": "runkit.experiment-adapter", "version": 1,
+                                                          "extends": "sub/over.json", "metric": {"field": "x"}}))
+        a2 = E.load_adapter(ov2)
+        self.assertEqual((a2["window"]["start_s"], a2["metric"]["field"], len(a2["_extends"])), (0.2, "x", 2))
+        loop = write(os.path.join(d, "loop.json"), json.dumps({"format": "runkit.experiment-adapter", "version": 1,
+                                                             "extends": "loop.json"}))
+        with self.assertRaises(E.EngineError):
+            E.load_adapter(loop)
+        # the engine runs an overlay like any adapter
+
+    def test_extends_overlay_runs(self):
+        d = self.d("extends-run")
+        adapter(d)
+        shutil_ov = {"format": "runkit.experiment-adapter", "version": 1, "extends": "adapter.json",
+                     "window": {"start_s": 0.2, "end_s": 1.0}}
+        write(os.path.join(d, "ov.json"), json.dumps(shutil_ov))
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "ov.json"), "--arms",
+                            os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_arms_parser(self):
+        d = self.d("arms-parse")
+        hdr = "# runkit.arms 1\nlabel\tenv\tbinary\tnote\n"
+
+        def load(rows):
+            return E.load_arms(write(os.path.join(d, "a.tsv"), hdr + rows))
+        a = load("base\t-\t\t\nx\tAPP_FAST=1 APP_LANES=\t\tnote here\n")
+        self.assertEqual((a[1]["env"], a[1]["binary"], a[1]["note"]), ({"APP_FAST": "1", "APP_LANES": ""}, None, "note here"))
+        self.assertEqual(a[0]["env"], {})
+        a = load("base\t\t/bin/x\t\nx\tAPP_FAST=1\t\t\n")                      # an empty env column is no arm env
+        self.assertEqual((a[0]["env"], a[0]["binary"]), ({}, "/bin/x"))
+        for bad, why in (("base\t-\t\t\nx\tAPP_FAST=1\t\tn\textra\n", "5 columns"),
+                         ("base\t-\t\t\nx\tAPP_FAST\t\t\n", "bad assignment"),
+                         ("base\t-\t\t\n\tAPP_FAST=1\t\t\n", "label"),
+                         ("base\t-\t\t\nx\t-\tAPP_FAST=1\t\n", "shifted"),
+                         ("base\t-\t\t\nx y\tAPP_FAST=1\t\t\n", "label"),
+                         ("base\t-\t\t\njunk line without tabs\n", "label")):
+            with self.assertRaises(E.EngineError) as c:
+                load(bad)
+            self.assertIn(why, str(c.exception))
+            self.assertIn("line", str(c.exception))
+        with self.assertRaises(E.EngineError):
+            E.load_arms(write(os.path.join(d, "h.tsv"), "# runkit.arms 1\nlabel\tenv\tcolour\nb\t-\t\nx\t-\t\n"))
+
+
+if __name__ == "__main__":
+    os.makedirs(TEST, exist_ok=True)
+    unittest.main(verbosity=1)

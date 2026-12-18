@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""runkit-stall-watch: terminate a job whose output directory has had no file change for too long.
+
+  runkit-stall-watch --match ERE --dir-regex=ERE [--stall 600] [--interval 60] [--once] [--dry-run] [--log FILE]
+
+Every --interval seconds, for each process whose command line matches --match, take the first group of --dir-regex
+applied to its command line as the job's output directory (e.g. 'run --out (\\S+)'). When no file under that directory
+changed for more than --stall seconds, log a line and send SIGTERM. Directories that do not exist or hold no file yet
+are skipped (a job that has not started writing is not stalled). (Write --dir-regex=ERE with an equals sign when the pattern starts with dashes.) Defaults come from [stall] in runkit.toml:
+match, dir_regex, stall, interval, log. --once does a single pass (cron, tests); --dry-run only logs."""
+import argparse, os, re, signal, subprocess, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+
+def newest(d):
+    best = None
+    for root, _, files in os.walk(d):
+        for f in files:
+            try:
+                m = os.stat(os.path.join(root, f)).st_mtime
+            except OSError:
+                continue
+            best = m if best is None or m > best else best
+    return best
+
+def scan(match, dir_re, stall, log, dry, key="dir"):
+    me = os.getpid()
+    killed = []
+    for l in subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+        pid, _, cmd = l.strip().partition(" ")
+        if not pid.isdigit() or int(pid) == me or "runkit-stall-watch" in cmd or not re.search(match, cmd):
+            continue
+        m = re.search(dir_re, cmd)
+        if not m or not os.path.isdir(m.group(1)):
+            continue
+        n = newest(m.group(1))
+        if n is None:
+            continue
+        age = int(time.time() - n)
+        if age > stall:
+            line = "%s %s pid %s silent %ds %s=%s" % (time.strftime("%F %T"), "WOULD-KILL" if dry else "KILL", pid, age, key, m.group(1))
+            print(line)
+            if log:
+                with open(log, "a") as f:
+                    f.write(line + "\n")
+            if not dry:
+                try:
+                    os.kill(int(pid), signal.SIGTERM)
+                except OSError:
+                    pass
+            killed.append(int(pid))
+    return killed
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--match", default=cfg.get("stall", "match"))
+    ap.add_argument("--dir-regex", default=cfg.get("stall", "dir_regex"))
+    ap.add_argument("--stall", type=int, default=int(cfg.get("stall", "stall", 600)))
+    ap.add_argument("--interval", type=int, default=int(cfg.get("stall", "interval", 60)))
+    ap.add_argument("--log", default=cfg.expand(cfg.get("stall", "log", os.path.join(cfg.home(), "stall-watch.log"))))
+    ap.add_argument("--log-key", default="dir", help="label of the directory in the log line (default dir)")
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if not a.match or not a.dir_regex:
+        ap.error("--match and --dir-regex are required (or set them in [stall])")
+    os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
+    while True:
+        scan(a.match, a.dir_regex, a.stall, a.log, a.dry_run, a.log_key)
+        if a.once:
+            return
+        time.sleep(a.interval)
+
+main()

@@ -1,0 +1,6 @@
+# metalportkit settings for this repository (format: ARCHITECTURE.md 3.2). One table per component.
+
+[arch-check]
+# The repository owner identity: allowed in commit metadata, the workspace `authors` and the copyright line.
+# Any other e-mail address, home path or host name is flagged by tools/arch-check/arch-check.
+allowed_identities = ["fxd0h <1788933+fxd0h@users.noreply.github.com>"]

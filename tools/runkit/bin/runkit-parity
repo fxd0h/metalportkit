@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""runkit-parity: see lib/runkit_lessons.py and docs/runkit/lessons.md (run with -h)."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_lessons
+sys.exit(runkit_lessons.CMDS["parity"](sys.argv[1:]))

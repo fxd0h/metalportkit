@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "metalportkit": {
+      "command": "python3",
+      "args": ["/ABSOLUTE/PATH/TO/metalportkit/agent/mcp/metalportkit_mcp.py"],
+      "env": { "MPK_AGENT_HOME": "/ABSOLUTE/PATH/TO/a/private/folder" }
+    }
+  }
+}

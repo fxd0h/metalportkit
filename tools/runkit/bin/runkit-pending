@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""runkit-pending: a registry of jobs that were queued but whose result has not been read yet.
+
+  runkit-pending add JOB OUT MARKER [HOW] [NEXT]   register: JOB name, OUT file the job writes, MARKER = ERE that
+                                                   appears in OUT when the job finished, HOW it was queued, NEXT = what to do with the result
+  runkit-pending check                             one line per job: DONE | QUEUED/RUNNING | LOST (and WAITING never remains)
+  runkit-pending list                              the raw table
+  runkit-pending done JOB                          drop the row
+
+State of a job: DONE when MARKER is found in OUT or in a sibling file matching pending.requeue_glob (a job that was
+re-queued writes a new file next to the old one); otherwise QUEUED/RUNNING when a process whose command line contains
+the output directory's name or the job name exists; otherwise LOST (it neither finished nor is alive: re-queue it).
+Config: pending.registry (default $MPK_RUNKIT_HOME/pending-jobs.tsv), pending.requeue_glob (default "*requeue*.out").
+Exit code of `check`: 0 when nothing is LOST, 1 otherwise."""
+import glob, os, re, subprocess, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+
+HDR = "job\tout\tmarker\thow\tnext"
+REG = cfg.expand(cfg.get("pending", "registry", os.path.join(cfg.home(), "pending-jobs.tsv")))
+REQ = cfg.get("pending", "requeue_glob", "*requeue*.out")
+
+def rows():
+    try:
+        lines = open(REG).read().splitlines()
+    except FileNotFoundError:
+        return []
+    return [(l.split("\t") + [""] * 5)[:5] for l in lines[1:] if l.strip()]
+
+def write(rs):
+    os.makedirs(os.path.dirname(REG), exist_ok=True)
+    tmp = REG + ".new.%d" % os.getpid()
+    with open(tmp, "w") as f:
+        f.write(HDR + "\n" + "".join("\t".join(r) + "\n" for r in rs))
+    os.replace(tmp, REG)
+
+def alive(*needles):
+    ps = subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout.splitlines()
+    me = os.getpid()
+    for l in ps:
+        pid, _, cmd = l.strip().partition(" ")
+        if pid.isdigit() and int(pid) != me and "runkit-pending" not in cmd and any(n and re.search(r"(?<![\w.-])" + re.escape(n) + r"(?![\w.-])", cmd) for n in needles):
+            return True
+    return False
+
+def state(job, out, marker):
+    f = out.split(" ")[0]
+    d = os.path.dirname(f) or "."
+    cands = [f] + sorted(set(glob.glob(os.path.join(d, REQ)) + glob.glob(os.path.splitext(f)[0] + ".requeue*.out")))
+    for c in cands:
+        try:
+            if re.search(marker, open(c, errors="replace").read()):
+                return "DONE", c
+        except OSError:
+            pass
+    return ("QUEUED/RUNNING" if alive(os.path.basename(d), job) else "LOST"), f
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    c = a[0]
+    if c == "add" and len(a) >= 4:
+        rs = [r for r in rows() if r[0] != a[1]]
+        rs.append((a[1:6] + [""] * 5)[:5]); write(rs); return 0
+    if c == "done" and len(a) == 2:
+        write([r for r in rows() if r[0] != a[1]]); return 0
+    if c == "list":
+        print(HDR); [print("\t".join(r)) for r in rows()]; return 0
+    if c == "check":
+        lost = 0
+        for job, out, marker, how, nxt in rows():
+            st, src = state(job, out, marker)
+            lost += st == "LOST"
+            print("%-18s %-15s %s" % (job, st, src))
+        return 1 if lost else 0
+    print(__doc__); return 2
+
+sys.exit(main(sys.argv[1:]))

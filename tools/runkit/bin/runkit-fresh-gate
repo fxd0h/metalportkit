@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""runkit-fresh-gate: refuse a run that would use an OLD binary, a STALE or COLD cache, an UNKNOWN/DEAD environment
+variable, or an UNVERIFIED copy of its artefacts. FAIL CLOSED: what the gate cannot prove is refused (exit 78).
+
+Checks, each logged as one line; any refusal exits 78 and prints why; stdout ends with
+`FRESH-GATE verdict=PASS|REFUSED|WOULD-REFUSE refusals=N overrides=N job=J`.
+  BINARY     The binary's commit (state registry row <first 8 hex of the file's sha1> -> commit, or a commit hash in the
+             path, e.g. bins/app-1a2b3c4d-release/app) must contain EVERY commit listed in the required-fixes file
+             (git merge-base --is-ancestor). Unknown commit = refuse; register it with --register BIN COMMIT.
+  LIST       The required-fixes file and the switch ledger must exist and hold at least one row (a missing or empty
+             list proves nothing).
+  CACHE      With --cache DIR (or --bin plus [cache] key_cmd and the canonical registry): DIR/<subdir>/<key> must exist
+             for EVERY key of the binary ([cache] key_cmd, the one derivation, see runkit-cache). Refused: no key_cmd,
+             key_cmd failing or printing no key, a missing or empty dir (cold), a dir holding only some of the keys.
+  VARIABLES  Every NAME that starts with [gate] var_prefix (e.g. "APP_") that appears in --env "K=V ..", in --config
+             FILE, in the wrapped command's tokens or (with --wrap) in the process environment must be a row of the
+             switch ledger with a status that is not DEAD or REJECTED. PROBE rows only with --probe or --probe-ok A,B.
+  WRAP       With --wrap, binaries are the command tokens that are existing files matching [gate] bin_regex. A wrapped
+             job with no binary found is refused, unless it declares `--kind tool` (or MPK_RUNKIT_JOB_KIND=tool) and
+             no token matches [gate] run_markers (a regex; a tool job must not run the program).
+  MANIFEST   With --manifest FILE (or [gate] manifest_required = true: <bindir>/labfarm.manifest.json), every binary
+             must be listed in a labfarm.manifest whose files all re-hash equal on this machine (labfarm verify).
+  EXTRA      [gate] extra_check = "COMMAND": run with the binaries as arguments and NAME=VALUE lines in $FRESH_VARS;
+             a non-zero exit (or a command that cannot start) refuses; its first stdout line is the message.
+
+  runkit-fresh-gate --wrap [--job J] [--kind run|tool] -- COMMAND...
+  runkit-fresh-gate --bin B [--bin B2] [--cache D] [--env "K=V .."] [--config F] [--section S] [--probe] [--probe-ok A,B]
+                    [--manifest M]
+  runkit-fresh-gate --identity FILE [--cache D] [--probe] [--probe-ok A,B]
+  runkit-fresh-gate --register BIN COMMIT                 record which commit a binary was built from
+  runkit-fresh-gate --queue-file F [--dry] ...            one gate run per row of a TSV table (columns: [gate] queue_cols)
+  runkit-fresh-gate --grant CHECK --job GLOB --reason TEXT [--bin-glob G] [--ttl S] [--uses N]
+                    write a ONE-TIME override token (CHECK = BINARY|LIST|CACHE|VARIABLES|WRAP|MANIFEST|EXTRA|ALL) to
+                    $MPK_RUNKIT_HOME/overrides/. The first gate run with a matching refusal spends it (moved to used/,
+                    logged as OVERRIDE with id and reason). This is the ONLY way to lift a refusal.
+  --dry       REPORT ONLY: prints what would be refused (WOULD-REFUSE), spends no token, exits 0. Never a launch decision.
+  --no-cache / --no-env  skip a check: allowed only when a token for CACHE / VARIABLES matches (else refused).
+  --log F     also append the log lines to F;  --measure-ok  allow the names of [gate] measure_ok like --probe-ok.
+  A REJECTED or PROBE name set to an OFF value ([gate] off_values, default 0,off,false,unset,empty) is a pin to the old
+  path and is allowed; DEAD never is.
+  Retired (ignored, logged): MPK_RUNKIT_FRESH_GATE=off, MPK_RUNKIT_ALLOW_STALE=1, MPK_RUNKIT_CACHE_KEY.
+Config [gate]: repo, head_ref, required_fixes, bin_registry, log, var_prefix, bin_regex, run_markers, switches (ledger
+path; a `runkit.switches 2` registry also refuses CONFLICT and FORBIDDEN rows), context (registry forbid context, default
+play), off_values, measure_ok, queue_cols ("job,section,bin,env" column numbers, default 0,1,5,6), extra_check,
+manifest_required, behind_n (info line when the binary is more than N commits behind head_ref, default 20);
+[cache] see runkit-cache."""
+import fnmatch, hashlib, os, re, shlex, subprocess, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
+mpk_compat.legacy_env()
+import mpk_override, mpk_manifest
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+import runkit_cache as rc
+import runkit_switchreg as swreg
+
+H = cfg.home()
+def P(key, default):
+    return cfg.expand(cfg.get("gate", key, default))
+REPO = P("repo", ".")
+HEAD = cfg.get("gate", "head_ref", "HEAD")
+FIXES = P("required_fixes", os.path.join(H, "required-fixes.txt"))
+REGISTRY = P("bin_registry", os.path.join(H, "bin-commits.tsv"))
+LOG = P("log", os.path.join(H, "fresh-gate.log"))
+SWITCHES = P("switches", os.path.join(H, "switches.tsv"))
+OVERRIDES = os.path.join(H, "overrides")
+PREFIX = cfg.get("gate", "var_prefix", "APP_")
+BIN_RE = cfg.get("gate", "bin_regex", "")
+RUN_MARKERS = cfg.get("gate", "run_markers", "")
+BEHIND_N = int(cfg.get("gate", "behind_n", 20))
+CONTEXT = cfg.get("gate", "context", "play")   # registry v2: the context whose forbidden combinations refuse a launch
+OFF = set(str(cfg.get("gate", "off_values", "0,off,false,unset,")).split(",")) | {""}
+MEASURE_OK = {x for x in str(cfg.get("gate", "measure_ok", "")).replace(" ", "").split(",") if x}
+EXTRA = cfg.get("gate", "extra_check", "")
+MANIFEST_REQUIRED = str(cfg.get("gate", "manifest_required", "false")).lower() in ("1", "true", "yes", "on")
+HEX = re.compile(r"(?:^|[-_/.])([0-9a-f]{7,40})(?=[-_/.]|$)")
+CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "EXTRA", "ALL")
+
+def git(*a):
+    return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+class Gate:
+    def __init__(s, job, dry, logs=()):
+        s.job, s.dry, s.refusals, s.logs = job, dry, [], list(logs)
+        s.bins, s.lifted, s.overrides = [], {}, 0
+    def log(s, check, result, detail):
+        line = "%s job=%s check=%s %s %s" % (time.strftime("%F %T"), s.job, check, result, detail)
+        for path in [LOG] + s.logs:
+            try:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                with open(path, "a") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+        print("runkit-fresh-gate: " + line, file=sys.stderr if result == "ok" else sys.stdout)
+    def token(s, check):
+        """A token that lifts refusals of `check` in this run (spent once per run and check)."""
+        if s.dry:
+            return None
+        if check not in s.lifted:
+            t = mpk_override.consume(OVERRIDES, check, s.job, [os.path.abspath(b) for b in s.bins])
+            s.lifted[check] = t
+            if t:
+                s.overrides += 1
+                s.log(check, "OVERRIDE", "token %s by %s (uses left %d): %s" % (t["id"], t.get("by", "?"), t["uses"], t.get("reason", "")))
+        return s.lifted[check]
+    def refuse(s, check, msg):
+        if s.token(check):
+            s.log(check, "OVERRIDDEN", msg)
+            return
+        s.refusals.append(msg)
+        s.log(check, "WOULD-REFUSE" if s.dry else "REFUSE", msg)
+
+def load_fixes(g):
+    """-> rows, or None after a LIST refusal (missing or empty file proves nothing)."""
+    out = []
+    try:
+        for l in open(FIXES):
+            l = l.strip()
+            if l and not l.startswith("#"):
+                p = l.split(None, 1)
+                out.append((p[0], p[1] if len(p) > 1 else ""))
+    except OSError as e:
+        g.refuse("LIST", "required-fixes file unreadable: %s (%s)" % (FIXES, e.strerror or e)); return None
+    if not out:
+        g.refuse("LIST", "required-fixes file %s lists no commit (list at least the base commit every binary must have)" % FIXES)
+        return None
+    return out
+
+def sha8(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()[:8]
+
+def commit_of(binary):
+    try:
+        key = sha8(binary)
+        for l in open(REGISTRY):
+            p = l.split()
+            if len(p) >= 2 and p[0] == key:
+                return p[1], "registry"
+    except OSError:
+        pass
+    m = HEX.findall(os.path.abspath(binary))
+    for h in reversed(m):
+        if git("cat-file", "-e", h + "^{commit}").returncode == 0:
+            return h, "path"
+    return None, ""
+
+def check_binary(g, binary):
+    if not os.path.isfile(binary):
+        g.refuse("BINARY", "binary missing: %s" % binary); return None
+    c, how = commit_of(binary)
+    if not c:
+        g.refuse("BINARY", "unknown commit for %s (no registry row, no commit hash in its path): register it: runkit-fresh-gate --register BIN COMMIT" % binary)
+        return None
+    return check_commit(g, binary, c, how)
+
+def check_commit(g, binary, c, how):
+    fixes = load_fixes(g)
+    if fixes is None:
+        return c
+    missing = []
+    for fix, summary in fixes:
+        if git("merge-base", "--is-ancestor", fix, c).returncode != 0:
+            missing.append("%s %s" % (fix, summary))
+    for m in missing:
+        g.refuse("BINARY", "STALE BINARY %s (%s, %s): lacks %s" % (binary, c, how, m))
+    if not missing:
+        g.log("BINARY", "ok", "%s %s (%s) has all %d required fixes" % (binary, c, how, len(fixes)))
+    r = git("rev-list", "--count", "%s..%s" % (c, HEAD))
+    if r.returncode == 0 and r.stdout.strip().isdigit() and int(r.stdout) > BEHIND_N:
+        g.log("BINARY", "info", "%s is %s commits behind %s" % (binary, r.stdout.strip(), HEAD))
+    return c
+
+def check_cache(g, binary, cache, why="given"):
+    try:
+        keys = rc.keys_of(binary)
+    except (rc.KeyError_, FileNotFoundError) as e:
+        g.refuse("CACHE", "cannot derive the cache keys of %s: %s" % (binary, e)); return
+    d = os.path.join(cache, rc.subdir())
+    have = sorted(os.listdir(d)) if os.path.isdir(d) else []
+    if not have:
+        g.refuse("CACHE", "COLD CACHE %s (%s): %s is missing or empty; keys wanted %s" % (cache, why, d, ",".join(keys))); return
+    present = [k for k in keys if k in have]
+    lacking = [k for k in keys if k not in have]
+    if not present:
+        g.refuse("CACHE", "STALE CACHE %s holds %d entries, none for the binary's keys %s" % (cache, len(have), ",".join(keys)))
+    elif lacking:
+        g.refuse("CACHE", "INCOMPLETE CACHE %s holds %s but not %s (every key of the binary must be there)" % (cache, ",".join(present), ",".join(lacking)))
+    else:
+        g.log("CACHE", "ok", "%s (%s, resolved %s) has every key of %s: %s" % (cache, why, os.path.realpath(cache), binary, ",".join(keys)))
+
+def read_identity(path):
+    import json
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError) as e:
+        print("runkit-fresh-gate: %s: %s" % (path, e), file=sys.stderr); return None
+    if d.get("format") != "probejack.identity" or d.get("version") != 1:
+        print("runkit-fresh-gate: %s: not a probejack.identity version 1 file" % path, file=sys.stderr); return None
+    return d
+
+def check_identity(g, ident, cache):
+    key = ident.get("sha1_8", "")
+    row = None
+    try:
+        for l in open(REGISTRY):
+            p = l.split()
+            if p and key and p[0] == key:
+                row = p
+    except OSError:
+        pass
+    label = "identity exe=%s sha1_8=%s" % (ident.get("exe", "?"), key or "(none)")
+    if not row or len(row) < 2:
+        g.refuse("BINARY", "%s is not in the registry %s: register it: runkit-fresh-gate --register BIN COMMIT" % (label, REGISTRY))
+    else:
+        check_commit(g, label, row[1], "registry")
+    if cache:
+        ck = ident.get("cache_key")
+        subs = [x for x in os.listdir(cache) if os.path.isdir(os.path.join(cache, x))] if os.path.isdir(cache) else []
+        if not ck:
+            g.refuse("CACHE", "%s carries no cache_key: the cache %s cannot be checked" % (label, cache))
+        elif not subs:
+            g.refuse("CACHE", "COLD CACHE %s (missing or empty)" % cache)
+        elif not any(os.path.exists(os.path.join(cache, x, ck)) for x in subs):
+            g.refuse("CACHE", "STALE CACHE %s holds entries but not key %s" % (cache, ck))
+        else:
+            g.log("CACHE", "ok", "key %s in %s" % (ck, os.path.realpath(cache)))
+
+def ledger(g):
+    try:
+        lines = [l for l in open(SWITCHES).read().splitlines() if not l.startswith("#")]   # v2 magic line, comments
+    except OSError as e:
+        g.refuse("LIST", "switch ledger unreadable: %s (%s); names cannot be checked" % (SWITCHES, e.strerror or e)); return None
+    if not lines:
+        g.refuse("LIST", "switch ledger %s is empty" % SWITCHES); return None
+    hdr = lines[0].split("\t")
+    if "status" not in hdr:
+        g.refuse("LIST", "switch ledger %s has no status column" % SWITCHES); return None
+    si = hdr.index("status")
+    out = {}
+    for l in lines[1:]:
+        c = l.split("\t")
+        if c and c[0] and not c[0].startswith("#"):
+            out[c[0]] = c[si] if len(c) > si else ""
+    if not out:
+        g.refuse("LIST", "switch ledger %s has no rows" % SWITCHES); return None
+    return out
+
+def pairs_in(text):
+    """(NAME, VALUE or None) for every gated name in a text: NAME=VALUE gives the value, a bare mention gives None."""
+    out = []
+    for m in re.finditer(r"\b(" + re.escape(PREFIX) + r"[A-Z0-9_]+)(?:=(\S*))?", text):
+        out.append((m.group(1), m.group(2)))
+    return out
+
+def config_pairs(path, section):
+    """NAME=VALUE lines of a config file; [common] and unsectioned lines always, [S] only with --section S (all without)."""
+    sec, out = None, []
+    for l in open(path, encoding="utf8", errors="replace"):
+        l = l.strip()
+        m = re.match(r"\[([A-Za-z0-9_.-]+)\]", l)
+        if m:
+            sec = m.group(1); continue
+        if not l or l.startswith("#"):
+            continue
+        if sec in (None, "common") or not section or sec == section:
+            m = re.match(r"(" + re.escape(PREFIX) + r"[A-Z0-9_]+)=(\S*)", l)
+            if m:
+                out.append((m.group(1), m.group(2)))
+    return out
+
+def check_vars(g, pairs, probe, probe_ok):
+    led = ledger(g)
+    if led is None:
+        return
+    vals = {}
+    for n, v in pairs:
+        vals.setdefault(n, []).append(v)
+    bad = []
+    for n in sorted(vals):
+        st = led.get(n)
+        on = any(v not in OFF for v in vals[n])
+        if st is None:
+            bad.append("%s is not in the switch ledger (typo or leftover)" % n)
+        elif st == "DEAD":
+            bad.append("%s is DEAD" % n)
+        elif st == "REJECTED" and on:
+            bad.append("%s is REJECTED (only an OFF value is allowed)" % n)
+        elif st == "PROBE" and on and not (probe or n in probe_ok):
+            bad.append("%s is PROBE (diagnostic only: pass --probe)" % n)
+    for b in bad:
+        g.refuse("VARIABLES", b)
+    if not bad:
+        g.log("VARIABLES", "ok", "%d names, all known and live" % len(vals))
+    # registry v2 (runkit.switches 2): conflicts and combinations forbidden in the gate's context refuse the launch
+    if open(SWITCHES).readline().startswith(swreg.MAGIC):
+        env = {n: [v for v in vs if v is not None][-1] for n, vs in vals.items() if any(v is not None for v in vs)}
+        hits = [x for x in swreg.load(SWITCHES).check_arm(env, CONTEXT) if x[0] in ("CONFLICT", "FORBIDDEN")]
+        for k, n, m in hits:
+            g.refuse("SWITCHES", "%s %s: %s" % (k, n, m))
+        if not hits:
+            g.log("SWITCHES", "ok", "no conflict or combination forbidden in context %s" % CONTEXT)
+
+def check_manifest(g, bins, manifests):
+    for b in bins:
+        cands = list(manifests) or [os.path.join(os.path.dirname(os.path.abspath(b)), "labfarm.manifest.json")]
+        found = False
+        for mf in cands:
+            try:
+                m = mpk_manifest.load(mf)
+            except (OSError, ValueError) as e:
+                if manifests:
+                    g.refuse("MANIFEST", "manifest %s unreadable: %s" % (mf, e))
+                continue
+            root = os.path.dirname(os.path.abspath(mf))
+            if not mpk_manifest.covers(m, root, b):
+                continue
+            found = True
+            bad = mpk_manifest.verify(m, root)
+            if bad:
+                g.refuse("MANIFEST", "copy of build %s does not match its manifest %s: %s" % (m.get("build"), mf, "; ".join(bad[:3])))
+            else:
+                g.log("MANIFEST", "ok", "%s: build %s from %s, %d files re-hashed equal" % (b, m.get("build"), m.get("host"), len(m["files"])))
+        if not found:
+            g.refuse("MANIFEST", "%s is in no verified manifest (%s): sync it with labfarm build --artefact or labfarm verify" % (b, ", ".join(cands)))
+
+def extra_check(g, bins, pairs):
+    if not EXTRA:
+        return
+    tmpdir = os.path.join(H, "tmp")
+    os.makedirs(tmpdir, exist_ok=True)
+    vf = os.path.join(tmpdir, "fresh-vars.%d" % os.getpid())
+    with open(vf, "w") as f:
+        f.write("".join("%s=%s\n" % (n, "" if v is None else v) for n, v in pairs))
+    try:
+        r = subprocess.run(shlex.split(EXTRA) + list(bins), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, FRESH_VARS=vf), timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        g.refuse("EXTRA", "extra_check could not run: %s" % e); return
+    finally:
+        try:
+            os.replace(vf, vf + ".done")     # no deletion: the next run overwrites it
+        except OSError:
+            pass
+    msg = (r.stdout.strip().splitlines() or [""])[0]
+    if r.returncode:
+        g.refuse("EXTRA", msg or "extra_check exited %d" % r.returncode)
+    else:
+        g.log("EXTRA", "ok", msg or "extra_check passed")
+
+def grant(argv):
+    check, job, reason, bglob, ttl, uses = None, None, None, "*", 3600, 1
+    i = 0
+    while i < len(argv):
+        a, v = argv[i], argv[i + 1] if i + 1 < len(argv) else None
+        if v is None:
+            print("runkit-fresh-gate: %s needs a value" % a, file=sys.stderr); return 2
+        if a == "--grant": check = v.upper()
+        elif a == "--job": job = v
+        elif a == "--reason": reason = v
+        elif a == "--bin-glob": bglob = v
+        elif a == "--ttl": ttl = int(v)
+        elif a == "--uses": uses = int(v)
+        else:
+            print("runkit-fresh-gate: unknown argument %s" % a, file=sys.stderr); return 2
+        i += 2
+    if check not in CHECKS or not job or not reason:
+        print("runkit-fresh-gate: --grant CHECK --job GLOB --reason TEXT (CHECK in %s)" % ",".join(CHECKS), file=sys.stderr); return 2
+    path, t = mpk_override.grant(OVERRIDES, check, job, reason, bglob, ttl, uses)
+    line = "%s job=%s check=%s GRANT token %s by %s uses=%d ttl=%ds bin=%s: %s" % (time.strftime("%F %T"), job, check, t["id"], t["by"], uses, ttl, bglob, reason)
+    try:
+        os.makedirs(os.path.dirname(LOG) or ".", exist_ok=True)
+        with open(LOG, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    print(path)
+    return 0
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__); return 2
+    if argv[0] == "--grant":
+        return grant(argv)
+    if argv[0] == "--register" and len(argv) == 3:
+        if git("cat-file", "-e", argv[2] + "^{commit}").returncode != 0:
+            print("runkit-fresh-gate: %s is not a commit in %s" % (argv[2], REPO), file=sys.stderr); return 2
+        os.makedirs(os.path.dirname(REGISTRY) or ".", exist_ok=True)
+        with open(REGISTRY, "a") as f:
+            f.write("%s\t%s\t%s\n" % (sha8(argv[1]), argv[2], os.path.abspath(argv[1])))
+        return 0
+    job, bins, cache, envs, confs, section, probe, probe_ok = "gate", [], None, [], [], None, False, set()
+    idents, logs, qfiles, manifests = [], [], [], []
+    dry = no_cache = no_env = wrap = inner_noenv = False
+    kind = os.environ.get("MPK_RUNKIT_JOB_KIND", "")
+    cmd = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            cmd = argv[i + 1:]; break
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        if a == "--job": job = nxt; i += 1
+        elif a == "--bin": bins.append(nxt); i += 1
+        elif a == "--cache": cache = nxt; i += 1
+        elif a == "--identity": idents.append(nxt); i += 1
+        elif a == "--env": envs.append(nxt); i += 1
+        elif a == "--config": confs.append(nxt); i += 1
+        elif a in ("--section", "--console"): section = nxt; i += 1
+        elif a == "--log": logs.append(nxt); i += 1
+        elif a == "--queue-file": qfiles.append(nxt); i += 1
+        elif a == "--manifest": manifests.append(nxt); i += 1
+        elif a == "--kind": kind = nxt; i += 1
+        elif a == "--measure-ok": probe_ok |= MEASURE_OK
+        elif a == "--probe-ok": probe_ok |= {x for x in nxt.split(",") if x}; i += 1
+        elif a == "--probe": probe = True
+        elif a == "--dry": dry = True
+        elif a == "--no-cache": no_cache = True
+        elif a == "--no-env": no_env = True
+        elif a == "--wrap": wrap = True
+        elif a == "--no-env-wrap": inner_noenv = True
+        else:
+            print("runkit-fresh-gate: unknown argument %s" % a, file=sys.stderr); return 2
+        i += 1
+    if kind not in ("", "run", "tool"):
+        print("runkit-fresh-gate: --kind run|tool", file=sys.stderr); return 2
+    g = Gate(job, dry, logs)
+    if dry:
+        g.log("ALL", "info", "DRY: report only; nothing is decided, no token is spent")
+    for var in ("MPK_RUNKIT_FRESH_GATE", "MPK_RUNKIT_ALLOW_STALE"):
+        if os.environ.get(var):
+            g.log("ALL", "IGNORED", "%s=%s is retired: overrides are one-time tokens (runkit-fresh-gate --grant)" % (var, os.environ[var]))
+    if qfiles:
+        cols = [int(x) for x in str(cfg.get("gate", "queue_cols", "0,1,5,6")).split(",")]
+        rc_all, rows_seen = 0, 0
+        for qf in qfiles:
+            try:
+                rows = open(qf, encoding="utf8").read().splitlines()
+            except OSError as e:
+                g.refuse("LIST", "queue file %s: %s" % (qf, e)); continue
+            for k, l in enumerate(rows):
+                c = l.split("\t")
+                if k == 0 or len(c) <= max(cols) or c[0].startswith("#"):
+                    continue
+                rows_seen += 1
+                sub = ["--job", "%s/%s" % (job, c[cols[0]]), "--bin", c[cols[2]], "--env", c[cols[3]], "--no-env-wrap"]
+                sub += (["--dry"] if dry else []) + (["--probe"] if probe else [])
+                for f in confs:
+                    sub += ["--config", f, "--section", c[cols[1]]]
+                for f in logs:
+                    sub += ["--log", f]
+                for x in sorted(probe_ok):
+                    sub += ["--probe-ok", x]
+                rc_all |= main(sub)
+        if not rows_seen:
+            g.refuse("LIST", "queue file(s) %s hold no row: nothing was checked" % ",".join(qfiles))
+        return summary(g) or rc_all
+    if wrap and BIN_RE:
+        for t in cmd:
+            if re.search(BIN_RE, t) and os.path.isfile(t):
+                bins.append(t)
+    g.bins = list(bins)
+    if wrap and not bins:
+        head = " ".join(cmd)[:120]
+        marker = RUN_MARKERS and any(re.search(RUN_MARKERS, t) for t in cmd)
+        if kind == "tool" and not marker:
+            g.log("WRAP", "ok", "declared tool job (no program binary): %s" % head)
+        elif kind == "tool":
+            g.refuse("WRAP", "a job declared --kind tool runs the program (matches [gate] run_markers): name its binary: %s" % head)
+        elif not BIN_RE:
+            g.refuse("WRAP", "no [gate] bin_regex: a wrapped job cannot be checked; declare --kind tool for jobs that do not run the program: %s" % head)
+        else:
+            g.refuse("WRAP", "no binary matching [gate] bin_regex in the wrapped command; name it, or declare --kind tool (MPK_RUNKIT_JOB_KIND=tool) for a job that does not run the program: %s" % head)
+    if no_cache and (bins or idents):
+        g.refuse("CACHE", "--no-cache: the cache check may be skipped only with an override token (runkit-fresh-gate --grant CACHE)")
+    if no_env:
+        g.refuse("VARIABLES", "--no-env: the variable check may be skipped only with an override token (runkit-fresh-gate --grant VARIABLES)")
+    for f in idents:
+        ident = read_identity(f)
+        if ident is None:
+            return 3
+        check_identity(g, ident, None if no_cache else cache)
+        if not no_env:
+            check_vars(g, [(k, v) for k, v in ident.get("switches", {}).items()], probe, probe_ok)
+    for b in bins:
+        check_binary(g, b)
+        if no_cache:
+            continue
+        if cache:
+            check_cache(g, b, cache)
+        elif cfg.get("cache", "key_cmd"):
+            try:
+                code, d, msg = rc.lookup(b)
+            except (rc.KeyError_, FileNotFoundError) as e:
+                g.refuse("CACHE", "cannot derive the cache keys of %s: %s" % (b, e)); continue
+            if code == 0:
+                check_cache(g, b, d, "registry")
+            else:
+                g.refuse("CACHE", (msg or "no canonical cache registered for %s" % b) + " (runkit-cache for)")
+        else:
+            g.refuse("CACHE", "no --cache and no [cache] key_cmd: the cache of %s cannot be checked" % b)
+    if bins and (manifests or MANIFEST_REQUIRED):
+        check_manifest(g, bins, manifests)
+    names = []
+    if not no_env:
+        for e in envs:
+            names += pairs_in(e)
+        names += pairs_in(" ".join(cmd))
+        for conf in confs:
+            try:
+                names += config_pairs(conf, section)
+            except OSError:
+                g.refuse("VARIABLES", "cannot read config file %s" % conf)
+        if wrap and not inner_noenv:
+            names += [(k, v) for k, v in os.environ.items() if re.fullmatch(re.escape(PREFIX) + r"[A-Z0-9_]+", k)]
+        if names or bins or idents or envs or confs:
+            check_vars(g, names, probe, probe_ok)
+    if names or bins:
+        extra_check(g, bins, names)
+    if not (bins or idents or names or wrap or envs or confs):
+        g.refuse("ALL", "nothing to check (no --bin, --identity, --env, --config or --wrap): a gate that checked nothing proves nothing")
+    return summary(g)
+
+def summary(g):
+    n = len(g.refusals)
+    word = "PASS" if not n else ("WOULD-REFUSE" if g.dry else "REFUSED")
+    print("FRESH-GATE verdict=%s refusals=%d overrides=%d job=%s%s" % (word, n, g.overrides, g.job, " dry=1 (report only)" if g.dry else ""))
+    if n and not g.dry:
+        print("runkit-fresh-gate: REFUSED (%d): not running" % n, file=sys.stderr)
+        return 78
+    return 0
+
+sys.exit(main(sys.argv[1:]))

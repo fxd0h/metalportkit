@@ -1,0 +1,46 @@
+---
+name: measure-honestly
+description: Use before and after any benchmark, A/B comparison, speed claim or "no difference" claim. Covers a quiet machine, the freshness gate, noise measured from N runs of the unchanged program, and when one run per arm is enough. Built around the runkit tools.
+---
+
+# Measure honestly (runkit)
+
+## Before a run
+1. Quiet machine: no build, test or copy is running. Use `runkit-heavy-wait` before a measured run, and send builds
+   through `runkit-heavy` so they wait for measured runs. `runkit-contention run -- CMD` says CLEAN or CONTENDED;
+   a CONTENDED run is void, not "a bit noisy".
+2. Fresh gate: `runkit-fresh-gate --bin BINARY --cache DIR --env "..."` (exit 78 = refuse). The binary must contain
+   every required fix, the cache must belong to the binary's key, and every environment variable must be a known,
+   live switch. Never override the gate to "just see".
+3. Write down the expected result and what each outcome decides, before running.
+
+## Noise
+- Run the unchanged program N times (N >= 3, more if it is cheap) and keep the spread. A difference smaller than
+  that spread is not a result. `runkit-compare` and `runkit-speed-gate` apply this; use them, do not eyeball logs.
+- A pass regresses only if it moves by more than an absolute floor in ms, a floor in percent, and the reference's
+  own spread.
+- One run per arm is enough when the gap is large against the spread. Repeat (n=3, interleaved) only when the gap is
+  under about 3 percent. Interleave arms (A B A B) so slow drift hits both.
+
+## After a run
+- Validate the run: the switch was effective (a counter or log line shows the changed behaviour in the first
+  seconds), the scene was the intended one, the process exited normally. A run that cannot show these proves
+  nothing; do not report its numbers.
+- Report every number with: n, binary id, scene, machine, CONTENDED yes or no, and metric definition.
+- Numbers come from tools, not from hand-read logs.
+
+## Mistakes and the rule each left
+- Mistake: a build started in the middle of a timing run. Rule: builds go through the heavy queue; the measured
+  run waits on the lock first.
+- Mistake: results taken with an old binary after a rebuild nobody noticed. Rule: the freshness gate runs before
+  every measured run, not when someone remembers.
+- Mistake: an environment variable that no longer did anything was "tested" for a day. Rule: the gate refuses
+  unknown and dead variables; and the effect is checked in the run's first seconds.
+- Mistake: a stale cache made the first minutes of a run slow and the arm look worse. Rule: the cache is keyed;
+  a cache from another key is refused; a cold cache is warmed once, outside the timing.
+- Mistake: "no difference" from one run each. Rule: noise first, then the claim; "within noise (spread X, n=N)"
+  is the honest wording.
+- Mistake: a hung job held a lock for hours. Rule: every heavy job has a wall-clock limit that kills the whole
+  process group (`runkit-heavy --timeout`), and long jobs run under `runkit-guard`.
+- Mistake: numbers quoted without where they came from. Rule: provenance with every number: live, bench,
+  replay or estimate, and n.

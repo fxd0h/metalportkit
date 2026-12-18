@@ -1,0 +1,54 @@
+name: ci
+on:
+  push:
+  pull_request:
+env:
+  MPK_TEST_REQUIRE: "1"   # a skipped test fails CI (tools/lib/mpk_verdict.py)
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: a failing step in a pipe fails the job
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: python dependencies (a failed install fails the job)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet numpy zstandard
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: cargo build --workspace --release
+      - run: cargo test --workspace --release --no-fail-fast
+      - name: tests in debug (overflow checks, slower timing)
+        run: cargo test --workspace --no-fail-fast
+      - name: runkit selftest
+        run: bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
+      - name: labfarm selftest
+        run: bash tools/labfarm/test/selftest.sh | tee target/selftest-labfarm.log
+      - name: installer under dash with no tty
+        run: bash tools/test-install-dash.sh
+      - name: scripts must not wait on command lines (runkit doctor)
+        run: tools/runkit/bin/runkit doctor --scripts tools install.sh .github
+      - name: tools selftest
+        run: bash tools/selftest.sh | tee target/selftest-tools.log
+      - name: architecture rules (ARCHITECTURE.md)
+        run: tools/arch-check/arch-check
+      - name: selftest counts (one source - the summary line each selftest prints)
+        if: always()
+        run: grep -h -E '^(runkit|labfarm|tools) selftest:' target/selftest-*.log | tee -a "$GITHUB_STEP_SUMMARY"
+  msrv:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85   # keep equal to workspace rust-version (arch-check reads it)
+      - run: cargo build --workspace --release
+  linux:
+    # Platform-neutral crates must build and test on Linux (ARCHITECTURE.md 3.8). Blocking.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --workspace --release
+      - run: cargo test --workspace --release
+      - run: tools/arch-check/arch-check

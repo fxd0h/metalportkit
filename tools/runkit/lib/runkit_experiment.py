@@ -1,0 +1,1066 @@
+"""The experiment engine: an arms table -> runs under one lock -> a verdict with provenance. Stdlib only, Python >= 3.9.
+
+Everything project-specific comes from an ADAPTER file (JSON, format `runkit.experiment-adapter` 1): how to launch the
+program, where its log is, which log lines are samples, which event means the world is ready, which sample fields
+fingerprint the scene, how to flip a switch in a running program, how to stop it. The engine knows no program.
+
+Per experiment: static switch check of every arm (lib/runkit_switchreg.py; a finding = the arm is VOID, nothing runs),
+mode choice (in-run A/B through the control channel when every differing switch is live and not cache-affecting,
+else ABAB across runs), one lock for the whole experiment, then per run: disk budget, quiet-machine gate, launch,
+world-ready anchor, effect counters by a deadline (0 = VOID, the run is stopped early), scene fingerprint + label,
+the window metric with its coverage, an evidence bundle; at the end the decision (lib/runkit_decide.py) inside one
+label only, written as verdict.json. Formats: docs in tools/runkit/README.md ("runkit-experiment").
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import mpk_digest  # noqa: E402
+import runkit_app as A  # noqa: E402
+import runkit_decide as D  # noqa: E402
+import runkit_switchreg as R  # noqa: E402
+
+ADAPTER_FORMAT = "runkit.experiment-adapter"
+VERDICT_FORMAT = "runkit.experiment-verdict"
+RUN_FORMAT = "runkit.experiment-run"
+ARMS_MAGIC = "# runkit.arms 1"
+
+DEFAULTS = {
+    "context": "measure",
+    "env_mode": "both",                 # file: only {env_file}; process: only the process environment; both
+    "log": "{run_dir}/launcher.out",
+    "samples": {"regex": r"\bt=([0-9.]+)\s+(.*)$", "kv": r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)"},
+    "strip_ansi": True,
+    "metric": {"field": "frame_ms", "unit": "ms"},
+    "window": {"start_s": 20.0, "end_s": 80.0},
+    "world_timeout_s": 300.0,
+    "effect_deadline_s": 20.0,
+    "fingerprint": [],
+    "labels": [],
+    "poll_s": 0.5,
+    "max_run_s": 900.0,
+    "stop_grace_s": 120.0,
+    "stop_cmd_timeout_s": 60.0,         # bound of the adapter's stop command; a timeout does NOT end the series (see _stop)
+    "stop_escalate_wait_s": 120.0,      # after a stop-command timeout: how long the app pid(s) get to exit on their own
+    "min_coverage": 0.8,
+    "lock": {"path": "", "wait_s": 3600.0},
+    "app": {"exe": [], "pid_files": []},  # how to tell the application runs: process names (pgrep -x), pid files
+    "quiet": {"window_s": 0.0, "interval_s": 5.0, "gpu_max": None, "cpu_max": None, "max_wait_s": 600.0,
+              "probe_argv": None},
+    "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
+    "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
+    "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
+    "control": None,                    # {"argv": [... "{assign}" ...], "ok_regex": "..."}
+    "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
+    "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
+    "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
+    "extends": None,                    # (file level only) path of the adapter this one overlays
+    "app_run_dir_regex": None,          # a group in the launcher output naming the program's own run directory
+    "binary_names": None,               # {"prefixes": ["APP_"]}: names in the binary must all be in the registry
+    "registry_source": None,            # the file a person edits for effects/overrides (when the registry is generated)
+    "registry_hint": "add the switch to the registry (runkit-switches sync), then check again",
+}
+REGISTRY_KINDS = ("UNKNOWN", "UNREGISTERED", "UNDOCUMENTED")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class EngineError(Exception):
+    def __init__(self, msg, code=2):
+        Exception.__init__(self, msg)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------------------------- inputs
+def _merge(d, over):
+    out = dict(d)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _read_adapter(path, chain):
+    """One adapter file; 'extends' (path, relative to this file) names the adapter it overlays: dicts merge key by key, every
+    other value (lists, scalars) of the overlay replaces the base. _dir is the directory of the file that defines 'launch'
+    (so {adapter_dir} keeps meaning the launcher's own folder); 'registry' is made absolute at the level that sets it."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if path in chain:
+        raise EngineError("adapter %s: extends loop (%s)" % (path, " -> ".join(chain + [path])), 3)
+    try:
+        a = json.load(open(path))
+    except (OSError, ValueError) as x:
+        raise EngineError("adapter %s: %s" % (path, x), 3)
+    if a.get("format") != ADAPTER_FORMAT or a.get("version") != 1:
+        raise EngineError("adapter %s: want format %s version 1" % (path, ADAPTER_FORMAT), 3)
+    here = os.path.dirname(path)
+    if a.get("registry"):
+        a["registry"] = os.path.join(here, os.path.expanduser(a["registry"]))
+    if a.get("launch"):
+        a["_dir"] = here
+    base = a.pop("extends", None)
+    chain_paths = []
+    if base:
+        if not isinstance(base, str):
+            raise EngineError("adapter %s: extends is one path" % path, 3)
+        b = _read_adapter(os.path.join(here, os.path.expanduser(base)), chain + [path])
+        chain_paths = [b["_path"]] + b.get("_extends", [])
+        keep = {k: a[k] for k in ("_dir",) if k in a}
+        a = _merge(b, a)
+        a.update(keep)
+    a["_path"] = path
+    a["_extends"] = chain_paths
+    return a
+
+
+def load_adapter(path):
+    a = _read_adapter(path, [])
+    if not a.get("launch"):
+        raise EngineError("adapter %s: no launch argv" % path, 2)
+    if (a.get("lock") or {}).get("busy_regex"):
+        raise EngineError("adapter %s: lock.busy_regex is retired (command-line matching finds its own waiters): "
+                          "use \"app\": {\"exe\": [process names], \"pid_files\": [...]}" % path, 2)
+    return _merge(DEFAULTS, a)
+
+
+ARM_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+ARM_COLUMNS = ("label", "env", "binary", "note")
+
+
+def load_arms(path):
+    """# runkit.arms 1, header 'label env [binary] [note]'; env = space-separated VAR=VAL ('-' = none). Row 1 = base.
+    Rows are split on TAB only: an empty column stays empty (never collapsed). A row with more columns than the header,
+    an unknown column, a label that is not a plain word, an env word that is not NAME=VALUE, or a binary column that holds
+    an assignment is an error naming the line."""
+    lines = open(path).read().splitlines()
+    if not lines or lines[0].strip() != ARMS_MAGIC:
+        raise EngineError("arms %s: first line must be '%s'" % (path, ARMS_MAGIC), 3)
+    body = [(n + 2, l) for n, l in enumerate(lines[1:]) if l.strip() and not l.startswith("#")]
+    if not body:
+        raise EngineError("arms %s: no header" % path, 3)
+    hdr = [h.strip() for h in body[0][1].split("\t")]
+    if "label" not in hdr or "env" not in hdr or [h for h in hdr if h not in ARM_COLUMNS]:
+        raise EngineError("arms %s line %d: header must hold label and env (optional binary, note), got %s"
+                          % (path, body[0][0], hdr), 3)
+    arms = []
+    for n, l in body[1:]:
+        cols = l.split("\t")
+        if len(cols) > len(hdr):
+            raise EngineError("arms %s line %d: %d columns, the header has %d (a TAB inside a value, or a column added by "
+                              "hand): %r" % (path, n, len(cols), len(hdr), l[:120]), 3)
+        r = dict(zip(hdr, cols + [""] * len(hdr)))
+        label = r["label"].strip()
+        if not ARM_LABEL.match(label):
+            raise EngineError("arms %s line %d: label %r is not a plain word (letters, digits, . _ + -)" % (path, n, label), 3)
+        env = {}
+        for x in r["env"].split():
+            if x == "-":
+                continue
+            k, eq, v = x.partition("=")
+            if not eq or not ENV_NAME.match(k):
+                raise EngineError("arms %s line %d: bad assignment %r (want NAME=VALUE or '-')" % (path, n, x), 3)
+            env[k] = v
+        binary = r.get("binary", "").strip()
+        if "=" in binary.split("/")[0]:
+            raise EngineError("arms %s line %d: the binary column holds %r (a shifted column?)" % (path, n, binary), 3)
+        arms.append({"label": label, "env": env, "binary": binary or None, "note": r.get("note", "").strip()})
+    if len(arms) < 2:
+        raise EngineError("arms %s: need a base and at least one candidate" % path, 2)
+    if len({a["label"] for a in arms}) != len(arms):
+        raise EngineError("arms %s: labels must be unique" % path, 2)
+    return arms
+
+
+def sha16(path):
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()[:16]
+
+
+def env_hash(env):
+    return mpk_digest.digest128("".join("%s=%s\n" % kv for kv in sorted(env.items())).encode())[:16]
+
+
+def expand(argv, ctx):
+    """Template expansion: '{key}' from ctx; an element exactly '{overrides...}' becomes one argv item per VAR=VAL."""
+    out = []
+    for x in argv:
+        if x == "{overrides...}":
+            out.extend("%s=%s" % kv for kv in sorted(ctx.get("_overrides", {}).items()))
+            continue
+        out.append(re.sub(r"\{([a-z_]+)\}", lambda m: str(ctx.get(m.group(1), m.group(0))), x))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- samples
+class Tail:
+    """Follows a growing log file; keeps every line with its arrival time (engine clock) and parses samples."""
+
+    def __init__(self, path, adapter):
+        self.path, self.a = path, adapter
+        self.pos, self.buf = 0, ""
+        self.lines = []          # (arrival, app_t_at_arrival, text)
+        self.samples = []        # dicts: t, _arrival, fields
+        self.rx = re.compile(adapter["samples"]["regex"])
+        self.kv = re.compile(adapter["samples"]["kv"])
+
+    def poll(self, now=None):
+        now = time.time() if now is None else now
+        if not os.path.isfile(self.path):
+            return 0
+        with open(self.path, "r", errors="replace") as f:
+            f.seek(self.pos)
+            data = f.read()
+            self.pos = f.tell()
+        if not data:
+            return 0
+        data = self.buf + data
+        parts = data.split("\n")
+        self.buf = parts.pop()
+        for ln in parts:
+            self.add(ln, now)
+        return len(parts)
+
+    def add(self, ln, now):
+        if self.a.get("strip_ansi", True):
+            ln = ANSI.sub("", ln)
+        m = self.rx.search(ln)
+        if m:
+            s = {"t": float(m.group(1)), "_arrival": now}
+            for k, v in self.kv.findall(m.group(2)):
+                s[k] = v
+            self.samples.append(s)
+        self.lines.append((now, self.app_t(), ln))
+
+    def flush(self, now=None):
+        if self.buf:
+            self.add(self.buf, time.time() if now is None else now)
+            self.buf = ""
+
+    def app_t(self, now=None):
+        """The program's clock now: the last sample time plus the engine time since it arrived."""
+        if not self.samples:
+            return None
+        s = self.samples[-1]
+        return s["t"] + ((now - s["_arrival"]) if now is not None else 0.0)
+
+
+def parse_log_file(path, adapter):
+    """Offline: a finished log without arrival times (a line's app time = the last sample before it)."""
+    t = Tail(path, adapter)
+    t.poll(now=0.0)
+    t.flush(now=0.0)
+    return t
+
+
+def world_t(tail, spec):
+    """'stat:FIELD>N [xK]' (the first of K consecutive samples satisfying it, K default 1) or 'log:REGEX' (the app time
+    of the first matching line)."""
+    if not spec:
+        return tail.samples[0]["t"] if tail.samples else None
+    kind, _, rest = spec.partition(":")
+    if kind == "stat":
+        m = re.match(r"^([A-Za-z0-9_]+)\s*(>=|>|=)\s*(-?[0-9.]+)(?:\s+x([0-9]+))?$", rest)
+        if not m:
+            raise EngineError("bad world_ready %r (stat:FIELD>N [xK])" % spec)
+        f, op, v, k = m.group(1), m.group(2), float(m.group(3)), int(m.group(4) or 1)
+        run = []
+        for s in tail.samples:
+            x = R.num(s.get(f))
+            if x is not None and ((op == ">" and x > v) or (op == ">=" and x >= v) or (op == "=" and x == v)):
+                run.append(s["t"])
+                if len(run) >= k:
+                    return run[0]
+            else:
+                run = []
+        return None
+    if kind == "log":
+        rx = re.compile(rest)
+        for _, at, ln in tail.lines:
+            if rx.search(ln):
+                return at if at is not None else (tail.samples[0]["t"] if tail.samples else 0.0)
+        return None
+    raise EngineError("bad world_ready kind %r (stat:, log:)" % spec)
+
+
+def cut(samples, t0, t1):
+    return [s for s in samples if t0 <= s["t"] < t1]
+
+
+def sample_period(samples):
+    ts = [s["t"] for s in samples]
+    ds = sorted(b - a for a, b in zip(ts, ts[1:]) if b > a)
+    return D.median(ds) if ds else None
+
+
+def window_metric(samples, t0, t1, field, all_samples=None):
+    w = [R.num(s.get(field)) for s in cut(samples, t0, t1)]
+    w = [x for x in w if x is not None]
+    per = sample_period(all_samples or samples)
+    exp = ((t1 - t0) / per) if per else 0
+    cov = min(1.0, len(w) / exp) if exp else 0.0
+    return {"value": D.median(w) if w else None, "n": len(w), "coverage": round(cov, 3),
+            "window": [round(t0, 3), round(t1, 3)]}
+
+
+def at_value(samples, field, t):
+    for s in samples:
+        if s["t"] >= t and R.num(s.get(field)) is not None:
+            return R.num(s.get(field))
+    return None
+
+
+def fingerprint(samples, world, adapter, at_override=None):
+    metrics = {}
+    for f in adapter.get("fingerprint", []):
+        at = world + (f.get("at_s", 0.0) if at_override is None else at_override)
+        metrics[f["name"]] = at_value(samples, f["field"], at)
+    return metrics, label_of(metrics, adapter)
+
+
+def label_of(metrics, adapter):
+    if any(v is None for v in metrics.values()) or not adapter.get("labels"):
+        return "unknown"
+    reg = R.Registry([], 2)
+    env = {k: repr(float(v)) for k, v in metrics.items()}
+    for l in adapter["labels"]:
+        if reg.holds(l["when"], env):
+            return l["label"]
+    return "unknown"
+
+
+def effects(registry, names, env, samples, lines):
+    out = []
+    for n, spec in registry.effects_of(names, env):
+        v, ok, how = R.eval_effect(spec, samples, lines)
+        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- machine gates
+def app_of(a, ctx=None):
+    """(exes, pid_files) of the application from the adapter's "app" table."""
+    ap = a.get("app") or {}
+    pf = [expand([x], ctx or {"adapter_dir": a["_dir"]})[0] for x in ap.get("pid_files", [])]
+    return list(ap.get("exe", [])), pf
+
+
+def quiet_gate(a, log):
+    exes, pf = app_of(a)
+    q = dict(a["quiet"])
+    if q.get("probe_argv"):
+        q["probe_argv"] = expand(q["probe_argv"], {"adapter_dir": a["_dir"]})
+    try:
+        return A.quiet(q, exes, pf, log)
+    except A.Busy as x:
+        raise EngineError(str(x), 75)
+
+
+def du(path):
+    tot = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                tot += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return tot
+
+
+def disk_gate(a, out, app_dirs):
+    d = a["disk"]
+    GB = 1024.0 ** 3
+    info = {}
+    for p in [out] + [os.path.expanduser(x) for x in d.get("paths", [])]:
+        if os.path.exists(p):
+            free = shutil.disk_usage(p).free / GB
+            info[p] = round(free, 1)
+            if d.get("min_free_gb") and free < float(d["min_free_gb"]):
+                raise EngineError("disk budget: %s has %.1f GB free < %s" % (p, free, d["min_free_gb"]), 78)
+    used = (du(out) + sum(du(x) for x in app_dirs if x and os.path.isdir(x))) / GB
+    info["experiment_gb"] = round(used, 3)
+    if d.get("max_total_gb") and used > float(d["max_total_gb"]):
+        raise EngineError("disk budget: the experiment holds %.2f GB > %s" % (used, d["max_total_gb"]), 78)
+    return info
+
+
+# ---------------------------------------------------------------------------------------------- the engine
+class Engine:
+    def __init__(self, adapter, arms, out, binary=None, base_env=None, mode="auto", repeats=None, echo=True):
+        self.a, self.arms, self.out = adapter, arms, os.path.abspath(out)
+        self.binary, self.base_env = binary, dict(base_env or {})
+        self.mode_req, self.repeats, self.echo = mode, repeats, echo
+        self.registry = R.load(adapter["registry"]) if adapter.get("registry") else R.Registry([], 2)
+        os.makedirs(self.out, exist_ok=True)
+        self.logf = open(os.path.join(self.out, "engine.log"), "a")
+        self.app_dirs = []
+
+    def log(self, msg):
+        line = "%s %s" % (time.strftime("%T"), msg)
+        self.logf.write(line + "\n")
+        self.logf.flush()
+        if self.echo:
+            print(line, flush=True)
+
+    def arm_env(self, arm):
+        e = dict(self.base_env)
+        e.update(arm["env"])
+        return e
+
+    @staticmethod
+    def env_text(env):
+        """THE env file text: one NAME=VALUE per line, sorted. Launch, preflight, prebake and `runkit-experiment env` all use it."""
+        return "".join("%s=%s\n" % kv for kv in sorted(env.items()))
+
+    def write_env_file(self, path, arm):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(self.env_text(self.arm_env(arm)))
+        return path
+
+    def arm_ctx(self, arm, env_file, **more):
+        c = {"label": arm["label"], "binary": arm["binary"] or self.binary or "", "env_file": env_file,
+             "adapter_dir": self.a["_dir"], "out": self.out, "_overrides": arm["env"]}
+        c.update(more)
+        return c
+
+    def preflight_arm(self, arm, env_file=None):
+        """Run the adapter's preflight for this arm with its exact env file. Returns (ok, text)."""
+        env_file = self.write_env_file(env_file or os.path.join(self.out, "preflight-%s.env" % arm["label"]), arm)
+        b = arm["binary"] or self.binary
+        if not b or not os.path.isfile(b):
+            return False, "binary %s does not exist (give --binary or a binary column)" % (b or "(none)")
+        try:
+            r = subprocess.run(expand(self.a["preflight"]["argv"], self.arm_ctx(arm, env_file)), capture_output=True,
+                               text=True, timeout=float(self.a["preflight"].get("timeout_s", 300)))
+        except (OSError, subprocess.TimeoutExpired) as x:
+            return False, "preflight did not run: %s" % x
+        return r.returncode == 0, (r.stdout + r.stderr).strip()[-300:]
+
+    def prebake_arm(self, arm):
+        """The adapter's prebake hook for one arm (exact env file); True when it exited 0."""
+        pb = self.a["prebake"]
+        env_file = self.write_env_file(os.path.join(self.out, "prebake-%s.env" % arm["label"]), arm)
+        ctx = self.arm_ctx(arm, env_file)
+        penv = dict(os.environ)
+        for k, v in (pb.get("env") or {}).items():
+            penv[k] = expand([v], ctx)[0]
+        argv = expand(pb["argv"], ctx)
+        self.log("PREBAKE %s: %s" % (arm["label"], " ".join(argv)))
+        logp = os.path.join(self.out, "prebake-%s.out" % arm["label"])
+        try:
+            with open(logp, "w") as lf:
+                r = subprocess.run(argv, env=penv, stdout=lf, stderr=subprocess.STDOUT, timeout=float(pb.get("timeout_s", 14400)))
+            rc = r.returncode
+        except (OSError, subprocess.TimeoutExpired) as x:
+            self.log("PREBAKE %s did not finish: %s" % (arm["label"], x))
+            return False
+        self.log("PREBAKE %s rc=%d (log %s)" % (arm["label"], rc, logp))
+        return rc == 0
+
+    def preflight_targets(self, mode):
+        """Arms whose cache stamp matters: every arm in ABAB, only the base in-run (the candidate is a live flip)."""
+        return self.arms if mode == "abab" else self.arms[:1]
+
+    def differing(self):
+        base = self.arms[0]
+        names = set()
+        for arm in self.arms[1:]:
+            for n in set(arm["env"]) | set(base["env"]):
+                if self.arm_env(arm).get(n) != self.arm_env(base).get(n):
+                    names.add(n)
+        return sorted(names)
+
+    # -------------------------------------------------------------- static checks and mode
+    def plan(self, probe=True):
+        ctx = self.a["context"]
+        hint = self.a.get("registry_hint")
+        prefixes = tuple((self.a.get("binary_names") or {}).get("prefixes") or ())
+        gaps = []
+        for b in sorted({x["binary"] or self.binary for x in self.arms} - {None}):
+            if prefixes and os.path.isfile(b):
+                gaps += [(n, b) for n in R.binary_gaps(self.registry, b, prefixes)]
+        arms, warnings = [], []
+        for arm in self.arms:
+            env = self.arm_env(arm)
+            f = self.registry.check_arm(env, ctx, touched=list(arm["env"]))
+            named = {n for _, n, _ in f}
+            for n in sorted(env):
+                if prefixes and n.startswith(prefixes) and n not in self.registry and n not in named:
+                    f.append(("UNKNOWN", n, "set in the launch environment, not in the switch registry: " + hint))
+                s = self.registry.get(n)
+                if s is not None and s.status == "UNDOCUMENTED" and s.on(env):
+                    f.append(("UNDOCUMENTED", n, "set, but the registry knows it only from the binary (no ledger row, no "
+                                                 "effect counter): " + hint))
+            for n, b in gaps:
+                f.append(("UNREGISTERED", n, "in the binary %s, not in the switch registry: %s" % (os.path.basename(b), hint)))
+            for n in arm["env"]:
+                s = self.registry.get(n)
+                if s is not None and s.on(env) and not s.effects:
+                    where = s.reader or s.source
+                    warnings.append("%s %s: no effect counter (the arm cannot prove the switch acted): add a counter where it "
+                                    "is read, %s, then its effects cell (stat:FIELD / delta:FIELD / log:REGEX) in %s"
+                                    % (arm["label"], n, where or "reader unknown (runkit-switches inventory --src finds it)",
+                                       self.a.get("registry_source") or self.a.get("registry") or "the registry"))
+            arms.append({"label": arm["label"], "env": arm["env"], "env_hash": env_hash(env),
+                         "binary": arm["binary"] or self.binary, "binary_sha": sha16(arm["binary"] or self.binary),
+                         "findings": [{"kind": k, "switch": n, "why": m} for k, n, m in f],
+                         "void": bool(f)})
+        diff = self.differing()
+        why_not = []
+        if not self.a.get("control"):
+            why_not.append("the adapter has no control channel")
+        for n in diff:
+            s = self.registry.get(n)
+            if s is None:
+                why_not.append("%s is not in the registry" % n)
+            else:
+                if not s.live:
+                    why_not.append("%s is not live (no control-channel flip)" % n)
+                if s.cache_affecting:
+                    why_not.append("%s is cache-affecting (cache_class=%s)" % (n, s.cache_class))
+        if len({a["binary_sha"] for a in arms}) > 1:
+            why_not.append("the arms use different binaries")
+        if len(self.arms) != 2:
+            why_not.append("in-run A/B takes exactly two arms")
+        mode = self.mode_req
+        if mode == "auto":
+            mode = "inrun" if not why_not else "abab"
+        elif mode == "inrun" and why_not:
+            raise EngineError("in-run A/B refused: " + "; ".join(why_not), 2)
+        cache_diff = [n for n in diff if self.registry.get(n) is None or self.registry.get(n).cache_affecting]
+        if mode == "abab" and cache_diff and not self.a.get("preflight"):
+            for x in arms[1:]:
+                x["findings"].append({"kind": "CACHE", "switch": ",".join(cache_diff),
+                                      "why": "cache-affecting switch differs and the adapter has no preflight: "
+                                             "the arm would compile live"})
+                x["void"] = True
+        notes = []
+        if self.a.get("preflight") and probe:
+            for arm in self.preflight_targets(mode):
+                x = next(p for p in arms if p["label"] == arm["label"])
+                ok, txt = self.preflight_arm(arm)          # also for an arm already VOID: every problem is reported at once
+                self.log("PREFLIGHT %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
+                if ok:
+                    continue
+                if self.a.get("prebake") and not txt.startswith("binary "):
+                    notes.append("%s: preflight failed (%s); the prebake hook will run under the lock" % (arm["label"], txt[-160:]))
+                else:
+                    x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
+                    x["void"] = True
+        return {"mode": mode, "inrun_refused": why_not, "warnings": warnings, "notes": notes, "registry_hint": hint,
+                "registry_findings": any(fi["kind"] in REGISTRY_KINDS for x in arms for fi in x["findings"]), "differing": diff, "cache_affecting_differing": cache_diff,
+                "arms": arms, "context": ctx}
+
+    # -------------------------------------------------------------- one launch
+    def _launch(self, run_dir, arm, env):
+        os.makedirs(run_dir, exist_ok=True)
+        envf = os.path.join(run_dir, "arm.env")
+        with open(envf, "w") as f:
+            f.write(self.env_text(env))
+        ctx = {"run_dir": run_dir, "label": arm["label"], "binary": arm["binary"] or self.binary or "",
+               "env_file": envf, "adapter_dir": self.a["_dir"], "out": self.out, "_overrides": arm["env"]}
+        argv = expand(self.a["launch"], ctx)
+        penv = dict(os.environ)
+        if self.a["env_mode"] in ("process", "both"):
+            penv.update(env)
+        with open(os.path.join(run_dir, "launch.json"), "w") as f:
+            json.dump({"argv": argv, "env_file": envf, "env_mode": self.a["env_mode"], "cwd": run_dir}, f, indent=1)
+        with open(os.path.join(run_dir, "reproduce.sh"), "w") as f:
+            f.write("#!/bin/bash\n# one command: this arm's launch, same env file and argv (runkit-experiment)\n")
+            f.write("cd %s && %s %s\n" % (sh(run_dir), "env $(grep -v '^#' %s | xargs)" % sh(envf)
+                                          if self.a["env_mode"] != "file" else "", " ".join(sh(x) for x in argv)))
+        out = open(os.path.join(run_dir, "launcher.out"), "w")
+        p = subprocess.Popen(argv, env=penv, stdout=out, stderr=subprocess.STDOUT, cwd=run_dir, start_new_session=True)
+        return p, ctx
+
+    def _stop(self, p, ctx):
+        """Stop one launch. Returns (exit code, notes); notes is non-empty when the stop needed escalation, and the run is then
+        VOID. A stop command that exceeds its bound never raises: wait (longer) for the app pid(s) to exit, then SIGTERM, then
+        SIGKILL them by pid (never by name pattern), then the launcher's process group; the series continues."""
+        notes = []
+        if p.poll() is not None:
+            return p.returncode, notes
+        timed_out = False
+        if self.a.get("stop"):
+            to = float(self.a.get("stop_cmd_timeout_s", 60))
+            try:
+                subprocess.run(expand(self.a["stop"]["argv"], ctx), capture_output=True, text=True, timeout=to)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                notes.append("stop command exceeded %gs" % to)
+            except OSError as e:
+                timed_out = True
+                notes.append("stop command failed: %s" % e)
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        if timed_out:
+            exes, pf = app_of(self.a)
+            pids = [x[0] for x in A.running(exes, pf)] if (exes or pf) else []
+            t_end = time.time() + float(self.a.get("stop_escalate_wait_s", 120))
+            while pids and time.time() < t_end:
+                time.sleep(min(1.0, float(self.a.get("poll_s", 0.5))))
+                pids = [q for q in pids if A.alive(q)]
+            for sig, wait_s in ((signal.SIGTERM, 15.0), (signal.SIGKILL, 5.0)):
+                if not pids:
+                    break
+                for q in pids:
+                    try:
+                        os.kill(q, sig)
+                    except OSError:
+                        pass
+                    notes.append("app pid %d got %s" % (q, signal.Signals(sig).name))
+                t2 = time.time() + wait_s
+                while pids and time.time() < t2:
+                    time.sleep(0.5)
+                    pids = [q for q in pids if A.alive(q)]
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        try:
+            return p.wait(timeout=float(self.a["stop_grace_s"])), notes
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            notes.append("launcher did not exit in stop_grace_s: process group killed")
+            return p.wait(), notes
+
+    def _log_path(self, ctx, run_dir):
+        if "{app_run_dir}" in self.a["log"] and self.a.get("app_run_dir_regex"):
+            try:
+                txt = open(os.path.join(run_dir, "launcher.out"), errors="replace").read()
+            except OSError:
+                txt = ""
+            m = re.search(self.a["app_run_dir_regex"], txt)
+            if not m:
+                return None
+            ctx["app_run_dir"] = m.group(1)
+        return expand([self.a["log"]], ctx)[0]
+
+    def control(self, ctx, assign):
+        c = self.a["control"]
+        argv = expand(c["argv"], dict(ctx, assign=" ".join("%s=%s" % kv for kv in sorted(assign.items()))))
+        if "{assign...}" in c["argv"]:
+            i = argv.index("{assign...}")
+            argv = argv[:i] + ["%s=%s" % kv for kv in sorted(assign.items())] + argv[i + 1:]
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        ok = r.returncode == 0 and (not c.get("ok_regex") or re.search(c["ok_regex"], r.stdout + r.stderr))
+        return bool(ok), (r.stdout + r.stderr).strip()[:300]
+
+    def run_one(self, idx, arm, mode, cand_env=None):
+        """One launch. ABAB: the arm for the whole run. In-run: launch as arm (the base), flip to cand_env and back."""
+        a = self.a
+        run_dir = os.path.join(self.out, "runs", "%02d-%s" % (idx, arm["label"]))
+        env = self.arm_env(arm)
+        res = {"format": RUN_FORMAT, "version": 1, "idx": idx, "arm": arm["label"], "mode": mode,
+               "env_hash": env_hash(env), "binary_sha": sha16(arm["binary"] or self.binary),
+               "binary": arm["binary"] or self.binary, "reasons": [], "verdict": "PASS"}
+        res["disk"] = disk_gate(a, self.out, self.app_dirs)
+        res["quiet"] = quiet_gate(a, self.log)
+        exes, pf = app_of(a)
+        other, t_end = A.running(exes, pf), time.time() + float(a.get("app_exit_wait_s", 120))
+        while other and time.time() < t_end:          # the previous run may still be exiting
+            time.sleep(min(2.0, float(a["poll_s"])))
+            other = A.running(exes, pf)
+        if other:
+            raise EngineError("the application is already running (pid %d, %s): refusing to start a run beside it"
+                              % (other[0][0], other[0][2]), 75)
+        res["start"] = time.strftime("%FT%T")
+        p, ctx = self._launch(run_dir, arm, env)
+        self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
+        tail, world, t_wall0 = None, None, time.time()
+        win = a["window"]
+        touched = [n for n in arm["env"]]
+        schedule, flips, effects_done = [], [], False
+        try:
+            while True:
+                time.sleep(float(a["poll_s"]))
+                now = time.time()
+                if tail is None:
+                    lp = self._log_path(ctx, run_dir)
+                    if lp:
+                        tail = Tail(lp, a)
+                        res["log"] = lp
+                        if ctx.get("app_run_dir"):
+                            res["app_run_dir"] = ctx["app_run_dir"]
+                            self.app_dirs.append(ctx["app_run_dir"])
+                if tail is not None:
+                    tail.poll(now)
+                exited = p.poll() is not None
+                if now - t_wall0 > float(a["max_run_s"]):
+                    res["reasons"].append("max_run_s %s reached" % a["max_run_s"])
+                    break
+                if tail is None or not tail.samples:
+                    if exited:
+                        res["reasons"].append("the launcher exited (code %s) before any sample: %s"
+                                              % (p.returncode, last_line(os.path.join(run_dir, "launcher.out"))))
+                        break
+                    continue
+                at = tail.app_t(now)
+                if world is None:
+                    world = world_t(tail, a.get("world_ready"))
+                    if world is not None:
+                        self.log("WORLD t=%.2f" % world)
+                        if mode == "inrun":
+                            t = world + float(a["inrun"]["warm_s"])
+                            for k in range(2 * int(a["inrun"]["pairs"])):
+                                schedule.append((t, "cand" if k % 2 == 0 else "base"))
+                                t += float(a["inrun"]["block_s"])
+                            schedule.append((t, "end"))
+                    elif at - tail.samples[0]["t"] > float(a["world_timeout_s"]) or exited:
+                        res["reasons"].append("no world-ready event (%s)" % a.get("world_ready"))
+                        break
+                    continue
+                if mode == "abab" and not effects_done and at >= world + float(a["effect_deadline_s"]):
+                    eff = effects(self.registry, touched, env, cut(tail.samples, world, at + 1),
+                                  [l for _, t, l in tail.lines if t is None or t >= world])
+                    res["effects"], effects_done = eff, True
+                    for e in eff:
+                        self.log("EFFECT %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
+                    bad = [e for e in eff if not e["ok"]]
+                    if bad:
+                        res["reasons"].append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in bad))
+                        break
+                if mode == "inrun":
+                    while schedule and at >= schedule[0][0]:
+                        t, what = schedule.pop(0)
+                        if what == "end":
+                            schedule = None
+                            break
+                        assign = cand_env if what == "cand" else {k: env.get(k, self._unset(k)) for k in cand_env}
+                        ok, reply = self.control(ctx, assign)
+                        flips.append({"t": tail.app_t(time.time()), "to": what, "assign": assign, "ok": ok, "reply": reply})
+                        self.log("FLIP t=%.2f -> %s ok=%s %s" % (flips[-1]["t"], what, ok, reply[:80]))
+                        if not ok:
+                            res["reasons"].append("control channel did not confirm the flip to %s: %s" % (what, reply))
+                            schedule = None
+                            break
+                    if schedule is None:
+                        break
+                if mode == "abab" and at >= world + float(win["end_s"]):
+                    break
+                if exited:
+                    res["reasons"].append("the program exited at t=%.1f before the window ended" % at)
+                    break
+        finally:
+            rc, stop_notes = self._stop(p, ctx)
+        if tail is not None:
+            tail.poll()
+            tail.flush()
+        res["exit"] = rc
+        for n in stop_notes:
+            res["reasons"].append("stop escalated: " + n)
+        res["world_t"] = world
+        res["wall_s"] = round(time.time() - t_wall0, 2)
+        if tail is None or not tail.samples:
+            res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found"))
+        res = self._judge_run(res, tail, mode, env, flips, cand_env)
+        self._write_bundle(run_dir, res, tail, flips)
+        self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
+                                                                  (res.get("metric") or {}).get("value"),
+                                                                  "; ".join(res["reasons"])))
+        return res
+
+    def _unset(self, k):
+        s = self.registry.get(k)
+        return (s.default if s is not None and s.default is not None else "0")
+
+    def _judge_run(self, res, tail, mode, env, flips, cand_env):
+        a = self.a
+        f = a["metric"]["field"]
+        world = res.get("world_t")
+        if tail is None or world is None or not tail.samples:
+            res["verdict"] = "VOID"
+            return res
+        res["fingerprint"], res["label"] = fingerprint(tail.samples, world, a)
+        if mode == "abab":
+            res["metric"] = window_metric(tail.samples, world + float(a["window"]["start_s"]),
+                                          world + float(a["window"]["end_s"]), f)
+            if "effects" not in res:
+                res["effects"] = effects(self.registry, list(res_arm_env(res, self)), env,
+                                         cut(tail.samples, world, 1e18), [l for _, t, l in tail.lines if t is None or t >= world])
+                if any(not e["ok"] for e in res["effects"]):
+                    res["reasons"].append("effect counter 0")
+            if res["metric"]["coverage"] < float(a["min_coverage"]):
+                res["reasons"].append("coverage %.2f < %s" % (res["metric"]["coverage"], a["min_coverage"]))
+        else:
+            blocks = []
+            for i, fl in enumerate(flips):
+                if not fl["ok"]:
+                    continue
+                t0 = fl["t"] + float(a["inrun"]["settle_s"])
+                t1 = flips[i + 1]["t"] if i + 1 < len(flips) else fl["t"] + float(a["inrun"]["block_s"])
+                m = window_metric(tail.samples, t0, t1, f, all_samples=tail.samples)
+                m["arm"] = fl["to"]
+                blocks.append(m)
+            res["blocks"] = blocks
+            short = [b for b in blocks if b["coverage"] < float(a["min_coverage"])]
+            if short:
+                res["reasons"].append("%d blocks below coverage %s" % (len(short), a["min_coverage"]))
+            exp_blocks = 2 * int(a["inrun"]["pairs"])
+            if len(blocks) < exp_blocks:
+                res["reasons"].append("%d of %d blocks ran" % (len(blocks), exp_blocks))
+            # effects of the candidate's switches, inside the candidate blocks only
+            cenv = dict(env)
+            cenv.update(cand_env or {})
+            cs = [s for b in blocks if b["arm"] == "cand" for s in cut(tail.samples, b["window"][0], b["window"][1])]
+            cl = [l for _, t, l in tail.lines if t is not None and any(b["arm"] == "cand" and b["window"][0] - float(a["inrun"]["settle_s"]) <= t < b["window"][1] for b in blocks)]
+            res["effects"] = effects(self.registry, list(cand_env or {}), cenv, cs, cl)
+            for e in res["effects"]:
+                self.log("EFFECT %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
+            if any(not e["ok"] for e in res["effects"]):
+                res["reasons"].append("effect counter 0 in the candidate blocks: " +
+                                      ", ".join(e["switch"] for e in res["effects"] if not e["ok"]))
+            # the scene must not change during the A/B
+            if blocks:
+                end_metrics = {x["name"]: last_before(tail.samples, x["field"], blocks[-1]["window"][1])
+                               for x in a.get("fingerprint", [])}
+                end_label = label_of(end_metrics, a)
+                res["fingerprint_end"], res["label_end"] = end_metrics, end_label
+                if end_label != res["label"]:
+                    res["reasons"].append("scene label changed during the in-run A/B: %s -> %s" % (res["label"], end_label))
+        if res["reasons"]:
+            res["verdict"] = "VOID"
+        return res
+
+    def _write_bundle(self, run_dir, res, tail, flips):
+        with open(os.path.join(run_dir, "run.json"), "w") as f:
+            json.dump(res, f, indent=1, default=str)
+        if tail is not None:
+            fields = ["t"] + sorted({self.a["metric"]["field"]} | {x["field"] for x in self.a.get("fingerprint", [])})
+            with open(os.path.join(run_dir, "samples.tsv"), "w") as f:
+                f.write("# runkit.experiment-samples 1\n" + "\t".join(fields + ["arrival"]) + "\n")
+                for s in tail.samples:
+                    f.write("\t".join(str(s.get(k, "")) for k in fields) + "\t%.3f\n" % s["_arrival"])
+        with open(os.path.join(run_dir, "flips.tsv"), "w") as f:
+            f.write("# runkit.experiment-flips 1\nt\tto\tok\tassign\treply\n")
+            for fl in flips:
+                f.write("%s\t%s\t%s\t%s\t%s\n" % (fl["t"], fl["to"], fl["ok"], " ".join("%s=%s" % kv for kv in sorted(fl["assign"].items())),
+                                                    fl["reply"].replace("\t", " ").replace("\n", " ")))
+
+    # -------------------------------------------------------------- the whole experiment
+    def run(self):
+        plan = self.plan()
+        json.dump(plan, open(os.path.join(self.out, "plan.json"), "w"), indent=1)
+        for x in plan["arms"]:
+            for fi in x["findings"]:
+                self.log("ARM-CHECK %s %s %s: %s" % (x["label"], fi["kind"], fi["switch"], fi["why"]))
+        for w in plan["warnings"]:
+            self.log("WARN " + w)
+        if plan["registry_findings"]:
+            self.log("HINT " + plan["registry_hint"])
+        self.log("MODE %s differing=%s%s" % (plan["mode"], ",".join(plan["differing"]),
+                                            (" (in-run refused: %s)" % "; ".join(plan["inrun_refused"])) if plan["mode"] == "abab" and plan["inrun_refused"] else ""))
+        runs = []
+        if plan["arms"][0]["void"] or all(x["void"] for x in plan["arms"][1:]):
+            self.log("STATIC VOID: nothing runs")
+            return self.finish(plan, runs)
+        exes, pf = app_of(self.a)
+        lk = self.a["lock"].get("path") or os.path.join(self.out, "experiment.lock")
+        try:
+            lock = A.AppLock(lk, exes, pf, wait_s=self.a["lock"].get("wait_s", 3600), poll_s=min(1.0, float(self.a["poll_s"])),
+                             label="runkit-experiment %s" % self.out, log=self.log)
+            lock.__enter__()
+        except A.Busy as x:
+            raise EngineError("lock: %s" % x, 75)
+        try:
+            if self.a.get("preflight"):
+                for arm in self.preflight_targets(plan["mode"]):
+                    x = next(p for p in plan["arms"] if p["label"] == arm["label"])
+                    if x["void"]:
+                        continue
+                    ok, txt = self.preflight_arm(arm)
+                    self.log("PREFLIGHT %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
+                    if not ok and self.a.get("prebake") and not txt.startswith("binary "):
+                        if self.prebake_arm(arm):
+                            ok, txt = self.preflight_arm(arm)
+                            self.log("PREFLIGHT (after prebake) %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
+                    if not ok:
+                        x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
+                        x["void"] = True
+            if plan["mode"] == "inrun":
+                n = self.repeats or 1
+                for i in range(n):
+                    runs.append(self.run_one(i, self.arms[0], "inrun", cand_env=self.arms[1]["env"]))
+            else:
+                n = self.repeats or int(self.a["decision"]["min_n"])
+                idx = 0
+                for k in range(n):
+                    order = self.arms if k % 2 == 0 else list(reversed(self.arms))   # ABBA..: no fixed position
+                    for arm, x in [(arm, next(p for p in plan["arms"] if p["label"] == arm["label"])) for arm in order]:
+                        if x["void"]:
+                            continue
+                        runs.append(self.run_one(idx, arm, "abab"))
+                        idx += 1
+        finally:
+            lock.__exit__()
+        return self.finish(plan, runs)
+
+    def finish(self, plan, runs):
+        v = judge(plan, runs, self.a)
+        v["experiment"]["out"] = self.out
+        json.dump(v, open(os.path.join(self.out, "verdict.json"), "w"), indent=1, default=str)
+        return v
+
+
+def res_arm_env(res, eng):
+    arm = next(a for a in eng.arms if a["label"] == res["arm"])
+    return arm["env"]
+
+
+def last_line(path):
+    try:
+        lines = [l.strip() for l in open(path, errors="replace").read().splitlines() if l.strip()]
+    except OSError:
+        return "(no output)"
+    return lines[-1][:200] if lines else "(no output)"
+
+
+def last_before(samples, field, t):
+    for s in reversed(samples):
+        if s["t"] <= t and R.num(s.get(field)) is not None:
+            return R.num(s.get(field))
+    return None
+
+
+def sh(x):
+    return "'" + str(x).replace("'", "'\\''") + "'"
+
+
+# ---------------------------------------------------------------------------------------------- the verdict
+def _prov(arm_plan, runs, label, n, cov, unit, source):
+    return {"binary_sha": arm_plan["binary_sha"], "env_hash": arm_plan["env_hash"], "label": label, "n": n,
+            "coverage_min": cov, "unit": unit, "source": source,
+            "runs": [r["idx"] for r in runs]}
+
+
+def judge(plan, runs, a):
+    """Decision over the run results: per candidate arm against the base, inside one scene label only."""
+    dec = a["decision"]
+    unit = a["metric"].get("unit", "")
+    field = a["metric"]["field"]
+    base = plan["arms"][0]
+    comps, unknowns = [], []
+    for c in plan["arms"][1:]:
+        comp = {"base": base["label"], "cand": c["label"]}
+        if base["void"] or c["void"]:
+            comp.update(decision="VOID", verdict="VOID",
+                        why="static check: " + "; ".join("%s %s %s" % (f["kind"], f["switch"], f["why"])
+                                                       for f in base["findings"] + c["findings"]))
+            comps.append(comp)
+            continue
+        if plan["mode"] == "inrun":
+            good = [r for r in runs if r["verdict"] == "PASS"]
+            bu = [b["value"] for r in good for b in r.get("blocks", []) if b["arm"] == "base" and b["value"] is not None]
+            cu = [b["value"] for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None]
+            labels = sorted({r["label"] for r in good})
+            if len(labels) > 1:
+                comp.update(decision="VOID", verdict="VOID", why="in-run runs with different scene labels %s" % labels)
+                comps.append(comp)
+                continue
+            lab = labels[0] if labels else None
+            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], resamples=dec["resamples"],
+                         ci=dec["ci"], seed=dec["seed"])
+            if lab == "unknown" and d["verdict"] != "VOID":
+                unknowns.append("scene label unknown (fingerprint metrics missing or no label matched); in-run A/B "
+                                "is still same-scene")
+            covs = [b["coverage"] for r in good for b in r.get("blocks", [])]
+            src = "median of %s per in-run block (settle %ss, block %ss)" % (field, a["inrun"]["settle_s"], a["inrun"]["block_s"])
+            comp.update(d, label=lab, unit="blocks",
+                        provenance={"base": _prov(base, good, lab, len(bu), min(covs) if covs else None, unit, src),
+                                    "cand": _prov(c, good, lab, len(cu), min(covs) if covs else None, unit, src)})
+            if not good:
+                comp["why"] = "no valid in-run: " + "; ".join(r2 for r in runs for r2 in r["reasons"])
+            comps.append(comp)
+            continue
+        br = [r for r in runs if r["arm"] == base["label"] and r["verdict"] == "PASS"]
+        cr = [r for r in runs if r["arm"] == c["label"] and r["verdict"] == "PASS"]
+        labels = sorted({r["label"] for r in br} | {r["label"] for r in cr})
+        per = []
+        for lab in labels:
+            if lab == "unknown":
+                continue
+            bu = [r["metric"]["value"] for r in br if r["label"] == lab]
+            cu = [r["metric"]["value"] for r in cr if r["label"] == lab]
+            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], resamples=dec["resamples"],
+                         ci=dec["ci"], seed=dec["seed"])
+            src = "median of %s over world+%s..%ss per run" % (field, a["window"]["start_s"], a["window"]["end_s"])
+            covb = [r["metric"]["coverage"] for r in br if r["label"] == lab]
+            covc = [r["metric"]["coverage"] for r in cr if r["label"] == lab]
+            d.update(label=lab, provenance={
+                "base": _prov(base, [r for r in br if r["label"] == lab], lab, len(bu), min(covb) if covb else None, unit, src),
+                "cand": _prov(c, [r for r in cr if r["label"] == lab], lab, len(cu), min(covc) if covc else None, unit, src)})
+            per.append(d)
+        counts = {lab: [sum(1 for r in br if r["label"] == lab), sum(1 for r in cr if r["label"] == lab)] for lab in labels}
+        judged = [d for d in per if d["decision"] != "VOID"]
+        if not judged:
+            why = "no scene label with n >= %d on both arms (cross-label comparison refused); runs per label " \
+                  "[base, cand]: %s" % (dec["min_n"], counts)
+            if not br or not cr:
+                why = "no valid runs on %s" % ("both arms" if not br and not cr else ("the base" if not br else "the candidate"))
+            comp.update(decision="VOID", verdict="VOID", why=why, per_label=per, runs_per_label=counts)
+        else:
+            words = [d["verdict"] for d in judged]
+            decs = sorted({d["decision"] for d in judged})
+            comp.update(decision=decs[0] if len(decs) == 1 else "MIXED:" + ",".join(decs),
+                        verdict="VOID" if "VOID" in words or len(decs) > 1 else words[0],
+                        per_label=per, runs_per_label=counts, label=",".join(d["label"] for d in judged))
+            if len(judged) == 1:
+                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance"):
+                    comp[k] = judged[0].get(k)
+        comps.append(comp)
+    words = [x["verdict"] for x in comps]
+    overall = "VOID" if not words or "VOID" in words else ("FAIL" if "FAIL" in words else "PASS")
+    numbers = []
+    for x in comps:
+        for k in ("median_base", "median_cand", "delta", "ci_lo", "ci_hi"):
+            if x.get(k) is not None:
+                side = "base" if k == "median_base" else "cand"
+                numbers.append({"name": "%s.%s" % (x["cand"], k), "value": round(x[k], 4), "unit": unit,
+                                "provenance": x["provenance"][side]})
+    runs_void = [r for r in runs if r["verdict"] != "PASS"]
+    if runs_void:
+        unknowns.append("%d of %d runs VOID (see runs[].reasons)" % (len(runs_void), len(runs)))
+    return {"format": VERDICT_FORMAT, "version": 1,
+            "experiment": {"adapter": a.get("name"), "adapter_path": a.get("_path"), "mode": plan["mode"],
+                           "context": plan["context"], "differing": plan["differing"], "metric": a["metric"],
+                           "inrun_refused": plan["inrun_refused"]},
+            "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
+            "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks")} for r in runs],
+            "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
+
+
+def rejudge(out, adapter):
+    plan = json.load(open(os.path.join(out, "plan.json")))
+    runs = []
+    rd = os.path.join(out, "runs")
+    for d in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
+        p = os.path.join(rd, d, "run.json")
+        if os.path.isfile(p):
+            runs.append(json.load(open(p)))
+    v = judge(plan, runs, adapter)
+    v["experiment"]["out"] = os.path.abspath(out)
+    return v

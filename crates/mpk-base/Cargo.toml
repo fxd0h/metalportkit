@@ -1,0 +1,15 @@
+[package]
+name = "mpk-base"
+description = "Shared base of metalportkit: the 128-bit content digest, prefixed environment lookup with env files, the versioned file header and the exit-code constants. Std only."
+keywords = ["digest", "config", "environment", "file-format"]
+categories = ["development-tools"]
+readme = "README.md"
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

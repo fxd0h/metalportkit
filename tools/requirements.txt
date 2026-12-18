@@ -1,0 +1,4 @@
+# Python dependencies of the metalportkit tools, installed into a private venv by install.sh.
+# Everything else the tools import is the standard library. Pinned: re-run install.sh after changing a line.
+numpy==1.26.4; python_version < "3.13"
+numpy>=2.2.6,<3; python_version >= "3.13"

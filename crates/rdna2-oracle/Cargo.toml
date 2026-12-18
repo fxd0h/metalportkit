@@ -1,0 +1,17 @@
+[package]
+name = "rdna2-oracle"
+description = "A CPU reference interpreter of RDNA 2 (GFX10.3) compute shader machine code, to check shader translators and emulators against."
+keywords = ["amdgpu", "rdna2", "gfx10", "shader", "interpreter", "emulator"]
+categories = ["emulators", "development-tools::testing"]
+readme = "README.md"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mpk-base = { path = "../mpk-base", version = "0.1.0" }
+rdna2-decode = { path = "../rdna2-decode", version = "0.1.0" }
