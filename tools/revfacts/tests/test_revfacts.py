@@ -251,9 +251,9 @@ class SyncRea(Base):
         env = dict(os.environ, MPK_REVFACTS_DB=str(self.path))
         out = json.loads(subprocess.run(cli + ["sync-rea"], env=env, capture_output=True, text=True, check=True).stdout)
         self.assertEqual(out["names"]["0x1191"], "mpk_add_scaled")
-        cfg = Path(self.tmp.name) / "c.json"; cfg.write_text(json.dumps({"prefix": "shitisix_"}))
+        cfg = Path(self.tmp.name) / "c.json"; cfg.write_text(json.dumps({"prefix": "demo_"}))
         out = json.loads(subprocess.run(cli + ["sync-rea", "--config", str(cfg)], env=env, capture_output=True, text=True, check=True).stdout)
-        self.assertEqual(out["names"]["0x1191"], "shitisix_add_scaled")
+        self.assertEqual(out["names"]["0x1191"], "demo_add_scaled")
 
     def test_headless_command_and_dry_run_flag(self):
         from revfacts import sync
