@@ -168,8 +168,11 @@ def _sync(db, a):
     g = lambda k, d=None: getattr(a, k, None) or cfg.get(k) or d
     prefix = g("prefix", sync.PREFIX_DEFAULT)
     pf = g("plan")
-    plan = json.loads(Path(pf).read_text()) if pf else sync.build_plan(db, prefix, [tuple(m) for m in cfg.get("marks", [])])
-    plan["prefix"] = prefix if not pf else plan.get("prefix", prefix)
+    plan = json.loads(Path(pf).read_text()) if pf else sync.build_plan(db, prefix, [tuple(m) for m in cfg.get("marks", [])], legacy_prefixes=cfg.get("legacy_prefixes", []))
+    if not pf:
+        plan["prefix"] = prefix
+    elif cfg.get("legacy_prefixes"):
+        plan["legacy_prefixes"] = cfg["legacy_prefixes"]
     backend = g("backend", "plan")
     if backend == "plan":
         return json.dumps(plan)

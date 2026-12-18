@@ -5,7 +5,7 @@ import ghidra.program.model.symbol.*;
 import java.io.*;
 
 // revfacts sync-rea, Ghidra headless backend. Idempotent, delta-only.
-// args: names.tsv comments.tsv marks.tsv conflicts-out.tsv prefix dry(0|1)
+// args: names.tsv comments.tsv marks.tsv conflicts-out.tsv prefix dry(0|1) legacy-prefixes(comma list, may be empty)
 //   names.tsv    address <TAB> name (prefix already applied)
 //   comments.tsv tag <TAB> address <TAB> text   (appended to the PRE comment; skipped when the tag is already there)
 //   marks.tsv    address <TAB> label            (NOTE bookmark, category "revfacts")
@@ -18,6 +18,7 @@ public class RfSync extends GhidraScript {
   public void run() throws Exception {
     String[] a = getScriptArgs();
     String prefix = a[4]; boolean dry = a[5].equals("1");
+    String[] legacy = a.length > 6 && !a[6].isEmpty() ? a[6].split(",") : new String[0];
     int add = 0, same = 0, bad = 0, conf = 0, cm = 0, cmSkip = 0, bm = 0;
     PrintWriter cw = new PrintWriter(new FileWriter(a[3]));
     String line; BufferedReader br = new BufferedReader(new FileReader(a[0]));
@@ -27,7 +28,7 @@ public class RfSync extends GhidraScript {
       Function f = getFunctionAt(ad); Symbol s = getSymbolAt(ad);
       String cur = f != null ? f.getName() : (s != null ? s.getName() : null);
       if (c[1].equals(cur)) { same++; continue; }
-      if (cur != null && !isDefault(cur) && !cur.startsWith(prefix)) { conf++; cw.println(c[0] + "\t" + cur + "\t" + c[1]); continue; }
+      if (cur != null && !isDefault(cur) && !cur.startsWith(prefix) && !hasAny(cur, legacy)) { conf++; cw.println(c[0] + "\t" + cur + "\t" + c[1]); continue; }
       if (!dry) { if (f != null) f.setName(c[1], SourceType.USER_DEFINED); else createLabel(ad, c[1], true, SourceType.USER_DEFINED); }
       add++;
     }
@@ -55,6 +56,7 @@ public class RfSync extends GhidraScript {
     println("RFSYNC" + (dry ? " DRY-RUN" : "") + " names_changed=" + add + " names_already=" + same + " conflicts=" + conf + " bad_addr=" + bad
       + " comments_new=" + cm + " comments_already=" + cmSkip + " bookmarks_changed=" + bm);
   }
+  static boolean hasAny(String n, String[] ps) { for (String p : ps) if (n.startsWith(p)) return true; return false; }
   Address addr(String s) {
     try { Address ad = toAddr(s); return (ad != null && currentProgram.getMemory().contains(ad)) ? ad : null; } catch (Exception e) { return null; }
   }

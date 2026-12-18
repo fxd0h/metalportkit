@@ -10,7 +10,7 @@ Two steps:
        plan             print/write the plan JSON; delta() against a dump of what the project has, for clients that
                         apply it themselves (for instance REA MCP set_addresses_names / set_comment).
        ghidra-headless  run RfSync.java with Ghidra's analyzeHeadless on a saved project (persists; the project must be idle).
-Names that the project already has and that are neither default nor ours are conflicts: kept, and listed."""
+Names that the project already has and that are neither default, nor start with the prefix, nor with a legacy prefix (an old prefix you are migrating away from; those are renamed) are conflicts: kept, and listed."""
 import json
 import re
 import subprocess
@@ -32,7 +32,7 @@ def tag(fact_id: str) -> str:
     return f"[rf {fact_id}]"
 
 
-def build_plan(db, prefix: str = PREFIX_DEFAULT, marks=(), comment_max: int = COMMENT_MAX) -> dict:
+def build_plan(db, prefix: str = PREFIX_DEFAULT, marks=(), comment_max: int = COMMENT_MAX, legacy_prefixes=()) -> dict:
     """marks: iterable of (address, label). Symbols with an empty name are skipped."""
     names = {}
     for r in db.con.execute("SELECT address, name FROM symbol WHERE name != '' ORDER BY address, id"):
@@ -41,20 +41,21 @@ def build_plan(db, prefix: str = PREFIX_DEFAULT, marks=(), comment_max: int = CO
     for r in db.con.execute("SELECT id, statement, addr_start FROM fact WHERE addr_start IS NOT NULL ORDER BY id"):
         comments.append({"tag": tag(r["id"]), "address": format_addr(r["addr_start"]), "text": r["statement"][:comment_max]})
     return {"prefix": prefix, "names": names, "comments": comments,
-            "marks": [{"address": a, "label": l} for a, l in marks]}
+            "marks": [{"address": a, "label": l} for a, l in marks], "legacy_prefixes": list(legacy_prefixes)}
 
 
 def delta(plan: dict, current: dict) -> dict:
     """current = {"names": {addr: name}, "comments": {addr: text}, "marks": {addr: label}} as the project holds them.
     Returns only what must be written, plus conflicts. Running it again after applying gives an empty delta."""
     prefix = plan["prefix"]
+    ours = (prefix, *plan.get("legacy_prefixes", []))
     cn, cc, cm = current.get("names", {}), current.get("comments", {}), current.get("marks", {})
     out = {"names": {}, "comments": [], "marks": [], "conflicts": []}
     for a, n in plan["names"].items():
         have = cn.get(a)
         if have == n:
             continue
-        if have and not have.startswith(prefix) and not re.match(r"^(FUN|DAT|LAB|SUB|PTR|UNK|EXT|thunk_FUN|switchD|caseD)_", have):
+        if have and not have.startswith(ours) and not re.match(r"^(FUN|DAT|LAB|SUB|PTR|UNK|EXT|thunk_FUN|switchD|caseD)_", have):
             out["conflicts"].append({"address": a, "have": have, "want": n})
         else:
             out["names"][a] = n
@@ -80,7 +81,7 @@ def write_tsvs(plan: dict, d: Path) -> dict:
 def headless_command(plan: dict, files: dict, project_dir, project, program, ghidra_home, dry_run: bool) -> list:
     return [str(Path(ghidra_home) / "support" / "analyzeHeadless"), str(project_dir), project, "-process", program, "-noanalysis",
             "-scriptPath", str(HERE), "-postScript", "RfSync.java", str(files["names"]), str(files["comments"]), str(files["marks"]),
-            str(files["conflicts"]), plan["prefix"], "1" if dry_run else "0"]
+            str(files["conflicts"]), plan["prefix"], "1" if dry_run else "0", ",".join(plan.get("legacy_prefixes", []))]
 
 
 def run_headless(plan: dict, workdir, project_dir, project, program, ghidra_home, dry_run=False, env=None) -> str:

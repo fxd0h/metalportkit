@@ -55,7 +55,7 @@ revfacts needs nothing beyond Python. **Adding, querying and TSV import work sta
 
 `revfacts sync-rea` pushes the database into a reverse-engineering project so every session on that project sees it: symbols become **names**, facts with an address become **comments** (`[rf <fact-id>] <first 200 chars>`, appended to the pre-comment, skipped when the tag is already there), and `marks` in the config become **bookmarks**. It is delta-only and idempotent: a second run changes nothing. A name the project already holds, that is neither a tool default (`FUN_`, `DAT_`, ...) nor starts with your prefix, is a **conflict**: it is kept and listed, never overwritten.
 
-**Prefix.** Every pushed name is `<prefix><name>`. The default is `mpk_`; set your own with `--prefix` or `"prefix"` in the config file (for example `"prefix": "game_"`).
+**Prefix.** Every pushed name is `<prefix><name>`. The default is `mpk_`; set your own with `--prefix` or `"prefix"` in the config file (for example `"prefix": "game_"`). `"legacy_prefixes": ["old_"]` lists prefixes you are migrating away from: names starting with one are renamed to the new prefix instead of being reported as conflicts.
 
 ```sh
 revfacts sync-rea                                   # prints the plan as JSON (backend "plan"); nothing is written anywhere
@@ -69,7 +69,7 @@ Backends: `plan` (JSON out; `revfacts.sync.delta(plan, current)` computes the de
 
 ## Tests
 
-`python3 -m unittest discover -s tests`: 22 tests. Address parsing; schema and binary id; symbol upsert; fact id stability; promotion refused on one read or on the same read twice; F on creation only with a tool-observed provenance; negatives and address coverage; the question queue; a TSV round trip; the REA importer on a toy bundle (symbols, negative with coverage, provenance, idempotent, other binary ignored, wrong format refused); the CLI end to end, including REA detection by an MCP config entry and the refusal when REA is absent.
+`python3 -m unittest discover -s tests`: 23 tests. Address parsing; schema and binary id; symbol upsert; fact id stability; promotion refused on one read or on the same read twice; F on creation only with a tool-observed provenance; negatives and address coverage; the question queue; a TSV round trip; the REA importer on a toy bundle (symbols, negative with coverage, provenance, idempotent, other binary ignored, wrong format refused); the CLI end to end, including REA detection by an MCP config entry and the refusal when REA is absent.
 
 The fixture `tests/toy/toy-bundle.json` is a real evidence export of `tests/toy/toy.c` (compiled for x86-64 Linux, sha256 in the test), reduced to the records of that one binary and with the host path replaced. REA itself is **not** needed to run the tests.
 

@@ -238,6 +238,14 @@ class SyncRea(Base):
         c = sync.delta(plan, {"names": {"0x1191": "someone_elses"}})
         self.assertEqual(c["names"], {}); self.assertEqual(c["conflicts"][0]["have"], "someone_elses")
 
+    def test_legacy_prefix_is_renamed_not_a_conflict(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db, "game_", legacy_prefixes=["old_"])
+        d = sync.delta(plan, {"names": {"0x1191": "old_add_scaled"}})
+        self.assertEqual(d["names"], {"0x1191": "game_add_scaled"}); self.assertEqual(d["conflicts"], [])
+        files = sync.write_tsvs(plan, Path(self.tmp.name) / "w2")
+        self.assertEqual(sync.headless_command(plan, files, "/p", "p", "x", "/g", False)[-1], "old_")
+
     def test_cli_plan_default_and_config_prefix(self):
         cli = [sys.executable, str(ROOT / "bin" / "revfacts")]
         env = dict(os.environ, MPK_REVFACTS_DB=str(self.path))
@@ -253,8 +261,8 @@ class SyncRea(Base):
         files = sync.write_tsvs(plan, Path(self.tmp.name) / "w")
         self.assertEqual(files["names"].read_text(), "0x1191\tgame_add_scaled\n")
         cmd = sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", True)
-        self.assertEqual(cmd[-2:], ["game_", "1"]); self.assertIn("RfSync.java", cmd)
-        self.assertEqual(sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", False)[-1], "0")
+        self.assertEqual(cmd[-3:], ["game_", "1", ""]); self.assertIn("RfSync.java", cmd)
+        self.assertEqual(sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", False)[-2], "0")
 
 if __name__ == "__main__":
     unittest.main()
