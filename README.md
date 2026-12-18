@@ -21,6 +21,18 @@ metalportkit ships three parts for AI coding agents in [`agent/`](agent/README.m
 
 Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.py`. Details and the rules behind all three parts: [agent/README.md](agent/README.md).
 
+## What it needs
+
+| for | you need | notes |
+|---|---|---|
+| everything | macOS on Apple Silicon (the target) or Linux | Linux gets the platform-neutral crates and tools, no Metal |
+| install | `git`, `curl`, `zstd`, Python 3.9+ with `venv`, Rust (offered via rustup when missing) | `./install.sh` checks all of it; `metalportkit doctor` re-checks later |
+| Metal tools (framediff-metal, metalbits, MTL4 archive repro) | Xcode command line tools and the Metal compiler | macOS only |
+| reverse-engineering facts (`revfacts`) | nothing extra to store and query facts; **REA** to produce them from a binary | REA is a third-party reverse-engineering tool server (MCP), not included and installed from its own project; revfacts imports its evidence bundles. Ghidra or any disassembler works too through TSV import. Workflow: [docs/revfacts/rea-workflow.md](docs/revfacts/rea-workflow.md) |
+| coding agents | Claude Code or any MCP client | see the section above |
+
+Nothing in metalportkit is tied to a particular game or application: project specifics live in your own config.
+
 ## Install
 
 One command on a clean macOS (Apple Silicon) or Linux machine; no sudo, nothing system-wide:
