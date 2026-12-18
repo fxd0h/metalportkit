@@ -6,6 +6,7 @@ probejack writes ordinary ringtrace records (32 bytes: `ts, id, ring, weight, a,
 |---|---|---|---|
 | 0x0001 | STR (ringtrace) | `kind<<56 \| index<<32 \| chunk<<8 \| chunks` | 8 bytes of the name (last 48 bytes of a long name) |
 | 0x0002 | FRAME_END (ringtrace FRAME) | frame number | 0 |
+| 0x0003 | CONT (ringtrace) | next 16 bytes of the typed event before it on the same ring (weight = index 1, 2, ...) | |
 | 0x0200 | FRAME_BEGIN | frame number | 0 |
 | 0x0201 | PASS_BEGIN | pass index | frame number |
 | 0x0202 | PASS_END | pass index | frame number |
@@ -14,6 +15,7 @@ probejack writes ordinary ringtrace records (32 bytes: `ts, id, ring, weight, a,
 | 0x0205 | COUNTER | counter index | cumulative value (written at every frame end) |
 | 0x0300-0x03FF | GPU hazard events | see `crates/probejack/src/hz.rs` and `tools/runkit/lib/runkit_probejack.py` (layout of every id; two-word events are a head record plus a 0x03FF continuation) | |
 | >= 0x1000 | application event | yours | yours |
+| >= 0x1000 | typed event (`pj_record!`, `PJ_RECORD`) | fields packed in order, first 16 bytes | (continued in CONT records); schema in the meta line `schema.<id>=name\|field:type,...` |
 
 Name kinds (`STR`): 0 event, 1 pass, 2 target, 3 counter, 5 hazard-object label, 4 target info (text about target `index`, for example `1920x1080 rgba16f`).
 Ids 0x0100-0x0FFF are reserved. Records of one frame appear in the order each thread wrote them; a reader groups by the

@@ -33,6 +33,18 @@ fn main() {
 }
 ```
 
+### Typed events (a probe on a function)
+
+```rust
+use ringtrace::{event, Addr};
+event!(0x1400, "lookup_call", obj: u32 = obj, x: f32 = p[0], y: f32 = p[1], z: f32 = p[2], ret: u32 = ret,
+       caller: Addr = ra, frame: u64 = frame);
+```
+
+Named, typed fields (up to 128 bytes: a head record plus `id::CONT` records, written all or none); the schema goes
+into the meta text once per call site. Query by field name: `tools/ringtrace/ringtrace-query.py FILE --describe`,
+`-e lookup_call -w 'ret==0' --box X0,Y0,Z0:X1,Y1,Z1 --group caller`. Page: [docs/add-a-probe.md](../../docs/add-a-probe.md).
+
 ```sh
 cargo build --release -p ringtrace-tools   # from the metalportkit root
 ./target/release/ringtrace-collect --shm mytrace --out run.rtr.zst &     # waits until the producer starts
@@ -49,6 +61,7 @@ the block format is in `docs/ringtrace/design.md`.
 - `crates/ringtrace`: the library. Depends only on `libc`.
 - `crates/ringtrace-tools`: `ringtrace-collect` and `ringtrace-bench`.
 - `tools/ringtrace/ringtrace-read.py`: reader (`--stats`, `--tsv`, `--frames`, `--header`, `--footer`, `--meta`).
+- `tools/ringtrace/ringtrace-query.py`: typed events by field name (`--describe`, `--where`, `--box`, `--group`, `--agg`, `--csv`).
 
 ## How it works
 
@@ -130,8 +143,8 @@ processes and checks the reader's counts against the producer's. The reader part
 
 ## Limits
 
-- Fixed 32-byte records: two 64-bit payload words plus an id. Anything longer goes through `emit_str` (8 bytes per
-  record, cold path) or is split by the caller.
+- Fixed 32-byte records: two 64-bit payload words plus an id. Longer events: `event!` (up to 128 bytes of typed
+  fields over several records); text goes through `emit_str` (8 bytes per record, cold path).
 - The ring does not wrap over old events: when full, new events are lost, not old ones.
 - Timestamps are raw counter ticks, not wall time. The header has the frequency and the collector records the wall
   clock at attach time in its header text.

@@ -33,6 +33,8 @@ void pj_shutdown(void);
 void pj_set_level(uint32_t level);
 uint32_t pj_name(uint8_t kind, const char *name); /* intern a name; the macros cache the result */
 void pj_event(uint32_t id, uint64_t a, uint64_t b);
+void pj_schema(uint32_t id, const char *schema); /* "name|field:type,..." (types u8..u64 i8..i64 f32 f64 bool addr) */
+void pj_record_bytes(uint32_t id, const void *p, size_t len); /* packed fields, at most 128 bytes */
 void pj_frame_begin(uint64_t n);
 void pj_frame_end(uint64_t n);
 void pj_pass_i(uint32_t begin, uint32_t idx);
@@ -112,6 +114,13 @@ void pj_hz_label(uint64_t obj, const char *name);
     pj_v_ - 1u; }))
 
 #define PJ_EVENT(id, a, b) do { if (PJ_ON(PJ_EVENTS)) pj_event((id), (a), (b)); } while (0)
+/* Typed event: `rec` is a packed struct whose fields match `schema` in order, e.g.
+ *   struct __attribute__((packed)) { uint32_t obj; float x, y, z; uint32_t ret; uint64_t caller, frame; } r = {...};
+ *   PJ_RECORD(0x1400, "lookup_call|obj:u32,x:f32,y:f32,z:f32,ret:u32,caller:addr,frame:u64", r);
+ * Query it with tools/ringtrace/ringtrace-query.py (see docs/add-a-probe.md). The schema is sent once per call site. */
+#define PJ_RECORD(id, schema, rec) do { if (PJ_ON(PJ_EVENTS)) { static int pj_s_; \
+    if (!__atomic_load_n(&pj_s_, __ATOMIC_RELAXED)) { pj_schema((id), (schema)); __atomic_store_n(&pj_s_, 1, __ATOMIC_RELAXED); } \
+    pj_record_bytes((id), &(rec), sizeof(rec)); } } while (0)
 #define PJ_PASS_BEGIN(name) do { if (PJ_ON(PJ_FRAMES | PJ_CAPTURE)) pj_pass_i(1, PJ_IDX_(PJ_K_PASS, name)); } while (0)
 #define PJ_PASS_END(name) do { if (PJ_ON(PJ_FRAMES | PJ_CAPTURE)) pj_pass_i(0, PJ_IDX_(PJ_K_PASS, name)); } while (0)
 #define PJ_GPU_TIME(name, ns) do { if (PJ_ON(PJ_FRAMES | PJ_CAPTURE)) pj_gpu_time_i(PJ_IDX_(PJ_K_PASS, name), (ns)); } while (0)

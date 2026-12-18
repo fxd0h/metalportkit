@@ -29,6 +29,22 @@ pub extern "C" fn pj_name(kind: u8, name: *const c_char) -> u32 {
 pub extern "C" fn pj_event(id: u32, a: u64, b: u64) {
     crate::event(id, a, b)
 }
+/// Register the schema of a typed event (`"name|field:type,..."`); the `PJ_RECORD` macro calls it once per call site.
+#[no_mangle]
+pub extern "C" fn pj_schema(id: u32, schema: *const c_char) {
+    if crate::on(crate::level::EVENTS) {
+        ringtrace::meta(&format!("schema.{id}"), s(schema));
+    }
+}
+/// One typed event: `len` bytes (at most 128) packed in the schema's field order, no padding.
+#[no_mangle]
+pub extern "C" fn pj_record_bytes(id: u32, p: *const u8, len: usize) {
+    if crate::on(crate::level::EVENTS) && !p.is_null() {
+        // SAFETY: the caller passes a buffer of `len` readable bytes (a packed struct).
+        let b = unsafe { std::slice::from_raw_parts(p, len.min(ringtrace::EVENT_MAX_BYTES)) };
+        let _ = ringtrace::emit_bytes(id, b);
+    }
+}
 #[no_mangle]
 pub extern "C" fn pj_frame_begin(n: u64) {
     crate::frame_begin(n)

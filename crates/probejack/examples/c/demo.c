@@ -17,6 +17,11 @@ int main(void) {
     pj_frame_begin(f);
     PJ_PASS_BEGIN("geometry");
     for (int i = 0; i < 100; i++) { PJ_COUNTER("draws", 1); PJ_EVENT(PJ_USER_MIN + 1, i, f); }
+    { /* a typed event: packed struct + schema, queried by field name with ringtrace-query.py */
+      struct __attribute__((packed)) { uint32_t obj; float x, y, z; uint8_t ret; uint64_t caller, frame; } r =
+          { (uint32_t)f, (float)f, 2.0f * (float)f, -1.0f, (uint8_t)(f % 2), 0x1000u + (f % 3) * 0x10u, f };
+      PJ_RECORD(PJ_USER_MIN + 2, "demo_call|obj:u32,x:f32,y:f32,z:f32,ret:u8,caller:addr,frame:u64", r);
+    }
     memset(target, (int)(f & 0xFF), sizeof target);
     PJ_PASS_END("geometry");
     PJ_GPU_TIME("geometry", 500000 + f * 1000);

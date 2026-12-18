@@ -266,6 +266,65 @@ pub fn emit_try(id: u32, a: u64, b: u64, weight: u16) -> u8 {
     })
 }
 
+/// Write `bytes` (at most [`EVENT_MAX_BYTES`](crate::EVENT_MAX_BYTES), zero-padded to 16) as one event: a head record
+/// `id` with the first 16 bytes in `a`, `b`, then one [`id::CONT`](crate::id::CONT) record per further 16 bytes (its
+/// weight is its index 1, 2, ...). All or none: when the ring has no room for every record, nothing is written and the
+/// ring's drop counter grows by the record count. Use through [`event!`](crate::event); call only when `enabled()`.
+pub fn emit_bytes(id: u32, bytes: &[u8]) -> u8 {
+    let bytes = &bytes[..bytes.len().min(crate::EVENT_MAX_BYTES)];
+    let n = bytes.len().div_ceil(16).max(1) as u64;
+    let mut w = [0u64; crate::EVENT_MAX_BYTES / 8];
+    for (k, c) in bytes.chunks(8).enumerate() {
+        let mut x = [0u8; 8];
+        x[..c.len()].copy_from_slice(c);
+        w[k] = u64::from_le_bytes(x);
+    }
+    let ts = ticks();
+    TLS.with(|t| {
+        // SAFETY: thread-local, no aliasing.
+        let t = unsafe { &mut *t.get() };
+        if t.state != 1 {
+            if t.state == 0 {
+                register(t);
+            }
+            if t.state != 1 {
+                if let Some(m) = map() {
+                    m.header().lost_no_ring.fetch_add(n, Relaxed);
+                }
+                return EMIT_NO_RING;
+            }
+        }
+        // SAFETY: ctl points into the leaked mapping; this thread is the ring's only producer.
+        let c = unsafe { &*t.ctl };
+        if t.head + n - t.tail_cache > t.cap {
+            t.tail_cache = c.tail.load(Acquire);
+            if t.head + n - t.tail_cache > t.cap {
+                c.drops.store(c.drops.load(Relaxed) + n, Relaxed);
+                return EMIT_DROPPED;
+            }
+        }
+        for k in 0..n {
+            let (rid, weight) = if k == 0 { (id, 1u64) } else { (crate::id::CONT, k) };
+            let w1 = rid as u64 | ((t.ring as u64) << 32) | (weight << 48);
+            // SAFETY: the slot index is in range; the consumer does not read it before the head stores below.
+            unsafe {
+                let p = t.data.add((((t.head + k) & (t.cap - 1)) as usize) * REC) as *mut u64;
+                p.write(ts);
+                p.add(1).write(w1);
+                p.add(2).write(w[2 * k as usize]);
+                p.add(3).write(w[2 * k as usize + 1]);
+            }
+        }
+        let before = t.head;
+        t.head += n;
+        c.prov.store(t.head, Relaxed);
+        if (before & !(PUB - 1)) != (t.head & !(PUB - 1)) {
+            c.head.store(t.head, Release);
+        }
+        EMIT_OK
+    })
+}
+
 /// End of a frame (or any unit of work) on this thread: record a [`id::FRAME`](crate::id::FRAME) event with
 /// `a = frame` and publish the thread's ring with a release store, so the collector sees everything up to the
 /// frame boundary without waiting for the ring to go quiet. Costs one release store (~75 ns on Apple Silicon),

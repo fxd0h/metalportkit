@@ -4,6 +4,8 @@
 //!   off      [--iters N]         cost of `trace!` with tracing OFF vs an empty loop
 //!   ticks                        cost of the tick counter vs the OS clock calls
 //!   demo     --shm NAME [--frames F] [--per-frame N] [--threads T]   emit a known stream (for the collector test)
+//!   demo-typed --shm NAME [--events N]   typed events (`event!`, 3 records each) with known values (query test)
+//!   typed    [--events N]        ns per `event!` call with 7 fields (3 records), store path, no consumer
 //!   all                          the standard set (each row in its own process), one line per row
 //!
 //! `lat` times bursts of `burst` back-to-back events with the tick counter (24 MHz on Apple Silicon = 41.7 ns per
@@ -38,6 +40,8 @@ fn main() {
         Some("ticks") => ticks_cost(),
         Some("all") => all(),
         Some("demo") => demo(&v),
+        Some("demo-typed") => demo_typed(&v),
+        Some("typed") => typed(arg(&v, "--events", 50_000u64)),
         _ => eprintln!("modes: lat | off | ticks | all"),
     }
 }
@@ -174,6 +178,49 @@ fn demo(v: &[String]) {
     }
     println!("emitted={} drops={}", threads as u64 * frames * (per + 1), rt::drops_total());
     rt::shutdown();
+}
+
+/// Event i: obj = i, (x, y, z) = (i % 10, i % 7, i % 5) as f32, ret = i % 3 == 0, caller = 0x1000 + (i % 4) * 0x10,
+/// frame = i / 100. Frame marks every 100 events.
+fn demo_typed(v: &[String]) {
+    let name: String = arg(v, "--shm", String::new());
+    let n: u64 = arg(v, "--events", 1000);
+    rt::init(&name, 14).expect("init shm");
+    for i in 0..n {
+        let (x, y, z) = ((i % 10) as f32, (i % 7) as f32, (i % 5) as f32);
+        rt::event!(rt::id::USER + 0x10, "demo_call", obj: u32 = i as u32, x: f32 = x, y: f32 = y, z: f32 = z,
+                   ret: u8 = (i % 3 == 0) as u8, caller: rt::Addr = 0x1000 + (i % 4) * 0x10, frame: u64 = i / 100);
+        if i % 100 == 99 {
+            rt::frame_mark(i / 100);
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+    println!("emitted={n} drops={}", rt::drops_total());
+    rt::shutdown();
+}
+
+#[inline(never)]
+fn typed_site(i: u64) {
+    let f = i as f32;
+    rt::event!(rt::id::USER + 0x11, "bench_call", obj: u32 = i as u32, x: f32 = f, y: f32 = f, z: f32 = f,
+               ret: u8 = (i & 1) as u8, caller: rt::Addr = i, frame: u64 = i);
+}
+
+fn typed(n: u64) {
+    let name = format!("rt-typed-bench-{}", std::process::id());
+    rt::init(&name, 20).expect("init shm"); // 1M records (32 MiB): 5 runs x n x 3 records must fit (no consumer)
+    let mut ns = Vec::new();
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        for i in 0..n {
+            typed_site(black_box(i));
+        }
+        ns.push(t.elapsed().as_secs_f64() * 1e9 / n as f64);
+    }
+    let drops = rt::drops_total();
+    rt::shutdown();
+    rt::unlink(&name);
+    println!("typed event (7 fields, 41 bytes, 3 records): p50 {:.2} ns per call over 5 runs of {n}, drops={drops}", med(&mut ns));
 }
 
 fn med(v: &mut [f64]) -> f64 {
