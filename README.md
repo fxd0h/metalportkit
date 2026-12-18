@@ -11,6 +11,16 @@ can be used alone, and the bash and Python tools are installed with one script.
 
 ![How the metalportkit pieces fit: a thin connection layer feeds ringtrace, framediff and runkit; the other libraries stand alone](docs/overview.svg)
 
+## Use it with coding agents (Claude Code and other MCP clients)
+
+metalportkit ships three parts for AI coding agents in [`agent/`](agent/README.md):
+
+- **Skills** (plain Markdown with frontmatter): the method — measure honestly, find the biggest term, oracle-check a shader translator, batch runs on one timing machine, brief sub-agents. Link them with `agent/install.sh skills` (into `~/.claude/skills`, or `agent/install.sh skills PROJECT/.claude/skills` for one project).
+- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): read access to runkit state, labfarm, ringtrace, framediff and the facts store, plus one guarded action. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
+- **Hooks** (`PreToolUse` scripts for Bash): block deletes, require the freshness gate before a measured run, refuse heavy jobs while a timing run holds the lock, warn on the wrong machine role. Copy `agent/hooks/hooks.example.json` to `~/.metalportkit-agent/hooks.json` and merge `agent/hooks/settings.example.json` into your agent settings.
+
+Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.py`. Details and the rules behind all three parts: [agent/README.md](agent/README.md).
+
 ## Install
 
 One command on a clean macOS (Apple Silicon) or Linux machine; no sudo, nothing system-wide:
