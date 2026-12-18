@@ -113,7 +113,7 @@ bash tools/selftest.sh
 
 ## History
 
-Every component was imported with its full git history (authors rewritten to the repository owner).
+The public history starts at a single initial import of the toolkit; earlier development happened in a private repository.
 
 ## Contributing
 
