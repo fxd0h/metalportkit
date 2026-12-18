@@ -71,6 +71,11 @@ def main(argv=None):
 
     p = sub.add_parser("import-rea", help="import an Evidence bundle written by REA (needs REA, see `rea-check`)")
     p.add_argument("bundle"); p.add_argument("--assume-rea", action="store_true", help="skip the REA availability check (the bundle was exported elsewhere)")
+    p = sub.add_parser("sync-rea", help="push names, fact comments and bookmarks into a reverse-engineering project (delta-only, idempotent)")
+    p.add_argument("--config", help="JSON file with any of: prefix, backend, project_dir, project, program, ghidra_home, workdir, marks, plan")
+    p.add_argument("--prefix", help="name prefix (default mpk_)"); p.add_argument("--plan", help="use this plan JSON instead of building one from the database")
+    p.add_argument("--backend", choices=["plan", "ghidra-headless"]); p.add_argument("--dry-run", action="store_true")
+    for k in ("project-dir", "project", "program", "ghidra-home", "workdir"): p.add_argument("--" + k)
     sub.add_parser("rea-check", help="is REA available here?")
 
     args = ap.parse_args(argv)
@@ -100,6 +105,8 @@ def _run(args):
         return 0 if d["available"] else 1
     db = _db(args)
     c = args.cmd
+    if c == "sync-rea":
+        print(_sync(db, args)); return
     if c == "add":
         if args.what == "symbol":
             pid = db.provenance(args.tool, args.call)
@@ -153,6 +160,23 @@ def _run(args):
             print("revfacts: REA not found on this machine (see README, Dependencies). The bundle file can still be read with --assume-rea.", file=sys.stderr)
             sys.exit(4)
         print(json.dumps(rea.import_bundle(db, args.bundle)))
+
+
+def _sync(db, a):
+    from . import sync
+    cfg = json.loads(Path(a.config).read_text()) if a.config else {}
+    g = lambda k, d=None: getattr(a, k, None) or cfg.get(k) or d
+    prefix = g("prefix", sync.PREFIX_DEFAULT)
+    pf = g("plan")
+    plan = json.loads(Path(pf).read_text()) if pf else sync.build_plan(db, prefix, [tuple(m) for m in cfg.get("marks", [])])
+    plan["prefix"] = prefix if not pf else plan.get("prefix", prefix)
+    backend = g("backend", "plan")
+    if backend == "plan":
+        return json.dumps(plan)
+    need = [k for k in ("project_dir", "project", "program", "ghidra_home") if not g(k)]
+    if need:
+        raise ValueError("ghidra-headless needs " + ", ".join(need))
+    return sync.run_headless(plan, g("workdir", "rfsync-work"), g("project_dir"), g("project"), g("program"), g("ghidra_home"), a.dry_run)
 
 
 if __name__ == "__main__":
