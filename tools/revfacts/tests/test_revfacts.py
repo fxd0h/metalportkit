@@ -205,5 +205,64 @@ class Cli(Base):
         self.assertIn('"symbols": 2', self.run_cli("import-rea", str(BUNDLE)).stdout)
 
 
+
+class SyncRea(Base):
+    def setUp(self):
+        super().setUp()
+        pid = self.db.provenance("by-hand", "t")
+        self.db.add_symbol(0x1191, "add scaled", "fn", "", "H", pid)
+        self.fid = self.db.add_fact("add_scaled returns a + 3*b " + "x" * 300, "math", "H", parse_range("0x1191+24"), pid)
+
+    def test_default_prefix_is_mpk(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db)
+        self.assertEqual(plan["names"], {"0x1191": "mpk_add_scaled"})
+        self.assertEqual(plan["prefix"], "mpk_")
+
+    def test_prefix_override_and_comment_cap(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db, "game_", marks=[("0x1191", "hot")])
+        self.assertEqual(plan["names"]["0x1191"], "game_add_scaled")
+        self.assertEqual(len(plan["comments"][0]["text"]), 200)
+        self.assertEqual(plan["comments"][0]["tag"], f"[rf {self.fid}]")
+        self.assertEqual(plan["marks"], [{"address": "0x1191", "label": "hot"}])
+
+    def test_delta_is_idempotent_and_reports_conflicts(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db, "game_")
+        d = sync.delta(plan, {})
+        self.assertEqual(d["names"], {"0x1191": "game_add_scaled"}); self.assertEqual(len(d["comments"]), 1)
+        applied = {"names": d["names"], "comments": {"0x1191": plan["comments"][0]["tag"] + " x"}}
+        self.assertEqual(sync.delta(plan, applied), {"names": {}, "comments": [], "marks": [], "conflicts": []})
+        self.assertEqual(sync.delta(plan, {"names": {"0x1191": "FUN_00001191"}})["names"], {"0x1191": "game_add_scaled"})
+        c = sync.delta(plan, {"names": {"0x1191": "someone_elses"}})
+        self.assertEqual(c["names"], {}); self.assertEqual(c["conflicts"][0]["have"], "someone_elses")
+
+    def test_legacy_prefix_is_renamed_not_a_conflict(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db, "game_", legacy_prefixes=["old_"])
+        d = sync.delta(plan, {"names": {"0x1191": "old_add_scaled"}})
+        self.assertEqual(d["names"], {"0x1191": "game_add_scaled"}); self.assertEqual(d["conflicts"], [])
+        files = sync.write_tsvs(plan, Path(self.tmp.name) / "w2")
+        self.assertEqual(sync.headless_command(plan, files, "/p", "p", "x", "/g", False)[-1], "old_")
+
+    def test_cli_plan_default_and_config_prefix(self):
+        cli = [sys.executable, str(ROOT / "bin" / "revfacts")]
+        env = dict(os.environ, MPK_REVFACTS_DB=str(self.path))
+        out = json.loads(subprocess.run(cli + ["sync-rea"], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out["names"]["0x1191"], "mpk_add_scaled")
+        cfg = Path(self.tmp.name) / "c.json"; cfg.write_text(json.dumps({"prefix": "demo_"}))
+        out = json.loads(subprocess.run(cli + ["sync-rea", "--config", str(cfg)], env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out["names"]["0x1191"], "demo_add_scaled")
+
+    def test_headless_command_and_dry_run_flag(self):
+        from revfacts import sync
+        plan = sync.build_plan(self.db, "game_")
+        files = sync.write_tsvs(plan, Path(self.tmp.name) / "w")
+        self.assertEqual(files["names"].read_text(), "0x1191\tgame_add_scaled\n")
+        cmd = sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", True)
+        self.assertEqual(cmd[-3:], ["game_", "1", ""]); self.assertIn("RfSync.java", cmd)
+        self.assertEqual(sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", False)[-2], "0")
+
 if __name__ == "__main__":
     unittest.main()
