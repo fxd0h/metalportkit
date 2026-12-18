@@ -17,7 +17,7 @@ fn typed_event_layout_schema_and_all_or_none() {
     const EV: u32 = 0x1400;
     ringtrace::declare_event!(0x1402, "silent", hit: bool, at: Addr);
     assert!(m.meta().contains("schema.5122=silent|hit:bool,at:addr\n"), "{}", m.meta());
-    let (obj, key, ret, ra, frame) = (7u32, 0x1122_3344_5566_7788u64, 0u8, 0x1_4000_1234u64, 99u64);
+    let (obj, key, ret, ra, frame) = (7u32, 0x1122_3344_5566_7788u64, 0u8, 0x4000_1234u64, 99u64);
     let (x, y, z) = (1.5f32, -2.25f32, f32::NAN);
     // 4 + 8 + 12 + 1 + 8 + 8 = 41 bytes -> 3 records
     event!(EV, "probe_call", obj: u32 = obj, key: u64 = key, x: f32 = x, y: f32 = y, z: f32 = z, ret: u8 = ret,

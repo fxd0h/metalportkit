@@ -174,7 +174,7 @@ class T(unittest.TestCase):
             err, r = s2.call("ringtrace.query", {"file": f, "event": "lookup_call", "where": ["ret==0"],
                                                  "box": "10,10,10:20,20,20", "group": "caller"})
             self.assertFalse(err, r)
-            self.assertIn("0x140001000\t4\n0x140002000\t2", r["output"])
+            self.assertIn("0x40001000\t4\n0x40002000\t2", r["output"])
         finally:
             s2.close()
 

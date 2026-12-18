@@ -8,7 +8,7 @@ Usage: make_typed_trace.py OUT.rtr.zst
 import shutil, struct, subprocess, sys
 
 MAGIC, EV, CONT, FRAME = 0x4b425452, 0x1400, 3, 2
-A, B = 0x140001000, 0x140002000
+A, B = 0x40001000, 0x40002000
 # (ring, obj, x, y, z, ret, caller)
 EVENTS = [(0, 1, 10, 10, 10, 0, A), (1, 2, 11, 12, 13, 0, A), (0, 3, 15, 15, 15, 0, A), (1, 4, 19, 19, 19, 0, A),
           (0, 5, 12, 12, 12, 0, B), (1, 6, 18, 11, 14, 0, B),

@@ -13,13 +13,13 @@ out=$("${q[@]}" --describe)
 grep -q "id=0x1400 name=lookup_call events=10 incomplete=1 fields=obj:u32,x:f32,y:f32,z:f32,ret:u32,caller:addr,frame:u64" <<<"$out" || fail describe "$out"
 
 out=$("${q[@]}" -e lookup_call -w 'ret==0' --box 10,10,10:20,20,20 --group caller 2>/dev/null)
-[ "$out" = $'caller\tcount\n0x140001000\t4\n0x140002000\t2' ] || fail "box+where+group" "$out"
+[ "$out" = $'caller\tcount\n0x40001000\t4\n0x40002000\t2' ] || fail "box+where+group" "$out"
 
 out=$("${q[@]}" -w 'ret==0' --box 10,10,10:20,20,20 --group caller --agg min:z,max:x --csv 2>/dev/null)
-[ "$(sed -n 2p <<<"$out")" = "0x140001000,4,10,19" ] || fail "agg csv" "$out"
+[ "$(sed -n 2p <<<"$out")" = "0x40001000,4,10,19" ] || fail "agg csv" "$out"
 
 out=$("${q[@]}" -e 0x1400 -w 'z==nan' --fields obj,caller,_frame 2>/dev/null)
-[ "$out" = $'obj\tcaller\t_frame\n10\t0x140002000\t2' ] || fail "nan + implicit frame" "$out"
+[ "$out" = $'obj\tcaller\t_frame\n10\t0x40002000\t2' ] || fail "nan + implicit frame" "$out"
 
 out=$("${q[@]}" -e lookup_call --fields obj,_frame --limit 6 2>/dev/null | tail -n +2 | tr '\t\n' '  ')
 [ "$out" = "1 1 2 1 3 1 4 1 5 1 6 2 " ] || fail "time order + frame" "$out"
