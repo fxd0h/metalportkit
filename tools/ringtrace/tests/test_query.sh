@@ -26,5 +26,11 @@ out=$("${q[@]}" -e lookup_call --fields obj,_frame --limit 6 2>/dev/null | tail 
 
 out=$("${q[@]}" -e nope 2>&1 || true)
 grep -q "no event 'nope'; have: lookup_call (0x1400)" <<<"$out" || fail "unknown event message" "$out"
-echo "PASS ringtrace-query (describe, where, box, group, agg, nan, frame, csv)"
+out=$("${q[@]}" -e lookup_call --after lookup_call:3 --fields obj 2>/dev/null | tail -n +2 | head -3 | tr '\n' ' ')
+[ "$out" = "3 4 5 " ] || fail "--after K-th record" "$out"
+rc=0; out=$("${q[@]}" -e lookup_call --after 0x7777 2>&1) || rc=$?
+[ $rc = 4 ] && grep -q "window start #1 missing: VOID" <<<"$out" || fail "--after absent -> exit 4" "$rc $out"
+n=$("${q[@]}" -e lookup_call --after lookup_call --window-s 0 --fields obj 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
+[ "$n" = 1 ] || fail "--window-s 0 keeps only the start" "$n"
+echo "PASS ringtrace-query (describe, where, box, group, agg, nan, frame, csv, after/window)"
 mv "$d" "$base/discard-rt-query-$$" 2>/dev/null || true

@@ -69,6 +69,10 @@ $Q -e lookup_call -w 'ret==0' --fields x,y,z,out,caller,_frame --sort -_t_ns --l
 - `-w 'F OP V'` (repeatable, all must hold): `== != < <= > >=`, numbers, `0x` hex, `nan` (`F==nan` is "is NaN").
 - `--box X0,Y0,Z0:X1,Y1,Z1` over `--box-fields` (default `x,y,z`), inclusive, any number of dimensions.
 - `--group F[,F]` gives a count per value (weighted by sampling) and `--agg op:F` with `min max mean sum nan`.
+- `--after EVENT[:K]` starts a measurement window at the K-th record of EVENT (a typed event name or any record id;
+  e.g. a "scene ready" event your program emits once it has put the test in a known state), `--window-s S` ends it
+  S seconds later. If EVENT is not in the file the query exits 4: the window never started, which is a void run,
+  not "zero events".
 - Implicit columns: `_frame` (the first frame mark at or after the event, on any thread), `_t_ns`, `_ring` (thread).
 
 Coding agents: the MCP tool `ringtrace.query` takes the same arguments (`file`, `event`, `where`, `box`, `group`,

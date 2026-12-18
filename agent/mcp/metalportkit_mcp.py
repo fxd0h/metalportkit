@@ -278,6 +278,10 @@ def ringtrace_query(a):
                 args += ["--" + k, str(a[k])]
         if a.get("box_fields"):
             args += ["--box-fields", a["box_fields"]]
+        if a.get("after"):
+            args += ["--after", str(a["after"])]
+        if a.get("window_s") is not None:
+            args += ["--window-s", str(float(a["window_s"]))]
         args += ["--limit", str(int(a.get("limit") or 200))]
     return tool_run("ringtrace-query.py", args, timeout=180)
 
@@ -305,11 +309,12 @@ TOOLS = {
         dict(S(file={"type": "string"}, frames={"type": "boolean"}), required=["file"])),
     "ringtrace.query": (ringtrace_query, "Typed probe events in a ringtrace file (written with ringtrace::event! / pj_record! / PJ_RECORD), by field name. "
         "With only `file`: list the events, their fields and counts. Otherwise rows or groups: where ['ret==0','z==nan'], box 'x0,y0,z0:x1,y1,z1', group 'caller', agg 'min:z,max:z'. "
+        "Window: after 'EVENT[:K]' keeps rows from the K-th record of EVENT (exit 4 = window never started: void), window_s caps it. "
         "Implicit columns _frame, _t_ns, _ring. How to add a probe: docs/add-a-probe.md.",
         dict(S(file={"type": "string"}, describe={"type": "boolean"}, event={"type": "string"},
                where={"type": "array", "items": {"type": "string"}}, box={"type": "string"}, box_fields={"type": "string"},
                group={"type": "string"}, agg={"type": "string"}, fields={"type": "string"}, sort={"type": "string"},
-               limit={"type": "integer"}), required=["file"])),
+               after={"type": "string"}, window_s={"type": "number"}, limit={"type": "integer"}), required=["file"])),
 }
 
 
