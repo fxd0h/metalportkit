@@ -133,10 +133,6 @@ bash tools/selftest.sh
 
 `.github/workflows/ci.yml` describes the same steps for macOS but is currently disabled. The Python reader needs `zstd` and numpy for its tests.
 
-## History
-
-The public history starts at a single initial import of the toolkit; earlier development happened in a private repository.
-
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
