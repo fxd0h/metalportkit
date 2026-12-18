@@ -11,6 +11,7 @@ bash "$here/install.sh" --prefix "$d" >/dev/null
 "$d/bin/labfarm" -h >/dev/null || { echo "FAIL labfarm start through the symlink"; exit 1; }
 if python3 -c "import numpy" 2>/dev/null; then
   python3 -I "$here/ringtrace/ringtrace-read.py" --help >/dev/null 2>&1 || python3 "$here/ringtrace/ringtrace-read.py" --help >/dev/null
+  bash "$here/ringtrace/tests/test_read_filters.sh" >/dev/null || { echo "FAIL ringtrace-read --ids/--f32x2"; exit 1; }
 else
   skip "ringtrace-read check" "numpy not installed (pip install numpy)"
 fi

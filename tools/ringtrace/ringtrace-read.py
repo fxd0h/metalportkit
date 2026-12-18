@@ -6,6 +6,8 @@
   ringtrace-read.py FILE --frames                events per frame, cut at FRAME records (id 2), per ring
   ringtrace-read.py FILE --header | --footer | --meta   the text blocks
 
+  --ids 0x10,17                                  keep only these record ids (--tsv, --stats)
+  --f32x2 0x10,17                                print a and b of these ids as two float32 each (low word, high word)
 `--names` is a TSV `id<TAB>name`; names the producer registered with ringtrace::meta("names", "513:A,514:B") are used
 too. A record with weight w stands for w calls (sampled sites): "weighted" counts add the weights.
 Needs `zstd` on the PATH and numpy.
@@ -110,7 +112,11 @@ def main():
     ap.add_argument("--footer", action="store_true")
     ap.add_argument("--meta", action="store_true")
     ap.add_argument("--names")
+    ap.add_argument("--ids", help="comma list of record ids to keep (decimal or 0x)")
+    ap.add_argument("--f32x2", help="comma list of ids whose a and b are printed as two float32 each (lo, hi)")
     a = ap.parse_args()
+    keep = {int(x, 0) for x in a.ids.split(",")} if a.ids else None
+    f2 = {int(x, 0) for x in a.f32x2.split(",")} if a.f32x2 else set()
     data, texts, chunks = load(a.file)
     if a.header:
         print("".join(texts[0]), end="")
@@ -128,11 +134,23 @@ def main():
         return
     names = names_from(texts[3] + texts[0], a.names)
     t0 = int(r["ts"].min())
+    if keep is not None:
+        m = np.isin(r["id"], np.array(sorted(keep), dtype=np.uint32))
+        r = {k: v[m] for k, v in r.items()}
+        if not len(r["ts"]):
+            print("no records with ids %s" % a.ids)
+            return
     order = np.argsort(r["ts"], kind="stable")
     if a.tsv:
         for i in order:
             idv = int(r["id"][i])
-            print("%d\t%d\t%d\t%s\t%d\t%d\t%d" % ((int(r["ts"][i]) - t0) * 1e9 / freq, r["ring"][i], idv, names.get(idv, "-"), r["weight"][i], r["a"][i], r["b"][i]))
+            if idv in f2:
+                fa = np.array([r["a"][i]], dtype="<u8").view("<f4")
+                fb = np.array([r["b"][i]], dtype="<u8").view("<f4")
+                av, bv = "%.9g,%.9g" % (fa[0], fa[1]), "%.9g,%.9g" % (fb[0], fb[1])
+            else:
+                av, bv = "%d" % r["a"][i], "%d" % r["b"][i]
+            print("%d\t%d\t%d\t%s\t%d\t%s\t%s" % ((int(r["ts"][i]) - t0) * 1e9 / freq, r["ring"][i], idv, names.get(idv, "-"), r["weight"][i], av, bv))
     if a.stats:
         span = (int(r["ts"].max()) - t0) / freq
         print("records=%d span_s=%.3f rate_per_s=%.0f" % (len(r["ts"]), span, len(r["ts"]) / span if span else 0))
