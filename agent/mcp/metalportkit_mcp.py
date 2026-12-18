@@ -7,7 +7,7 @@ No dependencies beyond the Python 3 standard library. Tools:
   runkit.pending, runkit.status, runkit.is_quiet, runkit.gate
   runkit.queue_heavy                      the one action; dry run unless dry_run=false AND MPK_ALLOW_QUEUE=1
   farm.machines, farm.claims
-  ringtrace.summary
+  ringtrace.summary, ringtrace.query      counts per id; typed events (ringtrace::event! / pj_record!) filtered and grouped by field
 
 Environment:
   MPK_ROOT         metalportkit checkout (default: two levels above this file's directory)
@@ -261,6 +261,27 @@ def ringtrace_summary(a):
     return tool_run("ringtrace-read.py", args, timeout=120)
 
 
+def ringtrace_query(a):
+    f = a.get("file")
+    if not f or not os.path.isfile(f):
+        raise ValueError("file not found: %r" % f)
+    args = [f]
+    if a.get("describe") or not a.get("event") and not a.get("where") and not a.get("group"):
+        args.append("--describe")
+    else:
+        if a.get("event"):
+            args += ["-e", str(a["event"])]
+        for w in a.get("where") or []:
+            args += ["-w", w]
+        for k in ("box", "group", "agg", "fields", "sort"):
+            if a.get(k):
+                args += ["--" + k, str(a[k])]
+        if a.get("box_fields"):
+            args += ["--box-fields", a["box_fields"]]
+        args += ["--limit", str(int(a.get("limit") or 200))]
+    return tool_run("ringtrace-query.py", args, timeout=180)
+
+
 S = lambda **p: {"type": "object", "properties": p, "additionalProperties": False}
 TOOLS = {
     "revfacts.query": (revfacts_query, "Search the reverse-engineering facts store (positive and negative findings). Query it before asking a new question.",
@@ -282,6 +303,13 @@ TOOLS = {
     "farm.claims": (farm_claims, "Who owns which machine or lock right now.", S()),
     "ringtrace.summary": (ringtrace_summary, "Per-ring and per-id counts of a ringtrace file, optionally events per frame.",
         dict(S(file={"type": "string"}, frames={"type": "boolean"}), required=["file"])),
+    "ringtrace.query": (ringtrace_query, "Typed probe events in a ringtrace file (written with ringtrace::event! / pj_record! / PJ_RECORD), by field name. "
+        "With only `file`: list the events, their fields and counts. Otherwise rows or groups: where ['ret==0','z==nan'], box 'x0,y0,z0:x1,y1,z1', group 'caller', agg 'min:z,max:z'. "
+        "Implicit columns _frame, _t_ns, _ring. How to add a probe: docs/add-a-probe.md.",
+        dict(S(file={"type": "string"}, describe={"type": "boolean"}, event={"type": "string"},
+               where={"type": "array", "items": {"type": "string"}}, box={"type": "string"}, box_fields={"type": "string"},
+               group={"type": "string"}, agg={"type": "string"}, fields={"type": "string"}, sort={"type": "string"},
+               limit={"type": "integer"}), required=["file"])),
 }
 
 

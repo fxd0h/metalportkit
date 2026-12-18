@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 bin="$prefix/bin"
-files=("$here"/runkit/bin/* "$here"/labfarm/bin/labfarm "$here"/framediff/bin/framediff "$here"/revfacts/bin/revfacts "$here"/ringtrace/ringtrace-read.py "$here"/ringtrace/ringtrace-lifecycle.py "$here"/metalportkit/bin/metalportkit)
+files=("$here"/runkit/bin/* "$here"/labfarm/bin/labfarm "$here"/framediff/bin/framediff "$here"/revfacts/bin/revfacts "$here"/ringtrace/ringtrace-read.py "$here"/ringtrace/ringtrace-query.py "$here"/ringtrace/ringtrace-lifecycle.py "$here"/metalportkit/bin/metalportkit)
 marker="# metalportkit-wrapper"
 act() { if [ "$dry" = 1 ]; then echo "would: $*"; else "$@"; fi; }
 if [ "$mode" = install ]; then

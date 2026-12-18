@@ -11,7 +11,7 @@ description: Use before starting any investigation of low frame rate, stutter or
 2. Account for the time. The named terms (CPU thread sections, GPU busy time, gaps with no command buffer, waits)
    must add up to at least 85 percent of a slow frame. Below that, you are guessing about the rest: add counters
    until the sum reaches 85 percent, then continue.
-3. Take the biggest term. Name it with a counter and find the code site (per-site counters, not a guess from a
+3. Take the biggest term. Name it with a counter (per-call detail: skill `add-a-probe`) and find the code site (per-site counters, not a guess from a
    profile shape).
 4. Fix it behind a switch (see `one-batch-per-train`). Measure before and after with `measure-honestly`.
 5. Re-account. The next biggest term is now a different one; repeat.

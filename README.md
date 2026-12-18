@@ -49,6 +49,13 @@ Python tools into `~/.local/bin`, writes a default `~/.metalportkit/metalportkit
 `metalportkit doctor` and the selftests. Re-running is safe. Useful flags: `--prefix DIR`, `--dry-run`, `--yes`,
 `--uninstall`. Details, requirements and troubleshooting: [docs/install.md](docs/install.md).
 
+## Add a probe in 5 minutes
+
+To see what a function does at run time (every call: arguments, result, caller, frame), place one line,
+`ringtrace::event!(ID, "name", x: f32 = x, ret: u32 = r, caller: Addr = ra, ...)` (C: `PJ_RECORD`), run with
+`ringtrace-collect`, then ask offline: `ringtrace-query.py run.rtr.zst -e name -w 'ret==0' --box 0,0,0:10,10,10 --group caller`.
+No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `ringtrace.query`.
+
 ## Start here: probejack
 
 **probejack is the one entry point.** Link it, place `pj_*` call sites, and every tool here reads what it writes: ringtrace
@@ -69,7 +76,7 @@ site) until `MPK_PROBEJACK_*` says otherwise. See [crates/probejack](crates/prob
 | L2 | siltune | Apple Silicon machine profile, QoS, workgroups, fan-out pool | [crates/siltune](crates/siltune/README.md) |
 | L3 | rdna2-decode, rdna2-oracle | RDNA2 shader decoder and reference interpreter | [crates/rdna2-oracle](crates/rdna2-oracle/README.md) |
 | L3 | revfacts | findings store with provenance (Python, REA optional) | [tools/revfacts](tools/revfacts/README.md) |
-| L4 | ringtrace-tools, ringtrace-read, ringtrace-lifecycle | collector and bench; Python reader; per-object stage tracking ("never completed" requests) | [crates/ringtrace-tools](crates/ringtrace-tools/README.md), [tools/ringtrace](tools/ringtrace) |
+| L4 | ringtrace-tools, ringtrace-read, ringtrace-query, ringtrace-lifecycle | collector and bench; Python reader; typed-event query (filter, box, group); per-object stage tracking ("never completed" requests) | [crates/ringtrace-tools](crates/ringtrace-tools/README.md), [tools/ringtrace](tools/ringtrace) |
 | L4 | runkit | measured runs, noise-aware compare, the speed and freshness gates, heavy-job queue and parallel slots, a job registry (`start`/`wait`/`jobs`), A/B experiments (`runkit-experiment`), stuck-proof locks (`runkit-lock`), Metal 4 hazard report (`runkit-hazards`) | [tools/runkit](tools/runkit/README.md) |
 | L4 | framediff tools | compare runs, `times` for the speed gate, sanity, match | [tools/framediff](tools/framediff) |
 | L4 | labfarm | machine inventory, placement, remote runs | [tools/labfarm](tools/labfarm/README.md) |

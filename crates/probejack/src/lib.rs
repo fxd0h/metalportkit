@@ -34,6 +34,9 @@ mod names;
 pub mod schema;
 
 pub use ctl::{Ctl, CtlWord};
+#[doc(hidden)]
+pub use ringtrace as __ringtrace;
+pub use ringtrace::Addr;
 pub use hash::{sha1_file, Sha1};
 pub use ident::{set_cache_key, set_kv, set_switch, write_identity};
 pub use names::{intern, name_of};
@@ -259,6 +262,19 @@ macro_rules! pj_event {
     ($id:expr, $a:expr, $b:expr) => {
         if $crate::on($crate::level::EVENTS) {
             $crate::event(($id) as u32, ($a) as u64, ($b) as u64);
+        }
+    };
+}
+
+/// `pj_record!(ID, "name", field: type = value, ...)`: one application event with named, typed fields (integers,
+/// `f32`/`f64`, `bool`, [`ringtrace::Addr`]) that `ringtrace-query.py` and the MCP tool `ringtrace.query` filter and
+/// group by name. Same encoding as [`ringtrace::event!`] (up to 128 bytes, schema written once per call site). Gated by
+/// the events category; when off it is one relaxed load and the values are not evaluated. `ID >= id::USER_MIN`.
+#[macro_export]
+macro_rules! pj_record {
+    ($id:expr, $name:literal $(, $f:ident : $t:ty = $v:expr)* $(,)?) => {
+        if $crate::on($crate::level::EVENTS) {
+            $crate::__ringtrace::event!($id, $name $(, $f : $t = $v)*);
         }
     };
 }

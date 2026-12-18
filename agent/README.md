@@ -8,14 +8,15 @@ for Claude Code (Agent Skills, MCP, hooks) but the skills are plain Markdown and
 
 | part | what it is | where |
 |---|---|---|
-| skills | seven short method documents, each with the mistakes that produced its rules | [skills/](skills) |
-| MCP server | read-mostly tools over runkit, labfarm, ringtrace, framediff and a facts store; one guarded action | [mcp/](mcp/README.md) |
+| skills | eight short method documents, each with the mistakes that produced its rules | [skills/](skills) |
+| MCP server | read-mostly tools over runkit, labfarm, ringtrace (incl. `ringtrace.query` on typed probe events), framediff and a facts store; one guarded action | [mcp/](mcp/README.md) |
 | hooks | Bash `PreToolUse` scripts: no deleting, freshness gate before a measured run, no heavy job under the timing lock, machine-role warning | [hooks/](hooks/README.md) |
 
 ## Skills
 
 | skill | use it when |
 |---|---|
+| `add-a-probe` | you want to see what a function does at run time: one typed ringtrace event per call (`event!` / `pj_record!` / `PJ_RECORD`), then `ringtrace-query.py` (filter, box, group by caller); never log lines |
 | `perf-investigation` | something is slow: find the biggest measured term, account for 85 percent of a slow frame, keep live and replay apart |
 | `measure-honestly` | any benchmark or "no difference" claim: quiet machine, freshness gate, noise from N runs of the unchanged program |
 | `one-batch-per-train` | several agents want runs on the timing machine: hand over arms, one build, one cache, one batch |

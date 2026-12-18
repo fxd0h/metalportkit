@@ -17,19 +17,23 @@
 //! trace!(MY_EVENT, 42, 7);
 //! // hot site: record about one call in 64, each record weighted by the calls it stands for
 //! ringtrace::trace_sampled!(MY_EVENT, 1, 0, 64);
+//! // typed fields, decoded by name by ringtrace-query.py (schema written once per call site)
+//! ringtrace::event!(MY_EVENT + 1, "lookup", key: u32 = 7u32, x: f32 = 1.5f32, ret: i32 = -1i32);
 //! ringtrace::frame_mark(1);
 //! ringtrace::shutdown();
 //! ```
 
 mod clock;
 mod compat;
+mod event;
 mod producer;
 mod shm;
 
 pub use clock::{tick_freq, ticks};
 pub use producer::{
-    drops_total, emit, EMIT_DROPPED, EMIT_NO_RING, EMIT_OK, emit_str, emit_try, emit_w, enabled, frame_mark, init, init_from_env, init_from_env_prefix, map, meta, retire_current, shutdown, Sampler,
+    drops_total, emit, emit_bytes, EMIT_DROPPED, EMIT_NO_RING, EMIT_OK, emit_str, emit_try, emit_w, enabled, frame_mark, init, init_from_env, init_from_env_prefix, map, meta, retire_current, shutdown, Sampler,
 };
+pub use event::{Addr, Field, Schema, EVENT_MAX_BYTES};
 pub use shm::{attach, closed, create, decode, drain, total_len, unlink, Header, Map, RingCtl, HDR, MAGIC, MAX_RINGS, PUB, REC};
 
 /// Reserved event ids. Ids from [`USER`](id::USER) up belong to the application.
@@ -38,6 +42,8 @@ pub mod id {
     pub const STR: u32 = 0x0001;
     /// End of a frame: `a` = frame number. See [`frame_mark`](crate::frame_mark).
     pub const FRAME: u32 = 0x0002;
+    /// Continuation of a typed event (`event!`): the next 16 bytes of the record before it on the same ring.
+    pub const CONT: u32 = 0x0003;
     /// First id free for the application.
     pub const USER: u32 = 0x0100;
 }

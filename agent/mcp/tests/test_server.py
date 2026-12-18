@@ -73,7 +73,7 @@ class T(unittest.TestCase):
         self.assertEqual(r["result"]["serverInfo"]["name"], "metalportkit")
         names = {t["name"] for t in self.s.rpc("tools/list")["result"]["tools"]}
         for n in ("revfacts.query", "revfacts.add", "framediff.summary", "runkit.pending", "runkit.status", "runkit.is_quiet",
-                  "runkit.gate", "runkit.queue_heavy", "farm.machines", "farm.claims", "ringtrace.summary"):
+                  "runkit.gate", "runkit.queue_heavy", "farm.machines", "farm.claims", "ringtrace.summary", "ringtrace.query"):
             self.assertIn(n, names)
         self.assertIn("error", self.s.rpc("nope"))
 
@@ -153,6 +153,30 @@ class T(unittest.TestCase):
 
     def test_ringtrace_missing_file(self):
         self.assertTrue(self.s.call("ringtrace.summary", {"file": "/nonexistent"})[0])
+        self.assertTrue(self.s.call("ringtrace.query", {"file": "/nonexistent"})[0])
+
+    def test_ringtrace_query_typed(self):
+        import shutil, subprocess
+        real = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+        if not (shutil.which("zstd") or os.path.exists("/opt/homebrew/bin/zstd")):
+            self.skipTest("zstd missing")
+        if subprocess.run([sys.executable, "-c", "import numpy"], capture_output=True).returncode:
+            self.skipTest("numpy missing")
+        f = os.path.join(self.ws, "typed.rtr.zst")
+        subprocess.run([sys.executable, os.path.join(real, "tools/ringtrace/tests/make_typed_trace.py"), f], check=True)
+        env = dict(self.env, MPK_ROOT=real)
+        env.pop("MPK_TOOLS_DIR")
+        s2 = Server(env)
+        try:
+            err, r = s2.call("ringtrace.query", {"file": f})
+            self.assertFalse(err, r)
+            self.assertIn("name=lookup_call events=10", r["output"])
+            err, r = s2.call("ringtrace.query", {"file": f, "event": "lookup_call", "where": ["ret==0"],
+                                                 "box": "10,10,10:20,20,20", "group": "caller"})
+            self.assertFalse(err, r)
+            self.assertIn("0x40001000\t4\n0x40002000\t2", r["output"])
+        finally:
+            s2.close()
 
 
 if __name__ == "__main__":

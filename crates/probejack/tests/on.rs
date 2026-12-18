@@ -1,7 +1,7 @@
 //! On: a frame with passes, GPU time, digests, counters and an event goes through a ring and decodes back; the
 //! identity file carries the binary's SHA-1, switches and cache key.
 use probejack::schema::{decode_record, NameAsm, Rec};
-use probejack::{kind, pj_counter, pj_digest, pj_digest_value, pj_event, pj_gpu_time, pj_pass_begin, pj_pass_end};
+use probejack::{kind, pj_counter, pj_record, pj_digest, pj_digest_value, pj_event, pj_gpu_time, pj_pass_begin, pj_pass_end};
 
 #[test]
 fn frame_roundtrip_and_identity() {
@@ -25,6 +25,7 @@ fn frame_roundtrip_and_identity() {
     probejack::frame_begin(5);
     pj_pass_begin!("shadow");
     pj_event!(0x1000, 3, 4);
+    pj_record!(0x1001, "typed", k: u32 = 9u32, v: f32 = 0.5f32, at: probejack::Addr = 0x40u64);
     pj_counter!("draws", 10);
     pj_counter!("draws", 2);
     pj_pass_end!("shadow");
@@ -40,12 +41,15 @@ fn frame_roundtrip_and_identity() {
     let mut names = NameAsm::default();
     let mut got = Vec::new();
     let mut table = std::collections::HashMap::new();
+    let mut typed = Vec::new();
     for r in v.chunks(ringtrace::REC) {
         let (_ts, id, _ring, _w, a, b) = ringtrace::decode(r);
         if id == ringtrace::id::STR {
             if let Some((k, i, t)) = names.push(a, b) {
                 table.insert((k, i), t);
             }
+        } else if id == 0x1001 {
+            typed.push((a, b));
         } else if let Some(x) = decode_record(id, a, b) {
             got.push(x);
         }
@@ -65,6 +69,9 @@ fn frame_roundtrip_and_identity() {
     assert_eq!(ctr, 12);
     assert_eq!(*got.last().unwrap(), Rec::FrameEnd { frame: 5 });
     assert_eq!(probejack::counter_value("draws"), 12);
+    // pj_record!: one 16-byte event (u32 + f32 + addr), fields packed in order, schema in the meta text
+    assert_eq!(typed, vec![(9 | (u64::from(0.5f32.to_bits()) << 32), 0x40)]);
+    assert!(m.meta().contains("schema.4097=typed|k:u32,v:f32,at:addr\n"), "{}", m.meta());
 
     // identity: SHA-1 equals what the system tool says about this very test binary
     probejack::shutdown();

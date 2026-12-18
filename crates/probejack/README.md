@@ -31,6 +31,7 @@ Status: 0.1, tested on macOS / Apple Silicon only. The Linux paths are written a
 | call (Rust / C) | category | what it records |
 |---|---|---|
 | `pj_event!(id, a, b)` / `PJ_EVENT` | events | one application event, `id >= 0x1000` |
+| `pj_record!(id, "name", f: u32 = v, ...)` / `PJ_RECORD(id, "name\|f:u32,...", packed_struct)` | events | one typed event (named fields, up to 128 bytes), queried with `ringtrace-query.py`: [docs/add-a-probe.md](../../docs/add-a-probe.md) |
 | `frame_begin(n)`, `frame_end(n)` / `pj_frame_begin`, `pj_frame_end` | frames | frame boundaries; `frame_end` also publishes the thread's ring |
 | `pj_pass_begin!("name")`, `pj_pass_end!` | frames | a named pass, tagged with the current frame |
 | `pj_gpu_time!("pass", ns)` | frames | GPU time of a pass, from your own timer |
