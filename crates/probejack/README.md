@@ -230,4 +230,4 @@ not found.
 ## Layout and dependencies
 
 Dependencies: `ringtrace` and `mpk-base` (workspace crates) and `libc`. The deprecated the old env-file variable are read in `src/compat.rs` only, with one warning, until the next minor release. Licence:
-GPL-3.0-or-later (the repository root).
+MIT (the repository root).

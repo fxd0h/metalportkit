@@ -49,4 +49,4 @@ python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.p
 
 ## License
 
-GPL-3.0-or-later, see the repository's LICENSE.
+MIT, see the repository's LICENSE.

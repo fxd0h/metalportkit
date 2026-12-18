@@ -1,6 +1,6 @@
 # metalportkit
 
-![licence](https://img.shields.io/badge/licence-GPL--3.0--or--later-blue)
+![licence](https://img.shields.io/badge/licence-MIT-blue)
 ![rust](https://img.shields.io/badge/rust-%E2%89%A5%201.85-orange)
 ![macOS arm64](https://img.shields.io/badge/macOS%20arm64-tested-brightgreen)
 ![linux x86_64](https://img.shields.io/badge/linux%20x86__64-tools%20and%20neutral%20crates-yellow)
@@ -143,4 +143,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

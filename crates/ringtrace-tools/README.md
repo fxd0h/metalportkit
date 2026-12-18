@@ -12,4 +12,4 @@ The reader is `tools/ringtrace/ringtrace-read.py`. The format is in `docs/ringtr
 cargo build --release -p ringtrace-tools
 ```
 
-GPL-3.0-or-later. See ../../LICENSE.
+MIT. See ../../LICENSE.

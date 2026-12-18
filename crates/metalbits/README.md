@@ -14,7 +14,7 @@ with synthetic data and on a real Metal device:
 *Left to right, top to bottom: hazard-based waits between passes, the retire queue behind an epoch clock, and the encoder filter.*
 
 Written in Rust (edition 2021). The pure parts depend on `libc` only. The `metal` feature (on by default, macOS only)
-adds `objc2`, `objc2-metal` and `block2`. License GPL-3.0-or-later. Status 0.1, not published to crates.io.
+adds `objc2`, `objc2-metal` and `block2`. License MIT. Status 0.1, not published to crates.io.
 
 ## Why
 
@@ -132,4 +132,4 @@ returns NO unless the serializer is configured with `CaptureBinaries` alone.
 
 ## License
 
-GPL-3.0-or-later (the repository root).
+MIT (the repository root).

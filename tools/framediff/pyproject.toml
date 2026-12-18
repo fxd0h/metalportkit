@@ -8,14 +8,14 @@ version = "0.1.0"
 description = "Compare GPU output between runs: render targets, buffer range digests, per-pass GPU times and shader-oracle verdicts, read from an open on-disk format. Heatmaps, picture sanity checks, scene matching, a content-addressed store."
 readme = "../../crates/framediff/README.md"
 requires-python = ">=3.9"
-license = { text = "GPL-3.0-or-later" }
+license = { text = "MIT" }
 authors = [{ name = "fxd0h" }]
 keywords = ["graphics", "gpu", "regression-testing", "render", "image-diff", "metal", "vulkan", "shader"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Topic :: Software Development :: Testing",
   "Topic :: Multimedia :: Graphics",
-  "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+  "License :: OSI Approved :: MIT License",
 ]
 dependencies = ["numpy>=1.22"]
 

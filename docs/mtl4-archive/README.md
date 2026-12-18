@@ -87,4 +87,4 @@ state; the headers describe the two options as flags.
 
 ## License
 
-GPL-3.0-or-later (reproducers included). See the repository root.
+MIT (reproducers included). See the repository root.

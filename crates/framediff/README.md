@@ -165,7 +165,7 @@ The Python tests include `judge` against a real `runkit-compare` and check the P
 
 ## License
 
-GPL-3.0-or-later (the repository root).
+MIT (the repository root).
 
 ## Owns, does not do, settings, exit codes
 

@@ -170,4 +170,4 @@ Set `MPK_TEST_DIR` to choose the work directory (default `scratch/` in this dire
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.

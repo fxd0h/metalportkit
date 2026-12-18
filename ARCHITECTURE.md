@@ -219,7 +219,7 @@ Python optional modules (numpy, zstandard) are imported lazily; missing = exit 4
   `tools/selftest.sh`. Tests write only under `$MPK_TEST_DIR` (default `target/mpk-test/`).
 - Every component README has the sections: what it owns, what it does not do, settings (env/config keys), formats,
   exit codes.
-- Licence: GPL-3.0-or-later, the root `LICENSE`; SPDX line `GPL-3.0-or-later` in manifests. Copyright notices name
+- Licence: MIT, the root `LICENSE`; SPDX line `MIT` in manifests. Copyright notices name
   the repository author identity, written once in the root README/LICENSE header, not per file.
 
 ## 4. Data flow

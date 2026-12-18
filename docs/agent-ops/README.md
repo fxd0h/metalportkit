@@ -38,4 +38,4 @@ If a number appears it comes with where it was measured. Nothing here has been t
 
 ## Licence
 
-GPL-3.0-or-later (the repository root), the same as the rest of this repository.
+MIT (the repository root), the same as the rest of this repository.

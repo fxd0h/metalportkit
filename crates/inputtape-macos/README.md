@@ -69,4 +69,4 @@ inputtape-macos = { version = "0.1", features = ["gamecontroller"] }
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.

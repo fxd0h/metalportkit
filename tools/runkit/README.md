@@ -349,7 +349,7 @@ It waits for real timeouts, so it takes about a minute. `tools/test-install-dash
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.
 
 ## Locks that cannot be held by a stuck job (`runkit-lock`, `runkit-ssh`)
 

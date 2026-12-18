@@ -58,7 +58,7 @@ The two runs disagree a lot, so these numbers show only that a persistent pool b
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.
 
 ## Settings
 

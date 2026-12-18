@@ -139,4 +139,4 @@ processes and checks the reader's counts against the producer's. The reader part
 
 ## Licence
 
-GPL-3.0-or-later. See ../../LICENSE.
+MIT. See ../../LICENSE.

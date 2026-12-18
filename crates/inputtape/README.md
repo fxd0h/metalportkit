@@ -76,4 +76,4 @@ ranges, replaying the cut tape equals replaying the original over the same span;
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.

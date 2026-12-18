@@ -176,8 +176,8 @@ def main(argv):
                     if dn not in allow or (lay <= 1 and dn != "libc"):
                         v("dep-external", "%s->%s" % (name, dn), "external crate not allowed for %s (L%d); allowlist: %s" % (
                             name, lay, ",".join(sorted(allow)) or "none"))
-            if pk.get("license") != "GPL-3.0-or-later":
-                v("manifest", name, "license must be GPL-3.0-or-later (license.workspace = true)")
+            if pk.get("license") != "MIT":
+                v("manifest", name, "license must be MIT (license.workspace = true)")
             if ws_msrv and pk.get("rust_version") != ws_msrv:
                 v("manifest", name, "rust-version must be the workspace one (%s)" % ws_msrv)
             if (pk.get("authors") or []) != ws_authors:

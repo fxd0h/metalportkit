@@ -67,4 +67,4 @@ The fixture `tests/toy/toy-bundle.json` is a real evidence export of `tests/toy/
 
 ## Licence
 
-GPL-3.0-or-later. See LICENSE.
+MIT. See LICENSE.

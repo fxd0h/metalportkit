@@ -9,4 +9,4 @@ Issues and pull requests are welcome.
   `cargo test --workspace --release`, `bash tools/runkit/test/selftest.sh`, `bash tools/selftest.sh`.
 - Tools fail closed: a check that cannot run says so (exit code, `VOID`, "not checkable"); it never reports a pass.
 - Commit messages say what changed and why, in plain language.
-- By contributing you agree your work is licensed under GPL-3.0-or-later, like the rest of the repository.
+- By contributing you agree your work is licensed under MIT, like the rest of the repository.

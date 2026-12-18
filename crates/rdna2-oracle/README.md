@@ -107,7 +107,7 @@ fixtures; `tools/gen_programs.py` the program words from `tests/asm`.
 
 ## Licence
 
-GPL-3.0-or-later (the repository root).
+MIT (the repository root).
 
 References: AMD, "RDNA 2" Instruction Set Architecture Reference Guide; LLVM AMDGPU backend (Apache-2.0 with LLVM
 exception), used for mnemonics and operand widths.
