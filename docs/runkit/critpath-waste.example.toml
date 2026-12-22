@@ -1,0 +1,57 @@
+# Example config for `runkit-critpath waste DIR --config FILE`. Patterns are Python regular expressions; an unknown key,
+# a bad pattern or a class that is not listed stops the tool (exit 2). A stack is a list of frames, leaf first; a frame has
+# a symbol name, the name of its binary and the path of that binary.
+
+[waste]
+# The rows of the map for running time, in print order. `other` is what no rule matches.
+classes = ["program", "runtime", "renderer"]
+other = "system"
+# Functions of the program itself: shown at wait sites and in the inclusive list (matched from the start of the name).
+functions = '^app_'
+# Frames of the layer between the program and the system, shown first at a wait site.
+wait_host = '^(engine|rt)_'
+# System calls that wait for a lock, and leaf functions that spin (these are the defaults).
+locks = 'mutexwait|rw_|lock_wait|unfair'
+spin = 'swtch|thread_switch|sched_yield|_yield|spin'
+# One map per root thread. A root needs its entry functions in [waste.roles].
+roots = ["update", "render"]
+
+# A thread has the role whose functions its stacks show most often.
+[waste.roles]
+update = ["app_update"]
+render = ["app_render"]
+worker = ["app_job_loop"]
+
+# Rules are tried in this order on each frame, from the leaf: the first frame that matches one decides the class.
+# So a system function called by the program counts as the program. symbol, binary, path: any of them may match.
+[waste.rule.program]
+class = "program"
+symbol = '^app_'
+[waste.rule.runtime]
+class = "runtime"
+symbol = '^rt_'
+binary = '^librt\.dylib$'
+[waste.rule.renderer]
+class = "renderer"
+symbol = '^engine_(draw|encode)'
+# fallback = true: tried only when no frame of the stack matched any other rule.
+[waste.rule.rest-of-engine]
+class = "runtime"
+binary = '^libengine'
+fallback = true
+
+# Several names of one function become one. tag_binary (optional): when it matches the binary, "@" + group 1 is added.
+[waste.rename.clones]
+match = '^(app_\w+)\.(?:cold|part)[\w.]*$'
+to = '\1'
+
+# How long names are printed (does not change the classes).
+[waste.display.short]
+match = '^engine_internal_'
+to = 'engine_'
+
+# Driver code below a class in `from` belongs to `class`; driver code with nothing of ours above it stays in `other`.
+[waste.driver]
+binary = '^(Metal|AGX|IOGPU)'
+from = ["renderer", "runtime"]
+class = "renderer"

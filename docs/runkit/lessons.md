@@ -97,3 +97,15 @@ crates that differ between agents rebuild. Rules: (a) rsync with `--checksum` an
 binary to an agent-named folder, since the next build into the shared target replaces it); (d) a no-op build leaves the binary older than the build start,
 so do not use "newer than start" as the proof of a fresh binary there; (e) print one line per build (mode, base, crates rebuilt) so a miss is visible.
 Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `RUNKIT_BUILD_PRIVATE=1`.
+
+## 24. A timeout has no waker: `runkit-critpath`
+A System Trace names a "made runnable by" thread for every wake, also when a timer ended the wait: it is the thread that happened to be on the core
+that took the timer interrupt. A chain built on that column alone charges a sleep to a stranger, often a thread that has nothing to do with the
+frame. Three signs say that nobody woke the sleeper: the row's note says "made runnable by a timer expiration"; its system call returned ETIMEDOUT
+(the psynch calls return it inside a packed value); the named thread's core was in an interrupt at that instant.
+
+## 25. A wait for all belongs to the last one: `runkit-critpath --merge-us`
+A thread that waits on a condition variable until N workers are done is woken by each of them, checks the count and blocks again within a few
+microseconds. Read wait by wait, the time is spread over all finishers in the order they end, and a fast worker looks guilty of the time in which the
+slow one was still running. Blocks at one wait site (same functions in the backtrace) with less than --merge-us of running between them are one wait,
+and the thread that ends the loop is its cause.

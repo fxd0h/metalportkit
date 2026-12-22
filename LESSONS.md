@@ -24,6 +24,8 @@ Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append 
 | 16 | Page-protection write tracking: unwatch order; kernel writes fail with EFAULT instead of faulting | doc (section 16) | n/a |
 | 17 | An A/B switch read once (OnceLock) cannot be flipped in-run | doc (section 17) | n/a |
 | 18 | Parallel agents share build state per base commit (same source path, sync INSIDE the lock) | `runkit-sharedbuild` (section 18) | `--selftest` |
+| 24 | A wait that ended by a timeout has no waker; the trace names the thread that was on the core | `runkit-critpath` (section 24) | `--selftest` |
+| 25 | A loop that waits for all N workers belongs to the last one, not to each in turn | `runkit-critpath` (section 25) | `--selftest` |
 
 ## 19. Nondeterministic scenes void A/B runs (18 Dec)
 Scripted runs from the same save and the same key presses can land in different game states (here: two scene states ~10 ms GPU apart, plus a menu-like "no world" state that still shows 30+ fps). Timing the key press to an internal milestone did not fix it. Classify every run by a scene signature read from the log (e.g. acceleration-structure instance counts and bounds), keep only runs in the expected state, retry the arm otherwise. fps and GPU ms alone cannot tell world from menu.
