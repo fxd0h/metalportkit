@@ -525,8 +525,8 @@ class Admission(object):
 
     def stand_aside(self):
         """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside.
-        Its turn is sure: every drain it gives up makes the next one twice as long, so in the end it outlasts the jobs
-        that keep refilling the slots."""
+        It never closes the queue while a running job may go on for longer than its limit. Its turn is sure: every drain
+        it gives up, and every time the jobs it waited for are replaced by new long ones, doubles the limit."""
         j, t = self.job, now()
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside")]
@@ -550,15 +550,18 @@ class Admission(object):
                 j.set(aside=None, held_since=None)
             return ""
         n = max(r.get("asides") or 0 for r in group)
-        if a and t - a["since"] >= a["limit"]:          # stood aside as long as a whole drain: the next one is longer
-            a = dict(a, since=t, limit=j["drain_max"] * 2 ** min(n, 20))
-            n += 1
-            j.set(aside=a)
         if n != j["asides"]:
             j.set(asides=n)
         limit = a["limit"] if a else j["drain_max"] * 2 ** min(n, 20)
-        left = dict((r["id"], seconds_left(r, t)) for r in held)
+        left = dict((r["id"], drain_rest(r, t)) for r in held)
         long_ones = sorted((i for i in left if left[i] is not None and left[i] > limit), key=lambda i: -left[i])
+        if long_ones and a and not a.get("after_limit") and not set(a["ids"]) & set(left):
+            # what it waited for has ended and new long jobs took the slots: the next limit is twice as long
+            n += 1
+            limit = j["drain_max"] * 2 ** min(n, 20)
+            long_ones = [i for i in long_ones if left[i] > limit]
+            a = dict(a, since=t, ids=long_ones, limit=limit) if long_ones else None
+            j.set(aside=a, asides=n)
         if not long_ones:
             if a and a.get("after_limit") and (set(a["ids"]) & set(left) or (not a["ids"] and t - a["since"] < limit)):
                 self._give_up_place()
@@ -571,9 +574,11 @@ class Admission(object):
             ids, why = sorted(left), "stands aside (--drain-max %gs passed without the machine being free); others may start" % limit
         else:
             ids = long_ones
-            why = "stands aside (--drain-max %gs): %s still runs about %d s; others may start" % (limit, ids[0], left[ids[0]])
+            why = "waits for %s, which may run %d s more (over --drain-max %gs): does not hold the queue" % (
+                ids[0], left[ids[0]], limit)
         if not a:
-            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones, limit=limit), held_since=None, asides=n + 1)
+            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones, limit=limit), held_since=None,
+                  asides=n if long_ones else n + 1)      # only a drain that was given up counts
         self._give_up_place()
         return sched.Why(why, ids)
 
@@ -691,6 +696,15 @@ def seconds_left(r, t):
         p = sched.profile(r.get("kind") or sched.kind_of(r.get("cmd") or []), sched.machine()) or {}
         e = p["seconds"] * 1.2 + 2 if p.get("n") and p.get("seconds") is not None else None
     return None if e is None else max(0.0, r["started_at"] + e - t)
+
+
+def drain_rest(r, t):
+    """How long a running job may go on, for --drain-max: what its earlier runs say, and once there is none or it is past
+    that, its wall cap. None only when there is no history and no cap."""
+    left = seconds_left(r, t)
+    if not left and r.get("cap_s"):
+        return max(0.0, r["started_at"] + r["cap_s"] - t)
+    return left
 
 
 def outer_job():
@@ -1401,10 +1415,10 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    Meanwhile it holds nobody back, and `runkit jobs` says what it waits for. --wait-max counts this wait
                    too. A mark already in the file counts: name one that only this run can write
   --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
-                   may last. When a running job is expected to go on for longer (its own expected time, or the earlier
-                   runs of the same command), or S passes, it gives its place back, others start, and it tries again,
-                   each time with a drain twice as long, so its turn comes. Several such jobs share one drain and run
-                   one after the other
+                   may last. While a running job may go on for longer (the earlier runs of the same command; without
+                   them, or past them, its wall cap) it does not close the queue and says which job it waits for. When S
+                   passes it gives its place back. Each drain given up, and each time new long jobs took the slots,
+                   doubles S, so its turn comes. Several such jobs share one drain and run one after the other
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)

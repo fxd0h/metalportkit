@@ -31,7 +31,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=541
+  DECLARED=547
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -741,7 +741,7 @@ if want drain; then
   ok "drain: the report says who it waits for and that it blocks nobody" $?
   stop "$JM" "$JH"
   # no history: it may close the queue, until the limit
-  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory -- sleep 9)")
+  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory --timeout 0 -- sleep 9)")
   JM=$(jid "$("$R" start --class measured --drain-max 3 -- true)"); sleep 0.6
   out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
   ok "drain: inside the limit the report says it closes the queue, and after whom" $?
@@ -759,6 +759,16 @@ if want drain; then
   eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
+  # no history, or past it: the wall cap says how long a job may go on, and the queue is not closed for it
+  seed pasthistory 0.5
+  for kind in unseen pasthistory; do
+    JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- sleep 7)"); [ $kind = pasthistory ] && sleep 3.5
+    JM=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
+    w=$(jf "$JM" waiting); JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 2
+    case $w in ("waits for $JH,"*"does not hold the queue") w=says ;; esac
+    eq "drain: $kind job with a long cap: the exclusive job does not close the queue, and says whom it waits for" "$(st "$JB") $w" "finished says"
+    gone "$JM" 20; eq "drain: ... and runs when that job has ended" "$(jf "$JM" outcome) $(st "$JH")" "ok finished"
+  done
   # a sure turn: slots that are refilled all the time must not keep a job that runs alone out for ever
   W=$T/drain; mkdir -p "$W"; rm -f "$W"/*
   faulty() { # faulty NAME SED: a copy of the tool with a fault in it; it must differ and still run
@@ -775,7 +785,7 @@ if want drain; then
   # one drain for all of them: they run one after the other, before the slot job that came later
   shared() { # shared RUNKIT -> "what the second says | the order in which they ran"
     local r=$1 H1 M1 M2 M3 S w; rm -f "$W/order"
-    H1=$(jid "$("$r" start --class check --slots 2 --kind held -- sleep 3)")
+    H1=$(jid "$("$r" start --class check --slots 2 --kind held --timeout 0 -- sleep 3)")
     M1=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m1 >> $W/order; sleep 0.5")"); sleep 0.4
     M2=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m2 >> $W/order; sleep 0.5")")
     M3=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m3 >> $W/order; sleep 0.5")")
@@ -787,6 +797,12 @@ if want drain; then
   faulty own 's/return sorted(others + \[j.d\], key.*/return [j.d]/'; ok "drain: the fault of a drain of its own is in" $?
   out=$(shared "$W/own/runkit/bin/runkit")
   eq "drain: with that fault the second does not share, so the check sees it" "${out%% *} $(echo "${out#*| }" | tr ' ' '\n' | grep -c '^m')" "alone 3"
+  faulty nocap 's/if not left and r.get("cap_s"):/if False:/'; ok "drain: the fault of a cap not looked at is in" $?
+  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- sleep 5)")
+  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 30 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
+  for j in $JM $JB $JH; do gone $j; done
   # and when the first stands aside, the others do too: none of them closes the queue in its place
   JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
   M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
@@ -807,8 +823,8 @@ if want lsof; then
   printf '#!/bin/sh\nexit 1\n' > "$W/bin/lsof"
   eq "lsof: one that answers 'nobody' is not reported (the control)" "$(PATH="$W/bin:$PATH" "$B/runkit-lock" watchdog --legacy "$W/x.lock" 2>&1)" ""
   L=$W/lint; mkdir -p "$L"
-  printf '%s\n' 'find / -name x' 'x=$(find "/" -type f)' "ssh host 'find / -name y'" > "$L/find.sh"
-  printf '%s\n' 'lsof -t /tmp/a' 'sudo /usr/sbin/lsof +D .' "sh -c 'lsof /x'" > "$L/lsof.sh"
+  printf '%s\n' 'find / -name x' 'x=$(find "/" -type f)' "ssh host 'find / -name y'" > "$L/find.sh"  # runkit-lint: ok (test data)
+  printf '%s\n' 'lsof -t /tmp/a' 'sudo /usr/sbin/lsof +D .' "sh -c 'lsof /x'" > "$L/lsof.sh"  # runkit-lint: ok (test data)
   printf '%s\n' 'find /Users -name x' 'find "$D/" -name x' 'find / -maxdepth 1' 'lsof -p 12' 'lsof -a -p $$ -d cwd' 'timeout 10 lsof -t f' 'echo "never run find / or lsof here"' 'command -v lsof >/dev/null' > "$L/fine.sh"
   eq "lint: find / is RK006, also quoted and over ssh" "$("$B/runkit" doctor --scripts "$L/find.sh" | grep -c ' RK006 ')" 3
   eq "lint: lsof without -p or a time limit is RK007" "$("$B/runkit" doctor --scripts "$L/lsof.sh" | grep -c ' RK007 ')" 3

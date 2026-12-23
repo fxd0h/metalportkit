@@ -10,7 +10,8 @@
 ### Fixed
 
 - runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
-  long), and several jobs that run alone share one drain and run one after the other.
+  long), and several jobs that run alone share one drain and run one after the other. It no longer closes the queue for a
+  running job whose cap is longer than the limit when nothing shorter is known about it.
 - `runkit-lock watchdog`: `lsof` has a time limit (`MPK_RUNKIT_LOCK_LSOF_S`, 10 s); on a timeout it says it could not
   tell who has the lock open and leaves it.
 - `runkit doctor --scripts`: RK006 (`find /`) and RK007 (`lsof` with neither `-p` nor a time limit).
