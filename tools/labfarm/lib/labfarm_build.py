@@ -33,8 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import labfarm_cfg as cfg  # noqa: E402
 import mpk_manifest  # noqa: E402
-sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "runkit", "lib"))
-import runkit_secrets as secrets  # noqa: E402
+import mpk_secrets as secrets  # noqa: E402
 
 USAGE = __doc__
 
