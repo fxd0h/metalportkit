@@ -25,6 +25,9 @@
 
 Arms (TSV, first line `# runkit.arms 1`, header `label env [binary] [note]`): row 1 is the base, every other row is
 compared with it; env = space-separated VAR=VAL. Adapter: JSON `runkit.experiment-adapter` 1 (see README).
+Guards (adapter, off unless set): "work": {"field": F, "max_diff_pct": 5, "action": "void"|"warn"} refuses a comparison
+whose arms did different work (F = a per-frame counter in the samples; medians per arm); "gpu_errors": {"log": REGEX,
+"field": F} drops a run with GPU errors. Both are reported on GUARD lines and in verdict.json "guards".
 Decision: median of the units per arm (ABAB: one per run; in-run: one per block), bootstrap CI of the difference,
 FASTER / SLOWER / SAME / INCONCLUSIVE; runs of different scene labels are never compared.
 Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; exit 0 PASS, 1 FAIL, 3 VOID,
@@ -59,6 +62,8 @@ def opts(a, names, flags=()):
 
 
 def summary(v):
+    for g in v.get("guards", []):
+        print("GUARD " + g)
     decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
     return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
 

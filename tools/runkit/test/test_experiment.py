@@ -47,6 +47,7 @@ APP_SHADE\t0\t\tyes\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tchanges translations
 APP_ODD\t0\t\t\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tno cache class
 APP_HWPATH\t0\tunset,0\tyes\tno\t-\t-\t-\t-\t!APP_HWPATH => emulated-path\tplay: path:emulated-path & !APP_DROPPED # emulated path corrupts memory\tLIVE\ttest\toff = emulated
 APP_DROPPED\tunset\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_MORE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tmore draws
 """
 
 
@@ -754,6 +755,87 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
             self.assertIn("line", str(c.exception))
         with self.assertRaises(E.EngineError):
             E.load_arms(write(os.path.join(d, "h.tsv"), "# runkit.arms 1\nlabel\tenv\tcolour\nb\t-\t\nx\t-\t\n"))
+
+
+def synthetic(base_work, cand_work, mode="abab", gpu=(), **work):
+    """A verdict over synthetic run results: the candidate is 10 % faster; work = one counter value per unit."""
+    a = E._merge(E.DEFAULTS, {"work": dict({"field": "draws", "max_diff_pct": 5.0, "action": "void"}, **work)})
+    plan = {"mode": mode, "context": "measure", "differing": [], "inrun_refused": [],
+            "arms": [{"label": n, "void": False, "findings": [], "binary_sha": "b", "env_hash": n} for n in ("base", "new")]}
+    runs = []
+    if mode == "abab":
+        for side, works, ms in (("base", base_work, 40.0), ("new", cand_work, 36.0)):
+            for i, w in enumerate(works):
+                runs.append({"idx": len(runs), "arm": side, "verdict": "PASS", "reasons": [], "label": "fast", "work": w,
+                             "metric": {"value": ms + 0.1 * i, "coverage": 1.0}})
+    else:
+        blocks = [{"arm": side, "value": ms + 0.1 * i, "coverage": 1.0, "work": w}
+                  for side, works, ms in (("base", base_work, 40.0), ("cand", cand_work, 36.0)) for i, w in enumerate(works)]
+        runs.append({"idx": 0, "arm": "base", "verdict": "PASS", "reasons": [], "label": "fast", "blocks": blocks})
+    for i in gpu:
+        runs[i].update(verdict="VOID", reasons=["dropped"], gpu_errors={"n": 2, "first": "x"})
+    return E.judge(plan, runs, a)
+
+
+class Guards(unittest.TestCase):
+    def test_arms_that_did_different_work_are_refused(self):
+        for mode in ("abab", "inrun"):
+            v = synthetic([1000] * 3, [1100] * 3, mode)
+            c = v["comparisons"][0]
+            self.assertEqual((v["verdict"], c["decision"]), ("VOID", "VOID"), mode)
+            self.assertIn("different work", c["why"])
+            self.assertIn("10.0 %", c["why"])
+            self.assertEqual(v["numbers"], [])          # nothing to quote from a refused comparison
+            self.assertTrue(v["guards"])
+
+    def test_equal_work_is_judged(self):
+        for mode in ("abab", "inrun"):
+            v = synthetic([1000] * 3, [1000, 1002, 998], mode)
+            self.assertEqual((v["verdict"], v["comparisons"][0]["decision"]), ("PASS", "FASTER"), mode)
+            self.assertNotIn("guards", v)
+        self.assertEqual(synthetic([1000] * 3, [1050] * 3)["verdict"], "PASS")       # at the limit
+        self.assertEqual(synthetic([1000] * 3, [1100] * 3, max_diff_pct=15)["verdict"], "PASS")
+
+    def test_warn_action_and_spread_inside_an_arm(self):
+        v = synthetic([1000] * 3, [1100] * 3, action="warn")
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("WARN", v["guards"][0])
+        v = synthetic([900, 1000, 1100], [900, 1000, 1100])
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("one arm", v["guards"][0])
+
+    def test_missing_work_counter_is_not_equal_work(self):
+        v = synthetic([1000, 1000, None], [1000] * 3)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("not checkable", v["comparisons"][0]["why"])
+
+    def test_dropped_runs_are_reported(self):
+        v = synthetic([1000] * 4, [1000] * 4, gpu=(0,))
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("dropped: 2 GPU error", v["guards"][0])
+        v = synthetic([1000] * 3, [1000] * 3, gpu=(0,))
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("dropped for GPU errors", v["comparisons"][0]["why"])
+
+    def test_guard_typos_are_refused(self):
+        d = os.path.join(TEST, "guard-typo")
+        for bad in ({"work": {"feild": "draws"}}, {"work": {"field": "draws", "action": "ignore"}},
+                    {"gpu_errors": {}}, {"gpu_errors": {"log": "("}}):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, **bad))
+
+    def test_end_to_end(self):
+        d = os.path.join(TEST, "guards-run")
+        once = os.path.join(d, "gpu-error-once")
+        adapter(d, work={"field": "draws"}, gpu_errors={"log": "^gpu error:"}, decision={"min_n": 2})
+        arms(d, [("base", "-"), ("more", "APP_MORE=1 APP_FAST=1")])
+        r, v = experiment(d, extra=["--repeats", "3"], env={"FAKE_GPU_ERR": once})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("GUARD run 0 (base) dropped: 1 GPU error", r.stdout)
+        self.assertIn("different work", v["comparisons"][0]["why"])
+        self.assertEqual([x["verdict"] for x in v["runs"]].count("VOID"), 1)
+        with open(os.path.join(d, "out", "runs", "01-more", "samples.tsv")) as f:
+            self.assertIn("draws", f.read().splitlines()[1].split("\t"))
 
 
 if __name__ == "__main__":

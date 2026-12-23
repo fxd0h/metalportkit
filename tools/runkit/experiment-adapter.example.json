@@ -10,6 +10,8 @@
  "samples": {"regex": "stats t=([0-9.]+) (.*)$"},
  "world_ready": "stat:draws>=5000 x5",
  "metric": {"field": "frame_ms", "unit": "ms"},
+ "work": {"field": "draws", "max_diff_pct": 5},
+ "gpu_errors": {"log": "command buffer (failed|error)"},
  "window": {"start_s": 20, "end_s": 80},
  "effect_deadline_s": 20,
  "fingerprint": [{"name": "tris", "field": "rt_tris", "at_s": 25}],
@@ -18,7 +20,8 @@
  "stop": {"argv": ["{adapter_dir}/launch.sh", "stop"]},
  "preflight": {"argv": ["{adapter_dir}/cache-ready.sh", "{binary}", "{env_file}"]},
  "inrun": {"warm_s": 20, "block_s": 15, "settle_s": 3, "pairs": 4},
- "lock": {"path": "~/.metalportkit/runkit/experiment.lock", "busy_regex": "(^|/)my-engine( |$)", "wait_s": 7200},
+ "app": {"exe": ["my-engine"]},
+ "lock": {"path": "~/.metalportkit/runkit/experiment.lock", "wait_s": 7200},
  "quiet": {"window_s": 60, "interval_s": 5, "gpu_max": 2, "cpu_max": 400, "max_wait_s": 900},
  "disk": {"min_free_gb": 50, "max_total_gb": 40, "paths": []},
  "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1}

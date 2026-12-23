@@ -61,6 +61,8 @@ DEFAULTS = {
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
     "control": None,                    # {"argv": [... "{assign}" ...], "ok_regex": "..."}
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
+    "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
+    "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -130,7 +132,31 @@ def load_adapter(path):
     if (a.get("lock") or {}).get("busy_regex"):
         raise EngineError("adapter %s: lock.busy_regex is retired (command-line matching finds its own waiters): "
                           "use \"app\": {\"exe\": [process names], \"pid_files\": [...]}" % path, 2)
-    return _merge(DEFAULTS, a)
+    a = _merge(DEFAULTS, a)
+    _check_guards(a, path)
+    return a
+
+
+def _check_guards(a, path):
+    """The verdict guards, checked at load: a typo must not turn a guard off."""
+    w, g = a.get("work"), a.get("gpu_errors")
+    if w is not None:
+        if not isinstance(w, dict) or set(w) - {"field", "max_diff_pct", "action"} or not w.get("field"):
+            raise EngineError('adapter %s: work is {"field": NAME, "max_diff_pct": N, "action": "void"|"warn"}' % path, 2)
+        w.setdefault("max_diff_pct", 5.0)
+        w.setdefault("action", "void")
+        if isinstance(w["max_diff_pct"], bool) or not isinstance(w["max_diff_pct"], (int, float)) or w["max_diff_pct"] < 0:
+            raise EngineError("adapter %s: work.max_diff_pct is a number >= 0" % path, 2)
+        if w["action"] not in ("void", "warn"):
+            raise EngineError("adapter %s: work.action is void or warn" % path, 2)
+    if g is not None:
+        if not isinstance(g, dict) or set(g) - {"log", "field"} or not (g.get("log") or g.get("field")):
+            raise EngineError('adapter %s: gpu_errors is {"log": REGEX} and/or {"field": NAME}' % path, 2)
+        if g.get("log"):
+            try:
+                re.compile(g["log"])
+            except re.error as x:
+                raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
 
 
 ARM_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -316,6 +342,27 @@ def window_metric(samples, t0, t1, field, all_samples=None):
     cov = min(1.0, len(w) / exp) if exp else 0.0
     return {"value": D.median(w) if w else None, "n": len(w), "coverage": round(cov, 3),
             "window": [round(t0, 3), round(t1, 3)]}
+
+
+def work_value(samples, t0, t1, field):
+    """Median of the work counter over [t0, t1), None when no sample there has it."""
+    w = [R.num(s.get(field)) for s in cut(samples, t0, t1)]
+    w = [x for x in w if x is not None]
+    return D.median(w) if w else None
+
+
+def gpu_errors(spec, samples, lines):
+    """(count, first): log lines matching spec["log"] plus samples whose spec["field"] counter is above 0."""
+    hits = []
+    if spec.get("log"):
+        rx = re.compile(spec["log"])
+        hits += [l.strip() for l in lines if rx.search(l)]
+    if spec.get("field"):
+        for s in samples:
+            x = R.num(s.get(spec["field"]))
+            if x is not None and x > 0:
+                hits.append("%s=%s at t=%.2f" % (spec["field"], s.get(spec["field"]), s["t"]))
+    return len(hits), (hits[0][:200] if hits else None)
 
 
 def at_value(samples, field, t):
@@ -777,11 +824,26 @@ class Engine:
         if tail is None or not tail.samples:
             res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found"))
         res = self._judge_run(res, tail, mode, env, flips, cand_env)
+        self._gpu_guard(res, tail, run_dir)
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    def _gpu_guard(self, res, tail, run_dir):
+        """A run with GPU errors drew something else: it is dropped (VOID), and says so."""
+        spec = self.a.get("gpu_errors")
+        if not spec:
+            return
+        lines, out = [l for _, _, l in tail.lines] if tail is not None else [], os.path.join(run_dir, "launcher.out")
+        if res.get("log") != out and os.path.isfile(out):
+            lines += open(out, errors="replace").read().splitlines()
+        n, first = gpu_errors(spec, tail.samples if tail is not None else [], lines)
+        res["gpu_errors"] = {"n": n, "first": first}
+        if n:
+            res["verdict"] = "VOID"
+            res["reasons"].append("dropped: %d GPU error(s), first: %s" % (n, first))
 
     def _unset(self, k):
         s = self.registry.get(k)
@@ -798,6 +860,8 @@ class Engine:
         if mode == "abab":
             res["metric"] = window_metric(tail.samples, world + float(a["window"]["start_s"]),
                                           world + float(a["window"]["end_s"]), f)
+            if a.get("work"):
+                res["work"] = work_value(tail.samples, *res["metric"]["window"], field=a["work"]["field"])
             if "effects" not in res:
                 res["effects"] = effects(self.registry, list(res_arm_env(res, self)), env,
                                          cut(tail.samples, world, 1e18), [l for _, t, l in tail.lines if t is None or t >= world])
@@ -814,6 +878,8 @@ class Engine:
                 t1 = flips[i + 1]["t"] if i + 1 < len(flips) else fl["t"] + float(a["inrun"]["block_s"])
                 m = window_metric(tail.samples, t0, t1, f, all_samples=tail.samples)
                 m["arm"] = fl["to"]
+                if a.get("work"):
+                    m["work"] = work_value(tail.samples, t0, t1, a["work"]["field"])
                 blocks.append(m)
             res["blocks"] = blocks
             short = [b for b in blocks if b["coverage"] < float(a["min_coverage"])]
@@ -849,7 +915,8 @@ class Engine:
         with open(os.path.join(run_dir, "run.json"), "w") as f:
             json.dump(res, f, indent=1, default=str)
         if tail is not None:
-            fields = ["t"] + sorted({self.a["metric"]["field"]} | {x["field"] for x in self.a.get("fingerprint", [])})
+            guards = {(self.a.get(k) or {}).get("field") for k in ("work", "gpu_errors")} - {None}
+            fields = ["t"] + sorted({self.a["metric"]["field"]} | {x["field"] for x in self.a.get("fingerprint", [])} | guards)
             with open(os.path.join(run_dir, "samples.tsv"), "w") as f:
                 f.write("# runkit.experiment-samples 1\n" + "\t".join(fields + ["arrival"]) + "\n")
                 for s in tail.samples:
@@ -922,6 +989,8 @@ class Engine:
         v = judge(plan, runs, self.a)
         v["experiment"]["out"] = self.out
         json.dump(v, open(os.path.join(self.out, "verdict.json"), "w"), indent=1, default=str)
+        for g in v.get("guards", []):
+            self.log("GUARD " + g)
         return v
 
 
@@ -962,7 +1031,27 @@ def judge(plan, runs, a):
     unit = a["metric"].get("unit", "")
     field = a["metric"]["field"]
     base = plan["arms"][0]
-    comps, unknowns = [], []
+    comps, unknowns, guards = [], [], []
+    work = a.get("work")
+    bad_gpu = [r for r in runs if (r.get("gpu_errors") or {}).get("n")]
+    for r in bad_gpu:
+        guards.append("run %s (%s) dropped: %d GPU error(s)" % (r["idx"], r["arm"], r["gpu_errors"]["n"]))
+    dropped = " (%d run(s) dropped for GPU errors)" % len(bad_gpu) if bad_gpu else ""
+
+    def guard_work(cand, where, bu, cu):
+        """The work check of one comparison (inside one label): (info, refusal text or None)."""
+        w = D.work_check(bu, cu, work["max_diff_pct"])
+        w["field"] = work["field"]
+        text = "%s%s: work counter %s, %s" % (cand, " label %s" % where if where else "", work["field"], w["why"])
+        if not w["ok"]:
+            if work["action"] == "warn":
+                guards.append("WARN the arms did different work, %s" % text)
+                return w, None
+            guards.append("refused, the arms did different work: %s" % text)
+            return w, "the arms did different work: %s" % text
+        if w["spread_pct"] > work["max_diff_pct"]:
+            guards.append("WARN %s: %s differs by %.1f %% between units of one arm" % (cand, work["field"], w["spread_pct"]))
+        return w, None
     for c in plan["arms"][1:]:
         comp = {"base": base["label"], "cand": c["label"]}
         if base["void"] or c["void"]:
@@ -993,6 +1082,14 @@ def judge(plan, runs, a):
                                     "cand": _prov(c, good, lab, len(cu), min(covs) if covs else None, unit, src)})
             if not good:
                 comp["why"] = "no valid in-run: " + "; ".join(r2 for r in runs for r2 in r["reasons"])
+            if work and good:
+                wb, wc = ([b.get("work") for r in good for b in r.get("blocks", []) if b["arm"] == side and b["value"] is not None]
+                          for side in ("base", "cand"))
+                comp["work"], refusal = guard_work(c["label"], lab, wb, wc)
+                if refusal:
+                    for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi"):
+                        comp.pop(k, None)
+                    comp.update(decision="VOID", verdict="VOID", why=refusal)
             comps.append(comp)
             continue
         br = [r for r in runs if r["arm"] == base["label"] and r["verdict"] == "PASS"]
@@ -1012,15 +1109,24 @@ def judge(plan, runs, a):
             d.update(label=lab, provenance={
                 "base": _prov(base, [r for r in br if r["label"] == lab], lab, len(bu), min(covb) if covb else None, unit, src),
                 "cand": _prov(c, [r for r in cr if r["label"] == lab], lab, len(cu), min(covc) if covc else None, unit, src)})
+            if work and bu and cu:
+                d["work"], refusal = guard_work(c["label"], lab, [r.get("work") for r in br if r["label"] == lab],
+                                                [r.get("work") for r in cr if r["label"] == lab])
+                if refusal:
+                    d.update(decision="VOID", verdict="VOID", why=refusal, refused="work")
             per.append(d)
         counts = {lab: [sum(1 for r in br if r["label"] == lab), sum(1 for r in cr if r["label"] == lab)] for lab in labels}
         judged = [d for d in per if d["decision"] != "VOID"]
-        if not judged:
+        refused = [d for d in per if d.get("refused")]
+        if refused:                                   # one label with different work refuses the whole comparison
+            comp.update(decision="VOID", verdict="VOID", why="; ".join(d["why"] for d in refused) + dropped,
+                        per_label=per, runs_per_label=counts)
+        elif not judged:
             why = "no scene label with n >= %d on both arms (cross-label comparison refused); runs per label " \
                   "[base, cand]: %s" % (dec["min_n"], counts)
             if not br or not cr:
                 why = "no valid runs on %s" % ("both arms" if not br and not cr else ("the base" if not br else "the candidate"))
-            comp.update(decision="VOID", verdict="VOID", why=why, per_label=per, runs_per_label=counts)
+            comp.update(decision="VOID", verdict="VOID", why=why + dropped, per_label=per, runs_per_label=counts)
         else:
             words = [d["verdict"] for d in judged]
             decs = sorted({d["decision"] for d in judged})
@@ -1028,8 +1134,10 @@ def judge(plan, runs, a):
                         verdict="VOID" if "VOID" in words or len(decs) > 1 else words[0],
                         per_label=per, runs_per_label=counts, label=",".join(d["label"] for d in judged))
             if len(judged) == 1:
-                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance"):
-                    comp[k] = judged[0].get(k)
+                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance",
+                          "work"):
+                    if k != "work" or work:
+                        comp[k] = judged[0].get(k)
         comps.append(comp)
     words = [x["verdict"] for x in comps]
     overall = "VOID" if not words or "VOID" in words else ("FAIL" if "FAIL" in words else "PASS")
@@ -1043,7 +1151,8 @@ def judge(plan, runs, a):
     runs_void = [r for r in runs if r["verdict"] != "PASS"]
     if runs_void:
         unknowns.append("%d of %d runs VOID (see runs[].reasons)" % (len(runs_void), len(runs)))
-    return {"format": VERDICT_FORMAT, "version": 1,
+    unknowns.extend(guards)
+    out = {"format": VERDICT_FORMAT, "version": 1,
             "experiment": {"adapter": a.get("name"), "adapter_path": a.get("_path"), "mode": plan["mode"],
                            "context": plan["context"], "differing": plan["differing"], "metric": a["metric"],
                            "inrun_refused": plan["inrun_refused"]},
@@ -1051,6 +1160,9 @@ def judge(plan, runs, a):
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
                                             "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks")} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
+    if guards:
+        out["guards"] = guards
+    return out
 
 
 def rejudge(out, adapter):

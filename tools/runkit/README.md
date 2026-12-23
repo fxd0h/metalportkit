@@ -223,6 +223,20 @@ and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
 
+Verdict guards (both off unless the adapter sets them):
+
+- `"work": {"field": "draws", "max_diff_pct": 5, "action": "void"}`: a per-frame work counter from the samples. Its median
+  over the metric window (ABAB) or block (in-run) is compared between the arms, inside one label. Medians further apart than
+  `max_diff_pct` of the base mean the arms did different work: the comparison is VOID and `verdict.json` holds no number for
+  it. `"action": "warn"` only reports it (for a switch that is meant to change the count). A unit without the counter is
+  "not checkable", also VOID. A large spread between the units of one arm is a warning. The field must be a per-frame
+  value: a running total grows with the length of the run.
+- `"gpu_errors": {"log": "REGEX", "field": "NAME"}` (one or both): a run with a matching log line, or a sample where the
+  counter is above 0, is dropped (VOID) with the count and the first one. The other runs are judged, if `min_n` still holds.
+
+Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
+`judge` on a directory recorded without `work` cannot check it and says so.
+
 One source of truth for the env: `runkit-experiment env --adapter A --arms T [--env-file E] [--binary B] <arm>|--all
 --out DIR` writes `DIR/<arm>.env`, byte for byte the file that arm launches with (the engine's own writer is used by
 launch, preflight, prebake and this command; `{env_file}` in every adapter argv is that file). Any external tool reads it.
