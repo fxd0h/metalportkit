@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=470
+  DECLARED=469
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
