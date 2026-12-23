@@ -245,6 +245,58 @@ def profile_rules(M):
         m["basis"] == "measured" and m["wired"] == m["mem"] and m["mem"] >> 20 == 900 * 1.1 + 128, (a, n, m)
 
 
+def red_prof(M, *runs):
+    """A profile of red or stopped runs only: (peak MB, seconds, end)."""
+    rs = [dict(id=str(i), mem_mb=m, wired_mb=None, wired_src="x", cores=1.0, seconds=s, gpu=True, full=False, at=i,
+               **({"end": e} if e else {})) for i, (m, s, e) in enumerate(runs)]
+    return dict(M.summary(rs), n=0, runs=rs)
+
+
+def red_basis(M, *runs):
+    return M.needs("gpu", red_prof(M, *runs), 24 << 30, 15, 2650)["basis"]
+
+
+def red_real_case(M):
+    """Three red runs, one of them just above the declared need: the job goes beside a first run that is large."""
+    p = red_prof(M, (2671, 1639, "red"), (1756, 1212, "red"), (2685, 1219, "red"))
+    n = M.needs("gpu", p, 24 << 30, 15, 2650)
+    other = dict(id="o", kind="other", basis="measured", mem=6 << 30, wired=1 << 30, cores=1.0, uses_gpu=False)
+    w = dict(memsize=24 << 30, gpu_limit=18 << 30, ncpu=15, wired=3 << 30, gpu=0, avail=20 << 30)
+    why = M.fits_beside(dict(n, id="j", kind="gate"), [other], w, M.settings())
+    old = M.fits_beside(dict(M.needs("gpu", None, 24 << 30, 15, 3500), id="j", kind="gate"), [other], w, M.settings())
+    return n["basis"] == "declared, 3 red runs measured" and n["mem"] >> 20 == int(2685 * 1.1 + 128) and why == "" and \
+        old.startswith("first run of"), (n["basis"], n["mem"] >> 20, why, old)
+
+
+def red_short(M):
+    a = red_basis(M, (2600, 1600, "red"), (2600, 1200, "red"), (100, 5, "red"))
+    b = red_basis(M, (2600, 1600, "red"), (100, 90, "red"))          # long enough, but much shorter than the other
+    c = red_basis(M, (100, 5, "red"), (100, 6, "red"))               # compile errors only
+    return a == "declared, 2 red runs measured" and b == c == "declared", (a, b, c)
+
+
+def red_over(M):
+    a = red_basis(M, (2600, 1600, "red"), (2600, 1500, "red"), (2916, 1400, "red"))       # 2650 + 10 % = 2915
+    b = red_basis(M, (2600, 1600, "red"), (2600, 1500, "red"), (2915, 1400, "red"))
+    c = red_basis(M, (2600, 1600, "red"), (2600, 1500, "red"), (4000, 30, "cut"))
+    return a == c == "declared" and b == "declared, 3 red runs measured", (a, b, c)
+
+
+def red_killed(M):
+    a = red_basis(M, (2600, 1600, "red"), (2600, 1500, "cut"), (2600, 1500, None))
+    how = [M.how_it_ended(*x) for x in ((0,), (1,), (2,), (-9,), (124,), (137,), (71,), (76,), (1, True))]
+    return a == "declared" and how == ["ok", "red", "red"] + ["cut"] * 6, (a, how)
+
+
+def red_first(M):
+    a, b = red_basis(M), red_basis(M, (2600, 1600, "red"))
+    n = M.needs("gpu", red_prof(M, (2600, 1600, "red")), 24 << 30, 15, 3500)
+    other = dict(id="o", kind="other", basis="measured", mem=6 << 30, wired=1 << 30, cores=1.0, uses_gpu=False)
+    w = dict(memsize=24 << 30, gpu_limit=18 << 30, ncpu=15, wired=3 << 30, gpu=0, avail=20 << 30)
+    why = M.fits_beside(dict(n, id="j", kind="gate"), [other], w, M.settings())
+    return a == b == "declared" and why.startswith("first run of"), (a, b, why)
+
+
 def kinds(M):
     k = M.kind_of
     return k(["nice", "-n", "10", "cargo", "test", "-p", "x"]) == "cargo test" and k(["/a/b/run.sh", "/x"]) == "run.sh" and \
@@ -283,6 +335,11 @@ PLAN = [
     ("a guess shrinks to the room there is", guess_shrinks, [('if j["basis"] != "guess":', "if True:")]),
     ("the wired guard stops one job at a time, the one above its reservation first", stop_one, [('-max(0, j.get("real", 0) - j["mem"])', "0")]),
     ("profile: highest run, failed runs never set it, null is not zero", profile_rules, [("    if p.get(\"n\"):\n        basis", "    if p:\n        basis")]),
+    ("red runs make a declared need known", red_real_case, [("        if k:\n", "        if False:\n")]),
+    ("a short red run beside long ones proves nothing", red_short, [('st["red_min_s"], longest / 2.0', '0, 0')]),
+    ("a run over the declared need ends the proof", red_over, [("declared_mb * 1.1 for r in runs", "declared_mb * 9 for r in runs")]),
+    ("a stopped run is no proof", red_killed, [('if r.get("end") == "red" and', "if")]),
+    ("a first run, or one red run, is as before", red_first, [("return n if n >= 2 else 0", "return n + 2")]),
     ("kinds are named without paths", kinds, [('WRAPPERS = ("env", "nice",', 'WRAPPERS = ("env",')]),
 ]
 
@@ -497,6 +554,21 @@ def guard(box):
     return hit and b.rec(c)["exit"] == 76 and b.rec(c)["outcome"] == "wired-guard" and b.state(a) == "running", (hit, b.state(a), b.rec(c)["exit"])
 
 
+def red_recorded(box):
+    """Real jobs: how each ended is in the profile; two red ones make the declared need known, a timed out one does not."""
+    b = box(MPK_RUNKIT_SCHED_RED_MIN_S="0")
+    run = lambda kind, *a: b.until(lambda j=b.start(*(("--class", "gpu", "--kind", kind, "--need-mb", "2650") + a)): b.state(j) == "finished", 15)
+    for _ in range(2):
+        run("redkind", "--", "sh", "-c", "sleep 2; exit 1")
+        run("cutkind", "--timeout", "2", "--", "sleep", "60")
+    ends = sorted((r["kind"], r.get("measured", {}).get("full"), r["exit"]) for r in b.recs())
+    a = b.start("--class", "gpu", "--kind", "redkind", "--need-mb", "2650", "--", "sleep", "60")
+    c = b.start("--class", "gpu", "--kind", "cutkind", "--need-mb", "2650", "--", "sleep", "60")
+    b.until(lambda: b.rec(a).get("reserve") and b.rec(c).get("reserve"), 8)
+    got = [(b.rec(j).get("reserve") or {}).get("basis") for j in (a, c)]
+    return got == ["declared, 2 red runs measured", "declared"] and "declared, 2 red runs measured" in b.text("jobs"), (got, ends)
+
+
 def idle(box):
     """No CPU, but the GPU works for it, or it runs one child after another: not idle. A loop that only sleeps: idle."""
     b = box(MPK_RUNKIT_JOBS_IDLE_POLL="0.5")
@@ -544,7 +616,9 @@ LIVE = {
     "dead": [("a killed job frees its share, an orphan keeps it", dead, [(JB, 'sched.same_process(r.get("pid"), r.get("pid_start")):', "True:")])],
     "foreign": [("a foreign program that grows holds the next start, and its end frees it", foreign,
                  [(JB, '    snap = dict(mem.snapshot(), ncpu=sched.ncpu())\n', '    snap = dict(mem.snapshot(), ncpu=sched.ncpu(), wired=3 << 30, avail=15 << 30)\n')])],
-    "misc": [("timing alone among old and new classes; `runkit jobs` names who blocks and since when", shown,
+    "misc": [("a red run of a real job counts, a timed out one does not", red_recorded,
+              [("lib/runkit_jobs.py", "watch.end(sched.how_it_ended(", 'watch.end("cut" or sched.how_it_ended(')]),
+             ("timing alone among old and new classes; `runkit jobs` names who blocks and since when", shown,
               [(JB, "self._flock(\"heavy\", self.lock, fcntl.LOCK_EX if timing else fcntl.LOCK_SH)", "True")]),
              ("the plain command: one answer line, the same in JSON, a fix in every refusal", easy,
               [(JB, 'return s + (". Fix: " + fix if fix else "")', "return s")]),

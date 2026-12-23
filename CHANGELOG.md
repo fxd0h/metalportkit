@@ -4,6 +4,7 @@
 
 ### Added
 
+- runkit: two or more red runs that stayed within a declared need make the job known (`declared, N red runs measured`), so a kind that never passed is not a first run for ever. Killed, timed out, guard-stopped and very short runs do not count.
 - `ringtrace-query.py --per EVENT`: with `--group`, counts and sums are divided by the records of EVENT in the window (per frame, say); `--hex F,F` prints integer fields in hex.
 - dcap: static samplers are captured and replayed, and a bundle that cannot be faithful is refused; textures and samplers no longer share one id map; `--steady`, `--dump` per candidate, a thread depth for `--synthetic`; the captured program's id is recorded and a library of another one is refused.
 - runkit: job files no longer hold secret values (environment, command lines, lock sidecars, build log, MCP answers); `jobs relaunch` takes them from the caller; new `runkit jobs scrub [--apply]` for the files already written.

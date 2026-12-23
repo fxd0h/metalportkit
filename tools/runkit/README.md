@@ -305,13 +305,18 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 - **Profile.** Every job run through runkit (`start`, `run`, `runkit-heavy`, `runkit-guard`) records peak memory, wired memory, cores,
   seconds and whether it used the GPU, per kind (`--kind K`, else `--name`, else program and sub-command) and machine, in
   `$MPK_RUNKIT_HOME/profiles/`. The highest of the last 10 complete runs counts. A run that failed or was stopped can raise the
-  figures; it does not make the kind known.
+  figures; it does not make the kind measured.
+- **Red runs.** A run that ended by itself with a code of its own is a lower limit of the need. A declared job counts as known
+  (the line says `declared, N red runs measured`) when at least two such runs stand in the profile and no run of the kind went
+  over the declared need by more than 10 %. A killed, timed out or guard-stopped run is no such proof, nor is one shorter than
+  60 s (`[sched] red_min_s`) or than half the longest run. The reservation stays the larger of the declared need and the
+  largest peak seen. Runs recorded by an earlier version do not say how they ended and do not count.
 - **Memory** is the physical footprint of the process tree; it includes the job's own GPU allocations. **Wired memory** cannot be read
   per process. It is the growth of the system's wired memory while the job ran, taken only when no other registered GPU job ran
   beside it and wired memory came back afterwards. Otherwise it is recorded as `not attributable` and the whole footprint is
   reserved as wired. A program outside runkit that wires and frees memory within the same run is not detected.
 - **Unknown kind.** `--need-mb N` if you know it, else a careful share (25 % of RAM, at most 8 GB). A guess, or a declared need above
-  12.5 % of RAM, does not run beside another large job until it has been measured once. `--cores C`: say it for a build with `-j C`; the
+  12.5 % of RAM, does not run beside another large job until it has been measured once (for a declared need, red runs can stand in). `--cores C`: say it for a build with `-j C`; the
   job finds its share in `MPK_RUNKIT_CORES` and `MPK_RUNKIT_MEM_MB`.
 - **Classes.** `auto` (default), `gpu` and `cpu` run side by side; `timing` runs alone. A correctness test that uses the GPU is not a
   timing job, however exclusive its old lock was.

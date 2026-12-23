@@ -32,7 +32,8 @@ Jobs older than a timing job go before it, so a stream of timing jobs cannot sta
 
 Settings: env MPK_RUNKIT_SCHED_<KEY> or [sched]: margin_pct 10, margin_mb 128, unknown_mb (0 = 25 % of RAM, at most 8192),
 large_pct 12.5 (a job above this share of RAM is large: it does not run beside a first run), cpu_over_pct 15,
-pass_s 120, poll 1.0, history 10. The memory floors are those of [memguard] (runkit_mem.py)."""
+pass_s 120, poll 1.0, history 10,
+red_min_s 60 (a red run shorter than this is no proof of what a kind needs). The memory floors are those of [memguard] (runkit_mem.py)."""
 import ctypes, fcntl, glob, hashlib, json, os, platform, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import runkit_config as cfg
@@ -47,7 +48,8 @@ def settings():
     g = lambda k, d: float(cfg.get("sched", k, d))
     return dict(margin_pct=g("margin_pct", 10), margin_mb=g("margin_mb", 128), unknown_mb=g("unknown_mb", 0),
                 large_pct=g("large_pct", 12.5), cpu_over_pct=g("cpu_over_pct", 15), pass_s=g("pass_s", 120),
-                poll=g("poll", 1.0), history=int(g("history", 10)), guard=mem.settings())
+                poll=g("poll", 1.0), history=int(g("history", 10)),
+                red_min_s=g("red_min_s", 60), guard=mem.settings())
 
 
 # ------------------------------------------------------------------ probes: processes
@@ -252,14 +254,16 @@ def _locked(path, fn):
 
 
 def record(kind, mach, run, keep=10):
-    """Add one run: dict(id, mem_mb, wired_mb|None, wired_src, cores, seconds, gpu, full, at). `full` = it ended by itself
-    with success; a run that failed or was stopped only shows a lower limit: it can raise the figures, never set them."""
+    """Add one run: dict(id, mem_mb, wired_mb|None, wired_src, cores, seconds, gpu, full, end, at). `full` = it ended by
+    itself with success; a run that failed or was stopped only shows a lower limit: it can raise the figures, never set
+    them. `end`: how_it_ended(), absent in a sample taken while it runs; red_proofs() counts the red ones."""
     def change(d):
         d = d or {"format": "runkit-job-profile", "version": 1, "kind": kind, "machine": mach, "n": 0, "runs": []}
         d["runs"] = [r for r in d["runs"] if r.get("id") != run["id"]] + [run]
         full = [r for r in d["runs"] if r["full"]]
-        part = [r for r in d["runs"] if not r["full"]]
-        d["runs"] = sorted(full[-keep:] + part[-3:], key=lambda r: r["at"])
+        red = [r for r in d["runs"] if not r["full"] and r.get("end") == "red"]
+        part = [r for r in d["runs"] if not r["full"] and r.get("end") != "red"]
+        d["runs"] = sorted(full[-keep:] + red[-keep:] + part[-3:], key=lambda r: r["at"])     # stops do not push reds out
         if run["full"]:
             d["n"] += 1
         d.update(summary(d["runs"]))
@@ -278,6 +282,26 @@ def summary(runs):
             "cores": top(full, "cores"), "seconds": top(full, "seconds")}
 
 
+def how_it_ended(status, stopped=False):
+    """'ok', 'red' (ended by itself with a code of its own) or 'cut' (killed, timed out, guard-stopped, not started).
+    status: as Popen.returncode. 124 and up (a shell's timeout, not found, 128+signal) and runkit's own stop codes,
+    which a nested runkit passes on, are no code of the job's own."""
+    if stopped or status < 0 or status >= 124 or status in (71, 75, mem.EXIT_ABORT):
+        return "cut"
+    return "red" if status else "ok"
+
+
+def red_proofs(prof, declared_mb, st):
+    """How many red runs vouch for a declared need: 0 unless at least two do and no run of the kind, however it ended,
+    went over it by more than 10 %. A run much shorter than the others (a compile error) proves nothing."""
+    runs = (prof or {}).get("runs") or []
+    if any((r.get("mem_mb") or 0) > declared_mb * 1.1 for r in runs):
+        return 0
+    longest = max([r.get("seconds") or 0 for r in runs] or [0])
+    n = len([r for r in runs if r.get("end") == "red" and (r.get("seconds") or 0) >= max(st["red_min_s"], longest / 2.0)])
+    return n if n >= 2 else 0
+
+
 def profile(kind, mach):
     try:
         with open(profile_path(kind, mach)) as f:
@@ -287,7 +311,8 @@ def profile(kind, mach):
 
 
 def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None, declared_cores=None, st=None):
-    """What to reserve for one job -> dict(mem, wired: bytes; cores; expect_s|None; basis: measured|declared|guess)."""
+    """What to reserve for one job -> dict(mem, wired: bytes; cores; expect_s|None; basis: measured|declared|guess|
+    "declared, N red runs measured")."""
     st = st or settings()
     with_margin = lambda mb: int(mb * (1 + st["margin_pct"] / 100.0) + st["margin_mb"]) * MIB
     p = prof or {}
@@ -297,6 +322,9 @@ def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None,
         basis, m = "measured", with_margin(p["peak_mb"])
     elif declared_mb:
         basis, m = "declared", with_margin(max(declared_mb, p.get("peak_mb") or 0))
+        k = red_proofs(p, declared_mb, st)
+        if k:
+            basis = "declared, %d red runs measured" % k
     else:
         basis = "guess"
         g = int((st["unknown_mb"] or min(memsize / MIB * 0.25, 8192))) * MIB
@@ -360,14 +388,14 @@ class Meter(object):
                 return False
             time.sleep(0.1)
 
-    def run_record(self, jid, full, settled, attributable=True):
+    def run_record(self, jid, full, settled, attributable=True, end=None):
         gpu = self.gpu > 0
         ok = gpu and attributable and settled and not self.shared
         src = ("system growth, no other registered GPU job" if ok else
                "not attributable" if gpu else "no GPU use seen")
         return dict(id=jid, mem_mb=self.peak // MIB, wired_mb=self.wired_peak // MIB if ok else None, wired_src=src,
                     cores=self.busy_cores(), seconds=round(time.time() - self.t0, 1), gpu=gpu, full=bool(full),
-                    at=round(time.time(), 1))
+                    at=round(time.time(), 1), **({"end": end} if end else {}))
 
 
 # ------------------------------------------------------------------ the world at one decision
@@ -510,7 +538,7 @@ def no_room(q, alone, w, st):
     if most > top:
         return Why("needs %s and this machine can give a job %s at most" % (_mb(most), _mb(top)), never=True,
                    fix="run it on a machine with more memory, or make the job smaller%s" % (
-                       "; if it needs less, say so: --need-mb %d or lower" % declared if q["basis"] == "declared" else ""))
+                       "; if it needs less, say so: --need-mb %d or lower" % declared if q["basis"].startswith("declared") else ""))
     r = room(w, [], st)
     short = max(q["mem"] - r["memory"], q["wired"] - r["wired"], q["wired"] - r["gpu"] if q.get("uses_gpu") else 0)
     return Why("does not fit even with no other job running (%s)" % alone,
