@@ -27,8 +27,11 @@ if [ -z "$only$PART" ]; then
     l=$(tail -1 "$T/part-$p.txt")
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
+  # every job this run started is closed: none still says queued or running, and so none has a live process
+  if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
+  else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=511
+  DECLARED=512
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
