@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- runkit `--drain-max`: standing aside is not endless. After `[jobs] drain_patience_s` (1200 s) the job holds the queue until
+  the running jobs end, says so in `runkit jobs`, and lets through only slot jobs that end before them.
 - dcap: `unmapped.root_pointers` counted the root pointers that WERE found; it is gone from the manifest.
 - runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
   long), and several jobs that run alone share one drain and run one after the other. It no longer closes the queue for a

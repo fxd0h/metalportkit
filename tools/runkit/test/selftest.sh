@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=560
+  DECLARED=567
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -804,6 +804,27 @@ if want drain; then
   JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
   eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
   for j in $JM $JB $JH; do gone $j; done
+  # standing aside has an end: a queue that always has a new long job
+  seed longrefill 1800
+  longfed() { # longfed PATIENCE SECONDS: a measured job behind long jobs that keep coming -> its state after SECONDS at most
+    local f i M; rm -f "$W/stop" "$W/fed"
+    ( while [ ! -e "$W/stop" ]; do jid "$("$R" start --class check --slots 2 --kind longrefill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    sleep 2; M=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=$1 "$R" start --class measured --drain-max 1 -- true)"); "$R" wait --job "$M" --timeout $2 >/dev/null 2>&1
+    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
+  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 12)" queued
+  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 25)" finished
+  seed bg 40; seed quick 0.2; seed slow 100
+  JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- sleep 8)")
+  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)"); sleep 2.5
+  case $(jf "$JM" waiting) in "holds the queue until the running jobs end"*) w=says ;; *) w=$(jf "$JM" waiting) ;; esac
+  eq "drain: a job that holds the queue says so" "$w" says
+  case $("$R" jobs) in *"holds the queue until the running jobs end"*) true ;; *) false ;; esac; ok "drain: and runkit jobs shows it" $?
+  JL=$(jid "$("$R" start --class check --slots 3 --kind slow -- true)"); JU=$(jid "$("$R" start --class check --slots 3 --kind never-seen --timeout 0 -- true)"); sleep 0.5
+  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS" 5
+  eq "drain: meanwhile a job that ends before the running ones starts, though longer ones queued before it" "$(st "$JS") $(st "$JH") $(st "$JM")" "finished running queued"
+  eq "drain: a longer one and one of unknown length wait" "$(st "$JL") $(st "$JU")" "queued queued"
+  gone "$JM" 30; gone "$JL"; gone "$JU"
+  eq "drain: all run in the end" "$(st "$JM") $(st "$JL") $(st "$JU")" "finished finished finished"
   # and when the first stands aside, the others do too: none of them closes the queue in its place
   JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
   M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6

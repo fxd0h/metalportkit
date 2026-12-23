@@ -170,7 +170,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0,   # asides: the next drain is 2^asides longer
+        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark")),
@@ -415,6 +415,8 @@ class Admission(object):
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
                 continue
+            if r.get("holds") and j["slots"] and can_backfill(j, r):
+                continue
             if (r.get("fit") and not r.get("exclusive") and not j["fit"]) or self.not_asking(r):
                 continue            # it takes no lock of ours, or waits for its own memory
             if classify(r, reap=False)[0] == "queued":
@@ -422,7 +424,7 @@ class Admission(object):
                 break
         return self.pri_val
 
-    def queue_place(self):
+    def queue_place(self, holder=None):
         """A slot job's place among the waiting jobs of its class -> (place from 1, how many, id of the one before it).
         Tokens go in order of priority, then arrival. A waiter that died or stopped beating does not count. A job started
         from inside a running job of the class does not queue: the ones before it may be waiting for that very job."""
@@ -434,7 +436,8 @@ class Admission(object):
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
         same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
                 and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
-        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)), key=key)
+        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)
+                        and not (holder and not can_backfill(r, holder))), key=key)     # those wait behind the holder
         return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
 
     def _beaten(self):
@@ -527,8 +530,9 @@ class Admission(object):
 
     def stand_aside(self):
         """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside.
-        It never closes the queue while a running job may go on for longer than its limit. Its turn is sure: every drain
-        it gives up, and every time the jobs it waited for are replaced by new long ones, doubles the limit."""
+        It does not close the queue while a running job may go on for longer than its limit; every drain it gives up, and
+        every time the jobs it waited for are replaced by new long ones, doubles the limit. Standing aside is not for ever:
+        after patience_s() it holds the queue until the running jobs end, and only jobs that end before them still start."""
         j, t = self.job, now()
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside")]
@@ -550,6 +554,16 @@ class Admission(object):
         if alone:
             if a or j["held_since"]:
                 j.set(aside=None, held_since=None)
+            return ""
+        if not j["asking_since"]:
+            j.set(asking_since=t)
+        since = min(r.get("asking_since") or t for r in group)
+        if patience_s() and t - since >= patience_s():
+            if not j["holds"]:
+                rest = dict((r["id"], drain_rest(r, t)) for r in held)
+                j.set(holds=dict(since=t, waited=round(t - since), ids=sorted(rest),
+                                 until=t + max([v for v in rest.values() if v is not None] or [0])), aside=None,
+                      held_since=None)
             return ""
         n = max(r.get("asides") or 0 for r in group)
         if n != j["asides"]:
@@ -610,6 +624,10 @@ class Admission(object):
             if j["drain_max"] and not j["held_since"]:
                 j.set(held_since=now())
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX):
+                h = j["holds"]
+                if h:
+                    return ("holds the queue until the running jobs end (it stood aside for %d s, over the patience of "
+                            "%g s); only jobs that end before them still start" % (h["waited"], patience_s()))
                 return "the heavy lock is busy (slot jobs draining or another exclusive job running)"
             why = self._beaten()
             self._drop("gate")
@@ -617,15 +635,18 @@ class Admission(object):
         need = j["min_free_mb"]
         if need and free_mb() < need:
             return "free RAM below the gate (%d MB needed)" % need
+        holder = None
         if not self._flock("gate", self.gate, fcntl.LOCK_SH):
-            return "an exclusive job is waiting for the slots to drain"
+            holder = holder_of_queue()
+            if not (holder and can_backfill(j, holder)):
+                return "an exclusive job is waiting for the slots to drain"
         if not self._flock("heavy", self.lock, fcntl.LOCK_SH):
             self._drop("gate")
             return "an exclusive job is running"
         self._drop("gate")
         os.makedirs(self.slotdir, exist_ok=True)
         cls = re.sub(r"[^A-Za-z0-9_.-]", "_", j["class"])
-        place, queued, before = self.queue_place()
+        place, queued, before = self.queue_place(holder)
         if place == 1:
             for i in range(j["slots"]):
                 if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
@@ -707,6 +728,31 @@ def drain_rest(r, t):
     if not left and r.get("cap_s"):
         return max(0.0, r["started_at"] + r["cap_s"] - t)
     return left
+
+
+def patience_s():
+    """How long a job with --drain-max stands aside before it holds the queue whatever still runs. 0 = never."""
+    return float(conf("jobs", "drain_patience_s", 1200.0))
+
+
+def can_backfill(job, holder):
+    """May the queued slot job `job` start although `holder` holds the queue? Only when it ends before the longest job
+    that `holder` waits for: by its earlier runs, else by its wall cap, and only while one of those jobs still runs."""
+    h = holder.get("holds")
+    if not h or not any((read_rec(i) or {}).get("state") == "running" for i in h["ids"]):
+        return False
+    p = sched.profile(job["kind"], sched.machine()) or {}
+    need = p["seconds"] * 1.2 + 2 if p.get("n") and p.get("seconds") is not None else None
+    if job["cap_s"]:
+        need = min(need, job["cap_s"]) if need is not None else job["cap_s"]
+    return need is not None and now() + need <= h["until"]
+
+
+def holder_of_queue():
+    """The record of the waiting job that holds the queue after its patience ran out, or None."""
+    fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+    return next((r for r in all_recs() if r.get("holds") and r.get("state") == "queued"
+                 and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"), None)
 
 
 def outer_job():
@@ -1448,7 +1494,9 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    may last. While a running job may go on for longer (the earlier runs of the same command; without
                    them, or past them, its wall cap) it does not close the queue and says which job it waits for. When S
                    passes it gives its place back. Each drain given up, and each time new long jobs took the slots,
-                   doubles S, so its turn comes. Several such jobs share one drain and run one after the other
+                   doubles S. Several such jobs share one drain and run one after the other. After
+                   [jobs] drain_patience_s (1200; 0 = never) of this it holds the queue until the running jobs end; only
+                   slot jobs that end before the longest of them (by earlier runs, else their cap) still start
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
