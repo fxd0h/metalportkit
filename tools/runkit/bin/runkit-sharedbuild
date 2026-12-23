@@ -5,7 +5,7 @@
 # BASE = short merge-base(worktree HEAD, ref) (default ref: origin/main). The sources are mirrored into <root>/base-<BASE>/ (same absolute path for
 # every agent, so cargo fingerprints and compiler caches hit), with rsync --checksum and without -t: unchanged files keep their mtime, changed
 # files get a fresh one, so only the crates that differ between agents rebuild. The command runs in the mirror with CARGO_TARGET_DIR=<root>/target-base-<BASE>.
-# Prints: mode=shared base=<sha> rebuilt_crates=<n> secs=<s>.  RUNKIT_BUILD_PRIVATE=1 or no merge-base: runs in the worktree, mode=private.
+# Prints: mode=shared base=<sha> rebuilt_crates=<n> secs=<s>.  MPK_RUNKIT_BUILD_PRIVATE=1 or no merge-base: runs in the worktree, mode=private.
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = --selftest ]; then
   T=${MPK_RUNKIT_TEST_DIR:-$here/../scratch}/sharedbuild-selftest; mkdir -p "$T/a" "$T/b" "$T/m"
@@ -19,7 +19,7 @@ fi
 SRC= ROOT= REF=origin/main LOCK= WAIT=5400
 while [ $# -gt 0 ]; do case $1 in --src) SRC=$2; shift 2;; --root) ROOT=$2; shift 2;; --ref) REF=$2; shift 2;; --lock) LOCK=$2; shift 2;; --wait-s) WAIT=$2; shift 2;; --) shift; break;; *) echo "usage: see header" >&2; exit 2;; esac; done
 [ -n "$SRC" ] && [ -n "$ROOT" ] && [ $# -gt 0 ] || { echo "usage: runkit-sharedbuild --src <wt> --root <dir> -- cmd..." >&2; exit 2; }
-BT0=$(date +%s); BASE=; [ -z "${RUNKIT_BUILD_PRIVATE:-}" ] && BASE=$(git -C "$SRC" merge-base HEAD "$REF" 2>/dev/null | cut -c1-8)
+BT0=$(date +%s); BASE=; [ -z "${MPK_RUNKIT_BUILD_PRIVATE:-}" ] && BASE=$(git -C "$SRC" merge-base HEAD "$REF" 2>/dev/null | cut -c1-8)
 ERR=$ROOT/last-build-$(basename "$SRC").err; mkdir -p "$ROOT"; : > "$ERR"
 if [ -z "$BASE" ]; then MODE=private; ( cd "$SRC" && "$@" ) 2> >(tee "$ERR" >&2); rc=$?
 else MODE=shared; M=$ROOT/base-$BASE; LOCK=${LOCK:-$ROOT/build-$BASE.lock}; mkdir -p "$M"

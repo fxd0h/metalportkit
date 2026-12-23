@@ -598,7 +598,7 @@ m = os.path.join(root, hashlib.sha256(open(envf, "rb").read()).hexdigest()[:16])
 if mode == "bake":
     open(m, "w").write("baked from " + envf + "\\n")
     print("baked", envf)
-    sys.exit(int(os.environ.get("BAKE_RC", "0")))
+    sys.exit(int(os.environ.get("MPK_TEST_BAKE_RC", "0")))
 print("stamp", "present" if os.path.exists(m) else "none")
 sys.exit(0 if os.path.exists(m) else 1)
 """
@@ -662,7 +662,7 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
         d = self.d("prebake-fail")
         stamp_adapter(d)
         arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])
-        r, v = experiment(d, env={"BAKE_RC": "3"})
+        r, v = experiment(d, env={"MPK_TEST_BAKE_RC": "3"})
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertEqual(v["runs"], [])
         self.assertIn("PREFLIGHT", v["comparisons"][0]["why"])

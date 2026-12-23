@@ -676,7 +676,7 @@ def _execute(job, foreground, pfx, adm, stop):
                 if job["kill_idle"]:
                     verdict = ("idle-killed", EX_IDLE, "idle watchdog: ~0%% CPU and no output growth for %.1f min; "
                                "job group killed (--kill-idle)" % (quiet / 60.0))
-                    for o in [x for x in os.environ.get("RUNKIT_LOCK_ALERTS", "").split(":") if x]:
+                    for o in [x for x in cfg.env("MPK_RUNKIT_LOCK_ALERTS", "").split(":") if x]:
                         try:    # same alert line format as runkit-lock
                             with open(os.path.expanduser(o), "a") as f:
                                 f.write("%s LOCK-ALERT kind=heavy reason=idle lock=%s pid=%s idle=%.0fm cmd=%s\n" % (

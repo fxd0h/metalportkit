@@ -391,6 +391,6 @@ kills the holder's whole process tree (then runs `--on-kill`, e.g. a remote `pki
 minutes (progress = CPU time of the tree, growth of a `--progress` file, or `runkit-lock beat`) or holds the lock longer
 than M minutes (exit 124). `runkit-lock watchdog --dir D` does the same for every holder record in D from outside (run
 it every 2 minutes, see `launchd/`), also reaps the orphans of a dead wrapper, and `AppLock` and the idle kill of
-`runkit-heavy` use the same records and alert format (`LOCK-ALERT` lines to `--alert` files / `RUNKIT_LOCK_ALERTS`).
+`runkit-heavy` use the same records and alert format (`LOCK-ALERT` lines to `--alert` files / `MPK_RUNKIT_LOCK_ALERTS`).
 `runkit-lock wait` is a wait loop with a deadline that matches process NAMES, never command lines. `runkit-ssh` is ssh
 with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard deadline. Tests: `test/test_lock.sh`.

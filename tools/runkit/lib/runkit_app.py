@@ -252,7 +252,7 @@ class AppLock:
                             try:    # who holds it, and when it counts as stuck (runkit-lock watchdog reads this)
                                 import runkit_lock as RL
                                 RL.register(self.path, "experiment", cmd=" ".join(sys.argv)[:300], label=self.label,
-                                            alerts=[a for a in os.environ.get("RUNKIT_LOCK_ALERTS", "").split(":") if a])
+                                            alerts=[a for a in RL.setting("MPK_RUNKIT_LOCK_ALERTS", "").split(":") if a])
                             except Exception:
                                 pass
                             self.log("LOCK held %s" % self.path)

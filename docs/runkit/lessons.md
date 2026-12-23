@@ -96,7 +96,7 @@ crates that differ between agents rebuild. Rules: (a) rsync with `--checksum` an
 (b) the sync runs INSIDE the build lock: outside it, two agents rewrite the shared mirror under each other; (c) keep results per agent (copy the finished
 binary to an agent-named folder, since the next build into the shared target replaces it); (d) a no-op build leaves the binary older than the build start,
 so do not use "newer than start" as the proof of a fresh binary there; (e) print one line per build (mode, base, crates rebuilt) so a miss is visible.
-Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `RUNKIT_BUILD_PRIVATE=1`.
+Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `MPK_RUNKIT_BUILD_PRIVATE=1`.
 
 ## 24. A timeout has no waker: `runkit-critpath`
 A System Trace names a "made runnable by" thread for every wake, also when a timer ended the wait: it is the thread that happened to be on the core

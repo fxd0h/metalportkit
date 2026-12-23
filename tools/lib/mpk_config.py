@@ -171,6 +171,14 @@ def table(comp, section=""):
     return t if isinstance(t, dict) else {}
 
 
+def env(name, default=None):
+    """The environment value of an MPK_* name, else of the name it had before the prefix (MPK_RUNKIT_X was RUNKIT_X)."""
+    v = os.environ.get(name)
+    if v is None and name.startswith("MPK_"):
+        v = os.environ.get(name[4:])
+    return default if v is None else v
+
+
 def env_name(comp, key):
     return "MPK_%s_%s" % (comp.upper().replace("-", ""), key.upper().replace(".", "_").replace("-", "_"))
 
