@@ -168,7 +168,11 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None, "aside": None,
+        "drain_max": a.get("drain_max"), "held_since": None,
+        # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
+        "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
+        "mark_wait": bool(a.get("after_mark")),
+        "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
     }
 
@@ -386,6 +390,8 @@ class Admission(object):
         """Is the queued job `r` held by its own memory gate, so that others need not wait behind it? The same test it
         applies to itself, made by whoever looks, so it counts again the moment the memory is there. After pass_s it
         does hold back new ones while jobs of its class still run: else small ones would keep the memory taken for ever."""
+        if r.get("mark_wait"):
+            return True
         need = r.get("min_free_mb")
         if not (r.get("slots") and need and free_mb() < need):
             return False
@@ -671,6 +677,25 @@ def limits():
             float(conf("jobs", "again_min", 15.0)) * 60.0, max(0.1, float(conf("jobs", "watch_every", 60.0))))
 
 
+def mark_why(mark, seen):
+    """--after-mark FILE:PREFIX -> '' once a line of FILE starts with PREFIX, else what the job waits for. `seen` is the
+    caller's memory: the file is read again only when its size or time changed."""
+    path, prefix = mark
+    try:
+        st = os.stat(path)
+        at = (st.st_size, st.st_mtime_ns)
+        if seen.get("at") != at:
+            with open(path, errors="replace") as f:
+                seen["hit"] = any(line.startswith(prefix) for line in f)
+            seen["at"] = at
+        if seen["hit"]:
+            return ""
+        state = ""
+    except OSError:
+        state = " (the file is not there yet)"
+    return "for a line starting with '%s' in %s%s" % (prefix, path, state)
+
+
 def what_is(r):
     # paths cut to their last part: the script that matters is often behind two wrappers
     return r.get("name") or " ".join(shlex.quote(os.path.basename(c.rstrip("/")) if c.startswith("/") else c)
@@ -682,7 +707,7 @@ def queue_report(records, t, hold_s, wait_s):
     least one job behind it has waited for wait_s. Pure: nothing is read, written or signalled."""
     if not hold_s:
         return []
-    queued = [r for r, st in records if st == "queued"]
+    queued = [r for r, st in records if st == "queued" and not r.get("mark_wait")]   # those wait for a file, not for h
     exclusive = sorted((r for r in queued if r.get("exclusive")), key=lambda r: r["queued_at"])
     out = []
     for h, st in records:
@@ -942,7 +967,7 @@ def _execute(job, foreground, pfx, adm, stop):
             return finish(job, "refused", r.returncode, "pre_hook refused (exit %d)" % r.returncode)
     poll = min(0.5, float(conf("heavy", "poll", 10)))
     t0, last = time.time(), None
-    said, look = {}, 0.0
+    said, look, marks = {}, 0.0, {}
     key = lambda s: re.sub(r"[\d.:]+", "#", s or "")       # a new number in the same reason is not a new reason
     if job["fit"]:
         poll = min(sched.settings()["poll"], float(conf("heavy", "poll", 10)))
@@ -955,7 +980,11 @@ def _execute(job, foreground, pfx, adm, stop):
     while True:
         if stop["sig"]:
             return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
-        why = "" if outer else adm.try_admit()
+        why = mark_why(job["after_mark"], marks) if job["mark_wait"] else ""
+        if job["mark_wait"] and not why:
+            job.set(mark_wait=False, aside=None)
+        if not why and not outer:
+            why = adm.try_admit()
         # ready = "start may report": an admitted job is ready when it is running, not in the gap before (start said queued)
         if why and (not job["ready"] or why != (last or "")):
             job.set(ready=True, waiting=str(why), waiting_for=getattr(why, "ids", []), expected_start=getattr(why, "start", None),
@@ -1259,7 +1288,8 @@ def parse_run_opts(argv, usage):
              "--class": ("cls", str), "--min-free-mb": ("min_free_mb", int), "--idle-min": ("idle_min", float),
              "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
-             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float)}
+             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
+             "--after-mark": ("after_mark", str)}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -1297,6 +1327,12 @@ def parse_run_opts(argv, usage):
         sys.stderr.write("no command given. Fix: runkit start -- COMMAND...\n")
         sys.stderr.write(usage)
         sys.exit(EX_USAGE)
+    if a.get("after_mark") is not None:
+        path, _, prefix = a["after_mark"].partition(":")
+        if not (path and prefix):
+            sys.stderr.write("--after-mark FILE:PREFIX needs both. Fix: --after-mark gate.out:GATE-END\n")
+            sys.exit(EX_USAGE)
+        a["after_mark"] = (path, prefix)
     if a.get("slots") is not None and a["slots"] < 1:
         sys.stderr.write("--slots needs N >= 1. Fix: --slots 1, or leave it out\n")
         sys.exit(EX_USAGE)
@@ -1320,6 +1356,10 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
   --wait-max S     give up waiting for the machine after S seconds (exit 75)
+  --after-mark FILE:PREFIX
+                   do not ask for the machine before a line of FILE starts with PREFIX (the text after the first ':').
+                   Meanwhile it holds nobody back, and `runkit jobs` says what it waits for. --wait-max counts this wait
+                   too. A mark already in the file counts: name one that only this run can write
   --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
                    may last. When a running job is expected to go on for longer (its own expected time, or the earlier
                    runs of the same command), or S passes, it gives its place back, others start, and it tries again
@@ -1675,7 +1715,7 @@ def cmd_relaunch(argv):
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
-         "need_cores": r.get("need_cores")}
+         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0

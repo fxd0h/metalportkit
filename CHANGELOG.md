@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
+  with PREFIX. `runkit jobs` says what it waits for, and it holds no other job back meanwhile.
+
 ### Changed: Metal 4 only (macOS 26)
 
 All GPU work that metalportkit submits goes through Metal 4. There is no Metal 3 path any more.

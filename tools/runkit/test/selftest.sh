@@ -31,7 +31,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=521
+  DECLARED=528
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -461,7 +461,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock || want memq; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock || want memq || want mark; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -888,6 +888,27 @@ if want memq; then
   ok "memq: ... and the large job takes the memory at the next end" $?
   touch "$M/a" "$M/f"; over $A $B1 $E $F
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_FREE_MB_FAKE_FILE MPK_RUNKIT_SCHED_PASS_S
+fi
+
+if want mark; then
+  # --after-mark: a job waits for a line of a file, found by its start
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  W=$T/mark; mkdir -p "$W"; rm -f "$W"/*
+  J=$(jid "$(cd "$W" && "$R" start --priority 5 --after-mark gate.out:GATE-END -- sh -c "echo ran > $W/ran")")
+  "$R" jobs > "$W/jobs.txt" 2>&1; grep "$J" "$W/jobs.txt" | grep -q "for a line starting with 'GATE-END' in .*/mark/gate.out"
+  ok "mark: jobs says which line and file the job waits for" $?
+  O=$(jid "$("$R" start --class mk --slots 1 -- true)"); "$R" wait --job $O --timeout 20 >/dev/null
+  ok "mark: it holds back nobody, not even as an exclusive job of higher priority" $?
+  echo "note: GATE-END is not here yet" > "$W/gate.out"; sleep 1
+  eq "mark: the words inside a line are not the mark" "$(jf "$J" state)" queued
+  echo "GATE-END 05:54:42 rc=0" >> "$W/gate.out"; "$R" wait --job $J --timeout 20 >/dev/null
+  eq "mark: a line that starts with it lets the job run (the rest of the line is free)" "$(cat "$W/ran" 2>/dev/null)" ran
+  N=$(jid "$("$R" start --wait-max 2 --after-mark "$W/never:DONE" -- true)"); "$R" wait --job $N --timeout 20 >/dev/null
+  eq "mark: --wait-max ends the wait" "$(jf "$N" outcome) $(jf "$N" exit)" "gave-up 75"
+  echo DONE > "$W/never"; M=$(jid "$("$R" jobs relaunch $N)"); "$R" wait --job $M --timeout 20 >/dev/null
+  eq "mark: relaunch keeps the mark" "$(jf "$M" outcome) $(jf "$M" after_mark | grep -c DONE)" "ok 1"
+  "$R" start --after-mark nocolon -- true >/dev/null 2>&1; eq "mark: without a prefix it is a usage error" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL
 fi
 
 if want prio; then

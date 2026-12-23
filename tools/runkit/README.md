@@ -11,7 +11,7 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 | tool | what it does |
 |---|---|
 | `runkit` | Job handling that cannot silently fail: `start` (returns once the job runs or is queued behind a live waiter), `wait` (the only way to wait), `jobs` (queued / running / lost / finished), `doctor --scripts` (finds `pgrep -f` waits). See "Jobs: start, wait, status". |
-| `runkit-heavy` | Run a heavy job (build, test, big copy) after any measured run has finished: exclusive by default, or in `--slots N` parallel slots of a class; wall cap by class, idle watchdog, every run registered as a job; kills the whole process group. `--drain-max S` bounds how long a waiting job that runs alone may close the queue. |
+| `runkit-heavy` | Run a heavy job (build, test, big copy) after any measured run has finished: exclusive by default, or in `--slots N` parallel slots of a class; wall cap by class, idle watchdog, every run registered as a job; kills the whole process group. `--drain-max S` bounds how long a waiting job that runs alone may close the queue. `--after-mark FILE:PREFIX` starts a job only when a line of FILE starts with PREFIX; `runkit jobs` says what it waits for, and it holds nobody back. |
 | `runkit-timing` | The timing lock of a machine: `hold` it for a measured run, `job` waits behind it and registers its process group, `pause`/`resume`/`guard` stop and continue registered jobs and compilers by process group while it is held, with an events log. |
 | `runkit-heavy-wait` | Block until no heavy job holds the lock. Call it before a measured run. |
 | `runkit-fresh-gate` | Refuse to run when the binary lacks a required fix, the cache belongs to another key, or an environment variable is unknown or dead. Exit 78. |
