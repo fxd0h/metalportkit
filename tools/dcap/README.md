@@ -56,6 +56,7 @@ must start their buffers). A program that submits on a Metal 3 queue is not capt
 A fault in one program restarts the GPU for every process, and the queue's feedback may carry no error. So each commit ends with a second small dispatch,
 behind a barrier and outside the timed part, that writes the commit's number; and before anything is reported the kernel log is read over the run
 (`tools/runkit/lib/runkit_gpurestart.py`). A mark that is missing, a restart (of any program) or a log that cannot be read: exit 4, no JSON, no rows.
+`DCAP_LOG_COMMITS=FILE` lists every commit with its times and what it ran, to be laid beside the kernel log.
 `ended N of N commits wrote their end mark  gpu_restarts=0` is the line of a sound run.
 
 Heap entries and root pointers of a capture that name nothing in it would be addresses and ids of a process that is gone. Such a bundle is refused (exit 3);
