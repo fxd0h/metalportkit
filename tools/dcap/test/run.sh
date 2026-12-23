@@ -97,6 +97,38 @@ PY
 $R "$work/bundles/tampered" >/dev/null; check $? 2 "tampered input -> MISMATCH (positive control)"
 $R "$work/bundles/direct-2" --time --n 20 --msl "$here/kernel.metal" --entry main0 --json "$work/time.json" >/dev/null; check $? 0 "timing n=20"
 $R "$work/bundles/direct-2" --gfx10-oracle >/dev/null; check $? 3 "gfx10 oracle says unsupported"
+$R "$work/bundles/direct-2" --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/kernel.metal" --entry main0 --msl "$here/kernel.metal" --entry post --json "$work/fnv.json" >/dev/null 2>&1
+check "$(python3 -I -c "import json,sys; f=[c['differs_fnv'] for c in json.load(open(sys.argv[1]))['candidates']]; print(f[0]!='' and f[0]==f[1], f[2]=='', f[3] not in f[:3])" "$work/fnv.json")" "True True True" "differs_fnv: the same for the same output, empty for the reference's, another for another"
+# Textures and samplers are numbered apart: the same number for one of each is two things.
+rm_free "$work/same-id"; cp -R "$work/bundles/direct-2" "$work/same-id"; python3 -I "$here/same-id.py" "$work/same-id" >"$work/same-id.txt" 2>&1
+$R "$work/same-id" >/dev/null 2>&1; check "$?/$(grep -c 'now, as a sampler is' "$work/same-id.txt")" 0/1 "a texture and a sampler with the same id -> each its own, MATCH"
+# --dump-only: only what fits is written. A file gone from the folder: refused, and with --incomplete said in the report.
+mkdir -p "$work/dump-all" "$work/dump-one"; D2="$work/bundles/direct-2"; C2="--msl $here/candidate-ulp.metal --entry cand"
+$R "$D2" $C2 --dump "$work/dump-all" >/dev/null 2>&1; one=$(ls "$work/dump-all" | grep '\.ref$' | head -1)
+$R "$D2" $C2 --dump "$work/dump-one" --dump-only "${one%.ref}.cand*" >/dev/null 2>&1; check "$([ -n "$one" ] && echo y)/$(ls "$work/dump-one")" "y/${one%.ref}.cand1" "--dump-only writes the files that fit and no other"
+rm_free "$work/gone"; cp -R "$D2" "$work/gone"; g=$(python3 -I -c "import json,sys; m=json.load(open(sys.argv[1])); print(next(s['before'] for t in m['textures'] for s in t.get('subresources') or [] if s.get('before')))" "$D2/manifest.json"); mv "$work/gone/$g" "$work/gone-file"
+$R "$work/gone" >/dev/null 2>"$work/gone.err"; check "$?/$(grep -c "^NOT FAITHFUL.*1 of .*first $g" "$work/gone.err")" 2/1 "a texture's data gone from the bundle -> NOT FAITHFUL"
+$R "$work/gone" --incomplete --json "$work/gone.json" >/dev/null 2>"$work/gone.err"; check "$(grep -c '^INCOMPLETE BUNDLE' "$work/gone.err")/$(grep -c '"inputs_gone" : 1' "$work/gone.json")" 1/1 "--incomplete runs it and says so"
+# Static samplers: their table is behind a root pointer. Two of them, neither in a heap; the output changes with either.
+for how in 1 undescribed; do rm_free "$work/static-$how"; mkdir -p "$work/static-$how"; DCAP_TEST_STATIC=$how "$work/bin/dcap-synthetic" "$work/static-$how" "$here/kernel.metal" >/dev/null 2>"$work/static-$how.log"; done
+S="$work/static-1/direct-2"; U="$work/static-undescribed/direct-2"; K="--msl $here/kernel.metal --entry main0"
+mk() { python3 -I "$here/make-rts0.py" "$@"; }
+mk "$work/rs-good.dxil" 2 2 0,1,1,1 21,3,3,3; mk "$work/rs-bad.dxil" 2 2 0,1,1,1 21,1,1,1; mk "$work/rs-swap.dxil" 2 2 21,3,3,3 0,1,1,1; mk "$work/rs-moved.dxil" 2 3 0,1,1,1 21,3,3,3
+$R "$S" --json "$work/static.json" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c 'root+24: 2 entries, 2 described by the capture (0 checked' "$work/static.err")" 0/1 "static samplers: captured and replayed -> MATCH"
+$R "$S" --dxil "$work/rs-good.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '2 described by the capture (2 checked' "$work/static.err")" 0/1 "static samplers: the root signature says the same as the capture"
+$R "$S" --dxil "$work/rs-bad.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*entry 1' "$work/static.err")" 2/1 "static samplers: another root signature than the captured one -> NOT FAITHFUL"
+check "$(grep -c '1 of 2 static samplers are not described' "$work/static-undescribed.log")" 2 "static samplers: the capture says that one was never described"
+$R "$U" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*entry 0.*described nowhere' "$work/static.err")" 2/1 "static samplers: one left out -> NOT FAITHFUL, exit 2"
+$R "$U" --dxil "$work/rs-good.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '1 described by the capture (1 checked against the root signature), 1 by the root signature alone' "$work/static.err")" 0/1 "static samplers: the one left out made from the root signature -> MATCH"
+$R "$S" $K --dxil "$work/rs-good.dxil" >/dev/null 2>&1; check $? 0 "static samplers: a candidate with its own list, the same -> EQUAL"
+$R "$S" $K --dxil "$work/rs-swap.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c 'kernel.metal: its own 2' "$work/static.err")" 2/1 "static samplers: a candidate with another list -> not EQUAL"
+$R "$S" $K --dxil "$work/rs-swap.dxil" $K >/dev/null 2>"$work/static.err"; check "$(grep -c 'no --dxil' "$work/static.err")" 1 "static samplers: a candidate without a list is named"
+$R "$S" $K --dxil "$work/rs-moved.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*other top-level arguments' "$work/static.err")" 2/1 "static samplers: a candidate that takes them elsewhere -> NOT FAITHFUL"
+# A bundle that does not say where they are (captured before 23 Dec 2026, no converter reflection).
+rm_free "$work/static-old"; cp -R "$S" "$work/static-old"
+python3 -I -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); del m['dispatch']['static_samplers']; json.dump(m,open(p,'w'))" "$work/static-old/manifest.json"
+$R "$work/static-old" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*root+24 leads to' "$work/static.err")" 2/1 "static samplers: a table that nobody told of -> NOT FAITHFUL"
+$R "$work/static-old" --static-samplers 24:2 >/dev/null 2>&1; check $? 0 "static samplers: told on the command line -> MATCH"
 # Several variants timed in turn.
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --msl "$here/candidate-ulp.metal" --entry cand --time --n 4 --json "$work/inter.json" >/dev/null; check $? 2 "two candidates: not EQUAL if one differs"
 python3 -I - "$work" <<'PY'
@@ -111,6 +143,8 @@ print(("PASS" if "time_order" not in json.load(open(w + "/time.json")) else "FAI
 PY
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --interleave --json "$work/inter2.json" >/dev/null; check $? 0 "--interleave with one candidate"
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --repeat 64 --json "$work/repeat.json" >/dev/null; check $? 0 "--repeat, outputs equal"
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 6 --repeat 64 --steady 2 --json "$work/steady.json" >/dev/null; check $? 0 "--steady, outputs equal"
+python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); s=r['steady']; t=r['time']; assert 1000 < s['filler_median_us'] < 8000, s; assert all(len(t[k]['us'])==6 and min(t[k]['us']) < 1000 for k in ('reference','candidate')), t" "$work/steady.json"; check $? 0 "--steady: the filler takes about what was asked and is not in the times"
 python3 - "$work/inter2.json" "$work/repeat.json" <<'PY'; check $? 0 "--repeat 64 dispatches 64 at a time in the timed rounds only"
 import json, sys
 one, many = (json.load(open(p)) for p in sys.argv[1:])
@@ -119,8 +153,16 @@ PY
 python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); print(('PASS' if r['time_order']==['reference','candidate']*2 else 'FAIL')+' --interleave order is A B A B')" "$work/inter2.json"
 # A metallib as candidate (needs the Metal toolchain to build one).
 if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcrun metal -o "$work/ulp.metallib" "$here/candidate-ulp.metal" 2>/dev/null; then
-  $R "$work/bundles/direct-2" --lib "$work/same.metallib" --entry main0 >/dev/null; check $? 0 "metallib candidate = same program -> EQUAL"
-  $R "$work/bundles/direct-2" --lib "$work/ulp.metallib" >/dev/null; check $? 2 "metallib with one function, no --entry: 1-ulp candidate -> not EQUAL"
+  D2="$work/bundles/direct-2"; ID=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['pipeline']['source'])" "$D2/manifest.json")
+  $R "$D2" --lib "$work/same.metallib" --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c "^NOT FAITHFUL.*another program.*made from $ID" "$work/id.err")" 2/1 "a library that nobody says is the captured program -> refused"
+  $R "$D2" --lib "$work/same.metallib" --program 5a5a9999 --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c "^NOT FAITHFUL.*5a5a9999" "$work/id.err")" 2/1 "a library of another program -> refused"
+  $R "$D2" --lib "$work/same.metallib" --entry main0 --sibling --json "$work/id.json" >/dev/null 2>"$work/id.err"; check "$?/$(grep -c '^SIBLING' "$work/id.err")/$(grep -c '"sibling" : true' "$work/id.json")" 0/1/1 "--sibling runs it and says so"
+  cp "$work/same.metallib" "$work/x-$ID.metallib"; $R "$D2" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>&1; check $? 0 "a library with the program's id in its name -> run"
+  rm_free "$work/no-source"; cp -R "$D2" "$work/no-source"; python3 -I -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); del m['pipeline']['source']; json.dump(m,open(p,'w'))" "$work/no-source/manifest.json"
+  $R "$work/no-source" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c '^NOT FAITHFUL.*source is unknown' "$work/id.err")" 2/1 "a bundle that does not say its program -> refused"
+  echo "$ID" > "$work/no-source/source.txt"; $R "$work/no-source" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>&1; check $? 0 "source.txt says it -> run"
+  $R "$work/bundles/direct-2" --lib "$work/same.metallib" --program "$ID" --entry main0 >/dev/null; check $? 0 "metallib candidate = same program -> EQUAL"
+  $R "$work/bundles/direct-2" --lib "$work/ulp.metallib" --program "$ID" >/dev/null; check $? 2 "metallib with one function, no --entry: 1-ulp candidate -> not EQUAL"
 else
   echo "SKIP metallib checks: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain)"
 fi
@@ -163,6 +205,13 @@ if xcrun metal -o "$work/syn.metallib" "$here/synthetic-inputs.metal" 2>/dev/nul
     $R --synthetic a="$work/syn.metallib" b="$work/syn-wrong.metallib" --groups 4,4 --n 0 --texture $tx > "$work/syn-wrong.txt"; check $? 2 "synthetic $tx: injected wrong output -> exit 2"
     check "$(sed -n 's/^out	b .*texels_differ=\([0-9]*\)	buffer_bytes_differ=\([0-9]*\).*/\1 \2/p' "$work/syn-wrong.txt" | awk '{print $1, ($2>0)}')" "1 1" "synthetic $tx: exactly the wrong texel and its buffer word"
   done
+  # --threads X,Y,Z: the second layer of threads writes texels of its own, so 512 only when the third number reaches the dispatch.
+  xcrun metal -DDEPTH=1 -o "$work/syn-z.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
+  for z in 1:256 2:512; do
+    $R --synthetic a="$work/syn-z.metallib" --groups 4,4 --n 0 --threads 4,4,${z%:*} > "$work/syn-z.txt"
+    check "$(sed -n 's/^out	a .*texels_written=\([0-9]*\).*/\1/p' "$work/syn-z.txt")" ${z#*:} "synthetic: --threads 4,4,${z%:*} writes ${z#*:} texels"
+  done
+  $R --synthetic a="$work/syn.metallib" --groups 4,4 --n 0 --threads 8,4,0 >/dev/null 2>&1 && zrc=0 || zrc=1; check $zrc 1 "synthetic: --threads with a depth of 0 is refused"
   # --special reaches a NaN test: a build that may assume "no NaN" differs with it, and only with it.
   xcrun metal -fno-fast-math -DNANTEST=1 -o "$work/nan-keep.metallib" "$here/synthetic-inputs.metal" 2>/dev/null && xcrun metal -ffast-math -DNANTEST=1 -o "$work/nan-drop.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
   $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 >/dev/null; check $? 0 "NaN test removed, plain inputs -> equal"

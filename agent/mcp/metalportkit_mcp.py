@@ -82,7 +82,7 @@ def run(name, args, timeout=55, env=None, cwd=None):
                            env=dict(os.environ, **(env or {})), cwd=cwd, universal_newlines=True, errors="replace")
     except subprocess.TimeoutExpired:
         raise ToolError("%s did not finish within %d s" % (name, timeout),
-                        "start it as a job: run_job with command %s" % json.dumps(" ".join(shlex.quote(str(x)) for x in [t] + list(args))))
+                        "start it as a job: run_job with command %s" % json.dumps(" ".join(shlex.quote(x) for x in secrets().redact_argv([t] + [str(x) for x in args]))))
     except OSError as ex:
         raise ToolError("cannot start %s: %s" % (name, ex), "check the checkout with `metalportkit doctor`")
     return p.returncode, p.stdout, p.stderr
@@ -218,6 +218,15 @@ def deletes(line):
     return "" if p.returncode == 0 else (p.stderr.strip().splitlines() or ["the delete check did not run"])[0]
 
 
+def secrets():
+    """runkit's rule for what a secret variable is called: an answer never carries its value."""
+    lib = os.path.join(root(), "tools", "runkit", "lib")
+    if lib not in sys.path:
+        sys.path.append(lib)
+    import runkit_secrets
+    return runkit_secrets
+
+
 def run_job(a):
     c = a.get("command")
     if isinstance(c, list) and c and all(isinstance(x, str) for x in c):
@@ -241,6 +250,8 @@ def run_job(a):
     if not isinstance(env, dict):
         raise ToolError("`env` must be an object", '{"env": {"NAME": "value"}}')
     env = {str(k): str(v) for k, v in env.items()}
+    s = secrets()
+    shown_env = {k: s.MARK if s.is_secret(k) else s.redact(v) for k, v in env.items()}
     plan = runkit(a, ["plan", "--json", "--for", want, "--"] + argv, ok=(0,), fix="job_for is auto, timing, gpu or cpu")
     opts = list(plan["options"])
     if a.get("name"):
@@ -250,9 +261,9 @@ def run_job(a):
     if a.get("need_gb"):
         mb = int(float(a["need_gb"]) * 1024)
         opts += ["--need-mb", str(mb)]
-    typed = "runkit start %s -- %s" % (" ".join(shlex.quote(x) for x in opts), " ".join(shlex.quote(x) for x in argv))
-    data = {"command": line, "queued_as": plan["job_for"], "because": plan["basis"], "how": plan["how"]}
-    conf = {"machine": a.get("machine") or "this machine", "cwd": cwd or (os.getcwd() if not a.get("machine") else "the login directory"), "env": env, "same_as": typed}
+    typed = "runkit start %s -- %s" % (" ".join(shlex.quote(x) for x in opts), " ".join(shlex.quote(x) for x in s.redact_argv(argv)))
+    data = {"command": s.redact(line), "queued_as": plan["job_for"], "because": plan["basis"], "how": plan["how"]}
+    conf = {"machine": a.get("machine") or "this machine", "cwd": cwd or (os.getcwd() if not a.get("machine") else "the login directory"), "env": shown_env, "same_as": typed}
     if a.get("dry_run", True) is not False:
         q = runkit(a, ["quiet", "--json"])
         data["in_the_way_now"] = q["reasons"]

@@ -69,6 +69,9 @@ $Q -e lookup_call -w 'ret==0' --fields x,y,z,out,caller,_frame --sort -_t_ns --l
 - `-w 'F OP V'` (repeatable, all must hold): `== != < <= > >=`, numbers, `0x` hex, `nan` (`F==nan` is "is NaN").
 - `--box X0,Y0,Z0:X1,Y1,Z1` over `--box-fields` (default `x,y,z`), inclusive, any number of dimensions.
 - `--group F[,F]` gives a count per value (weighted by sampling) and `--agg op:F` with `min max mean sum nan`.
+- `--per EVENT`, with `--group`: count and sums divided by the records of EVENT in the window (`--per 0x2`, the frame marks,
+  gives calls and time a frame); `mean`, `min`, `max` are not divided. No such record: exit 4.
+- `--hex F,F` prints integer fields in hex (a code address kept in a `u32`).
 - `--after EVENT[:K]` starts a measurement window at the K-th record of EVENT (a typed event name or any record id;
   e.g. a "scene ready" event your program emits once it has put the test in a known state), `--window-s S` ends it
   S seconds later. If EVENT is not in the file the query exits 4: the window never started, which is a void run,

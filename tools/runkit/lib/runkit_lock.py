@@ -30,6 +30,7 @@ import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, s
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import runkit_secrets as secrets  # noqa: E402
 try:
     import runkit_sched         # GPU time of a tree
 except ImportError:
@@ -181,7 +182,7 @@ def register(lock, kind="default", pid=None, pgid=0, cmd="", stall_min=None, max
              alerts=(), label="", cpu_min=2.0, tag=""):
     lock = os.path.expanduser(lock)
     ks, km = KINDS.get(kind, KINDS["default"])
-    rec = {"lock": lock, "kind": kind, "pid": pid or os.getpid(), "pgid": pgid, "cmd": cmd[:300], "host": HOST,
+    rec = {"lock": lock, "kind": kind, "pid": pid or os.getpid(), "pgid": pgid, "cmd": secrets.redact(cmd)[:300], "host": HOST,
            "start": now(), "stall_s": 60 * (ks if stall_min is None else stall_min),
            "max_hold_s": 60 * (km if max_hold_min is None else max_hold_min), "progress": list(progress),
            "on_kill": on_kill, "alerts": list(alerts), "label": label, "cpu_min": cpu_min,
@@ -446,7 +447,7 @@ def acquire(a, lock, cmd):
                 if not mine and try_flock(gfd, fcntl.LOCK_EX):
                     mine = True
                     os.ftruncate(gfd, 0)
-                    os.pwrite(gfd, json.dumps({"pid": os.getpid(), "cmd": " ".join(cmd)[:120],
+                    os.pwrite(gfd, json.dumps({"pid": os.getpid(), "cmd": secrets.redact(" ".join(cmd))[:120],
                                                "until": t0 + a.wait_max if a.wait_max else 0}).encode(), 0)
                 if mine and try_flock(fd, fcntl.LOCK_EX):
                     return fd

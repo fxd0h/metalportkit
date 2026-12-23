@@ -37,6 +37,7 @@ import runkit_config as cfg  # noqa: E402
 import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
+import runkit_secrets as secrets  # noqa: E402
 import runkit_sched as sched  # noqa: E402
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
@@ -114,8 +115,9 @@ def read_rec(jid):
 class Job(object):
     """The in-memory record of the job a process supervises; save() is the only writer (thread safe)."""
 
-    def __init__(self, d):
+    def __init__(self, d, argv=None):
         self.d = d
+        self.argv = list(argv or d.get("cmd") or [])     # what runs; d["cmd"] is what is written (no secret values)
         self.mu = threading.Lock()
 
     def __getitem__(self, k):
@@ -156,7 +158,7 @@ def make_record(a):
         if cls == "heavy" and env in (None, ""):
             cap = conf("heavy", "timeout", 3600)
     return {
-        "id": a.get("id") or new_id(), "name": a.get("name") or "", "cmd": a["cmd"], "cwd": os.getcwd(),
+        "id": a.get("id") or new_id(), "name": a.get("name") or "", "cmd": secrets.redact_argv(a["cmd"]), "cwd": os.getcwd(),
         "class": cls, "slots": a.get("slots") or 0, "exclusive": cls == "timing" if fit else not a.get("slots"), "cap_s": cap,
         "fit": fit, "kind": a.get("kind") or a.get("name") or sched.kind_of(a["cmd"]), "need_mb": a.get("need_mb"),
         "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
@@ -1094,7 +1096,7 @@ def execute(job, foreground, pfx=""):
 def _execute(job, foreground, pfx, adm, stop):
     pre = conf("heavy", "pre_hook", "")
     if pre:
-        r = subprocess.run(shlex.split(pre) + job["cmd"], stdin=subprocess.DEVNULL)
+        r = subprocess.run(shlex.split(pre) + job.argv, stdin=subprocess.DEVNULL)
         if r.returncode:
             return finish(job, "refused", r.returncode, "pre_hook refused (exit %d)" % r.returncode)
     poll = min(0.5, float(conf("heavy", "poll", 10)))
@@ -1162,7 +1164,7 @@ def _execute(job, foreground, pfx, adm, stop):
     beside = Beside(job, pfx)
     beside.look(time.time())
     try:
-        p = subprocess.Popen(job["cmd"], env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
+        p = subprocess.Popen(job.argv, env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
                              start_new_session=True, **kw)
     except OSError as e:
         if keep:
@@ -1324,7 +1326,7 @@ def beside_scan(job, roots):
             cmd = subprocess.run(["ps", "-o", "command=", "-p", str(p.pid)], capture_output=True, text=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
             cmd = ""
-        out.append("%d %s" % (p.pid, " ".join(cmd.split())[:200] or p.name()))
+        out.append("%d %s" % (p.pid, secrets.redact(" ".join(cmd.split()))[:200] or p.name()))
     return out
 
 
@@ -1608,10 +1610,15 @@ def env_path(jid):
 
 def save_env(jid):
     """The environment the job is started with, kept private (0600): `jobs relaunch` re-runs from this, never from ps."""
-    p = env_path(jid)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    write_env(env_path(jid), secrets.split_env(dict(os.environ))[0])
+
+
+def write_env(path, env):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump(dict(os.environ), f, sort_keys=True)
+        json.dump(env, f, sort_keys=True)
+    os.replace(tmp, path)
 
 
 def default_class():
@@ -1622,7 +1629,7 @@ def default_class():
 def cmd_heavy(argv, pfx, cls=None):
     a = parse_run_opts(argv, HEAVY_USAGE)
     a["default_class"] = cls
-    job = Job(make_record(a))
+    job = Job(make_record(a), a["cmd"])
     job._save()
     save_env(job["id"])
     return execute(job, True, pfx)
@@ -1633,7 +1640,8 @@ def cmd_supervise(jid):
     if not rec or rec["state"] != "queued":
         return EX_INPUT
     sys.stdout = sys.stderr = open(os.path.join(jobs_dir(), jid + ".log"), "a", buffering=1)
-    return execute(Job(rec), False, "runkit: ")
+    argv = os.environ.pop("MPK_RUNKIT_ARGV", None)     # the real command line, never written
+    return execute(Job(rec, json.loads(argv) if argv else None), False, "runkit: ")
 
 
 def cmd_start(argv):
@@ -1650,7 +1658,8 @@ def start_job(a):
     rec["waiter"] = None
     write_json(rec_path(rec["id"]), rec)
     me = os.path.realpath(__file__)
-    sup = subprocess.Popen([sys.executable, me, "_supervise", rec["id"]], stdin=subprocess.DEVNULL,
+    hand = dict(os.environ, MPK_RUNKIT_ARGV=json.dumps(a["cmd"])) if rec["cmd"] != a["cmd"] else None
+    sup = subprocess.Popen([sys.executable, me, "_supervise", rec["id"]], stdin=subprocess.DEVNULL, env=hand,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     deadline = time.time() + a.get("start_timeout", 30.0)
     while True:
@@ -1866,6 +1875,7 @@ def wait_exit(r, st):
 
 # ------------------------------------------------------------------ jobs
 JOBS_USAGE = """runkit jobs relaunch ID    (see `runkit jobs relaunch -h`)
+runkit jobs scrub [--apply]            take secret values out of the existing job files (dry run without --apply)
 runkit jobs [--all] [--json] [--job ID] [--ack-lost] [--prune DAYS]
 runkit jobs --profiles [--json]        what each kind of job needs on this machine, from its last runs
 runkit jobs --report [--json]          only the queue report, one line (or JSON object) per holder; reads, changes nothing
@@ -1889,7 +1899,8 @@ runkit jobs --watch [--every S]        print each report as it appears, again on
 
 RELAUNCH_USAGE = """runkit jobs relaunch ID [--json] [--start-timeout S]
   Start the job again with what was RECORDED when it was started: its command line, working directory, environment
-  (jobs/<id>.env.json, mode 0600), class, slots, priority, caps. Never rebuilt from a `ps` line (which truncates,
+  (jobs/<id>.env.json, mode 0600), class, slots, priority, caps. Secret values are not recorded (names with TOKEN,
+  SECRET, PASSWORD, API_KEY, ... or in [jobs] private_names): they come from the caller's environment, and it says which are missing. Never rebuilt from a `ps` line (which truncates,
   loses quoting and has no environment). Only a finished or lost job can be relaunched. Prints the new JOB line.
   Exit: as `runkit start`; 3 no such job, no recorded environment, recorded directory gone, or the job is still alive.
 """
@@ -1931,10 +1942,17 @@ def cmd_relaunch(argv):
     env.pop("MPK_RUNKIT_HOME", None)
     env.pop("MPK_RUNKIT_CONFIG", None)
     env.update(keep)
+    env, left = secrets.split_env(env)
+    env.pop(secrets.LEFT_OUT, None)
+    missing = [k for k in left if k not in os.environ]
+    env.update((k, os.environ[k]) for k in left if k in os.environ)
+    command, unfilled = secrets.restore(r["cmd"], os.environ)
+    if missing or unfilled:
+        sys.stderr.write("runkit jobs relaunch: not in this environment, the job runs without: %s\n" % ", ".join(sorted(set(missing + unfilled))))
     os.environ.clear()
     os.environ.update(env)
     os.chdir(r["cwd"])
-    a = {"cmd": list(r["cmd"]), "cls": r["class"], "slots": r["slots"] or None, "timeout": r["cap_s"],
+    a = {"cmd": command, "cls": r["class"], "slots": r["slots"] or None, "timeout": r["cap_s"],
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
@@ -2009,9 +2027,62 @@ def restart_line(recs, t, hours=6):
                          for r in seen[:8]), "; and %d more" % (len(seen) - 8) if len(seen) > 8 else "")
 
 
+def cmd_scrub(argv):
+    """`runkit jobs scrub [--apply]`: take the secret values out of the job files that are already there. Names and
+    counts are printed, values never."""
+    if argv not in ([], ["--apply"]):
+        sys.stderr.write("usage: runkit jobs scrub [--apply]   (without --apply: a dry run; this MPK_RUNKIT_HOME only)\n")
+        return 0 if argv in (["-h"], ["--help"]) else EX_USAGE
+    apply, names, n, bad = bool(argv), {}, {"env": 0, "record": 0, "log": 0}, []
+    for fn in sorted(os.listdir(jobs_dir())) if os.path.isdir(jobs_dir()) else []:
+        path = os.path.join(jobs_dir(), fn)
+        try:
+            if fn.endswith(".env.json"):
+                with open(path) as f:
+                    env = json.load(f)
+                clean, left = secrets.split_env(env)
+                hit = [k for k in env if secrets.is_secret(k)]
+                if hit:
+                    n["env"] += 1
+                    for k in hit:
+                        names[k] = names.get(k, 0) + 1
+                    if apply:
+                        write_env(path, clean)
+            elif fn.endswith(".json"):
+                r = read_rec(fn[:-5])
+                if not r or classify(r, reap=False)[0] not in FINAL:
+                    continue                            # a live supervisor owns it and would write it again
+                clean = secrets.redact_argv(r.get("cmd") or [])
+                if clean != (r.get("cmd") or []):
+                    n["record"] += 1
+                    if apply:
+                        write_json(rec_path(r["id"]), dict(r, cmd=clean))
+            elif fn.endswith(".log"):
+                with open(path, encoding="utf-8", errors="surrogateescape") as f:
+                    text = f.read()
+                clean = secrets.redact(text)
+                if clean != text:
+                    n["log"] += 1
+                    if apply:
+                        with open(path, "r+", encoding="utf-8", errors="surrogateescape") as f:    # in place: a writer may hold it open
+                            f.write(clean)
+                            f.truncate()
+        except (OSError, ValueError, AttributeError):
+            bad.append(fn)
+    for k in sorted(names):
+        print("SCRUB name=%s env_files=%d" % (k, names[k]))
+    print("SCRUB %s env_files=%d records=%d logs=%d unreadable=%d home=%s" % (
+        "applied" if apply else "dry-run", n["env"], n["record"], n["log"], len(bad), home()))
+    for fn in bad:
+        print("SCRUB unreadable=%s" % fn)
+    return 1 if bad else 0
+
+
 def cmd_jobs(argv):
     if argv and argv[0] == "relaunch":
         return cmd_relaunch(argv[1:])
+    if argv and argv[0] == "scrub":
+        return cmd_scrub(argv[1:])
     allj, as_json, one, ack, prune = False, False, None, False, None
     report, watch, every, profiles = False, False, None, False
     i = 0
