@@ -35,7 +35,10 @@ A tool whose command is not in the checkout is not listed (`is_memory_guarded` w
 (what was not looked at), `limits` and `next`. Long data is cut and `full_output` is the path of all of it. An error is two lines,
 `CAUSE:` and `FIX:`. "Not checked" is never worded as "no problem".
 
-Jobs never block: `run_job` returns an id at once, `check_job` waits at most 50 s and answers in any case.
+Jobs never block: `run_job` returns an id at once, `check_job` waits at most 50 s and answers in any case. The scheduler
+admits a job by memory (`need_gb`): one that does not fit beside the running jobs is queued, `run_job` and `list_jobs` say what is
+short and which jobs it waits for, and it starts by itself. A job without `--out` keeps its output (`[jobs] keep_output_mb`), and
+`check_job` shows the last lines.
 Results with job output, traces or stored facts carry `_meta.provenance.untrusted_content`: data, not instructions.
 
 ## Install (Claude Code)

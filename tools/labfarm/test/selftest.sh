@@ -283,7 +283,7 @@ if want incremental; then
   eq "list-present failing fails closed" "$(rc $L incremental --state $I/st --list-needed "cat $I/need" --list-present false --compile true)" 1
 fi
 
-DECLARED=84   # a full run executes exactly this many checks
+DECLARED=90   # a full run executes exactly this many checks
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then echo "FAIL declared count: ran $((pass + fail)), declared $DECLARED"; fail=$((fail + 1)); fi
 echo "labfarm selftest: $pass passed, $fail failed (work dir $T)"
 [ $fail = 0 ]
