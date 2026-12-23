@@ -1,0 +1,24 @@
+# Changelog
+
+## Unreleased
+
+### Changed: Metal 4 only (macOS 26)
+
+All GPU work that metalportkit submits goes through Metal 4. There is no Metal 3 path any more.
+
+- `metalbits::metal` (breaking): `track` takes `&MTL4CommitOptions`, `gpu_time` and `gpu_ms` take the commit feedback,
+  `RenderDedup` and `ComputeDedup` wrap MTL4 encoders. Buffer and bytes calls are gone from them (Metal 4 binds through
+  argument tables); `ArgumentDedup` filters `setAddress` on a table.
+- `framediff-metal` (breaking): `read_texture` and `record_texture` take an `MTL4CommandQueue`.
+- `dcap.h`: captures Metal 4 submissions only (`dcap_before4` / `dcap_after4`). `dcap_before` / `dcap_after` still
+  compile, capture nothing, print one line that says the dispatch is not captured and leave `failed.txt`. A capture that
+  fails for any other reason prints the same kind of line.
+- The `metalbits` tests, the `framediff-metal` sample, the `runkit-gpucap` test program and the dcap test program run on
+  Metal 4. `runkit-gpucap` itself is unchanged.
+- `tools/selftest.sh` fails when a source file creates a Metal 3 command queue.
+
+### Which macOS
+
+- macOS 26 and a GPU of the Metal 4 family: everything above.
+- Older macOS, or a GPU without Metal 4: the pure crates and the other tools work as before. `metalbits::metal`,
+  `framediff-metal` and dcap are not supported; the tests of the first two print `SKIPPED`.

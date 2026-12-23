@@ -180,9 +180,12 @@ int main(int argc, char **argv)
         DcapJob *j2 = dcap_match(hA);
         if (!j2) { fprintf(stderr, "dispatch 2 not matched\n"); return 1; }
         // DCAP_TEST_BAD_HEAP=1: a heap address inside its buffer -> no bundle, failed.txt says why.
+        // DCAP_TEST_METAL3=1: the calls a Metal 3 backend makes (no Metal 3 object here) -> no bundle, one line says so.
+        int metal3 = getenv("DCAP_TEST_METAL3") != NULL;
+        if (metal3) dcap_before(j2, nil, nil, heap, sheap, &root, sizeof root, groups, threads, nil, 0, 0, 0, nil); else
         dcap_before4(j2, cb, heap.gpuAddress + (getenv("DCAP_TEST_BAD_HEAP") ? 24 : 0), sheap.gpuAddress, &root, sizeof root, groups, threads, 0, 0, 0, @[rs]);
         open(); bind(target); [c dispatchThreadgroups:g1 threadsPerThreadgroup:t64]; close();
-        dcap_after4(j2, cb, opt);
+        if (metal3) dcap_after(j2, nil, nil); else dcap_after4(j2, cb, opt);
         open();
         [c setComputePipelineState:post]; [table setAddress:out.gpuAddress atIndex:0]; [table setTexture:wtex.gpuResourceID atIndex:0];
         [c dispatchThreadgroups:g1 threadsPerThreadgroup:t64];

@@ -50,4 +50,15 @@ bash "$here/install.sh" --prefix "$d" --python "$(command -v python3)" >/dev/nul
 grep -q metalportkit-wrapper "$d/bin/labfarm" && "$d/bin/labfarm" -h >/dev/null || { echo "FAIL wrapper install"; exit 1; }
 bash "$here/install.sh" --prefix "$d" --uninstall >/dev/null
 [ ! -e "$d/bin/runkit-compare" ] || { echo "FAIL uninstall"; exit 1; }
+# Metal 4 only: no source file of the tree makes a Metal 3 queue (the bracketed letters keep this line out of its own net).
+m3_queues() { grep -rnE '(new[C]ommandQueue|make[C]ommandQueue|new_command_[q]ueue)(With[A-Za-z]*)?[]):( ;"'\'']' \
+  --include='*.rs' --include='*.m' --include='*.mm' --include='*.swift' --include='*.h' --include='*.c' --include='*.cpp' --include='*.py' --include='*.sh' \
+  --exclude-dir=target --exclude-dir=.git --exclude-dir=scratch "$1" || true; }
+mkdir -p "$d/m3/fault" "$d/m3/fine"
+printf 'id q = [dev new%sQueue];\n' Command > "$d/m3/fault/a.m"
+printf 'let q = dev.make%sQueue()!\n' Command > "$d/m3/fault/b.swift"
+printf 'let q = dev.new%sQueueWithMaxCommandBufferCount(4);\n' Command > "$d/m3/fault/c.rs"
+printf 'id q = [dev newMTL4CommandQueue]; let r = dev.makeMTL4CommandQueue()\n' > "$d/m3/fine/d.m"
+[ "$(m3_queues "$d/m3/fault" | wc -l | tr -d ' ')" = 3 ] && [ -z "$(m3_queues "$d/m3/fine")" ] || { echo "FAIL Metal 3 queue check: it does not catch the faults put in"; exit 1; }
+hits=$(m3_queues "$here/.."); [ -z "$hits" ] || { echo "FAIL a Metal 3 queue came into the tree (use an MTL4CommandQueue):"; echo "$hits"; exit 1; }
 echo "tools selftest: ok"

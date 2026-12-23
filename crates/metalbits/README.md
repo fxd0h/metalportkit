@@ -6,15 +6,16 @@ with synthetic data and on a real Metal device:
 | piece | question it answers | needs Metal |
 |---|---|---|
 | `deps` | Which passes of a frame must wait for which, given what each one reads and writes? | no |
-| `clock` + `retire` | Has the GPU finished everything that could still read this resource, so that I can free it? | no (`metal::track` ties it to a command buffer) |
-| `encdedup` | Which encoder `set*` calls would change nothing, so that I can skip them? | no (`metal::RenderDedup`, `ComputeDedup` wrap real encoders) |
+| `clock` + `retire` | Has the GPU finished everything that could still read this resource, so that I can free it? | no (`metal::track` ties it to a commit) |
+| `encdedup` | Which encoder `set*` calls would change nothing, so that I can skip them? | no (`metal::RenderDedup`, `ComputeDedup`, `ArgumentDedup` wrap real encoders and argument tables) |
 
 ![metalbits: pass waits from memory reach, an epoch clock with a retire queue, and a redundant-state filter](../../docs/metalbits/overview.svg)
 
 *Left to right, top to bottom: hazard-based waits between passes, the retire queue behind an epoch clock, and the encoder filter.*
 
 Written in Rust (edition 2021). The pure parts depend on `libc` only. The `metal` feature (on by default, macOS only)
-adds `objc2`, `objc2-metal` and `block2`. License MIT. Status 0.1, not published to crates.io.
+adds `objc2`, `objc2-metal` and `block2`. The `metal` module is Metal 4 only: it needs macOS 26 and a GPU of the Metal 4
+family at run time (check `supportsFamily(MTLGPUFamily::Metal4)`). License MIT. Status 0.1, not published to crates.io.
 
 ## Why
 
@@ -65,7 +66,7 @@ let clock = Clock::new(2);                    // domain 0: graphics queues, doma
 let owner = Retire::new(clock.clone());
 
 let sub = clock.begin(0);                     // before encoding
-track(&sub, &command_buffer);                 // before commit: held until the completion handler runs
+track(&sub, &commit_options);                 // before commit: held until the commit feedback arrives
 // ... encode, commit ...
 drop(sub);
 
@@ -90,29 +91,30 @@ submissions than the in-flight ring holds; a race test (3 threads begin and land
 passed tickets seen in one run, none covering a live submission); retire order, masks, cap and pressure; 1,000,000
 payloads from 2 threads with none lost (about 38 % of them took the full-ring slow path in that run, which is counted
 and never blocks). On a real device: a buffer retired while a kernel that reads it is still encoding is freed only
-after the command buffer completes.
+after the feedback of its commit arrives.
 
 ## encdedup
 
 ```rust
-use metalbits::metal::RenderDedup;
+use metalbits::metal::{ArgumentDedup, RenderDedup};
 
 let d = RenderDedup::new(&encoder);
 d.set_pipeline(&pso);
 d.set_scissor(rect);
-d.set_fragment_bytes(&color, 0);
+let args = ArgumentDedup::new(&fragment_table);          // Metal 4 binds by address, through argument tables
+unsafe { args.set_address(color.gpuAddress(), 0) };
 unsafe { d.inner().drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3) };
 let counts = d.counts();   // forwarded and dropped per kind
 ```
 
-Metal keeps pipeline, fixed-function state, bound buffers and inline bytes in the encoder until they are set again, so
-a set call with the same value changes nothing the GPU sees. The filter remembers the last value per slot and says
+A Metal 4 encoder keeps pipeline and fixed-function state until it is set again, and an argument table keeps its
+addresses, so a set call with the same value changes nothing the GPU sees. The filter remembers the last value per slot and says
 whether a new call is redundant. `Filter` itself is plain Rust (pipeline id, fixed state as six words, buffer address
-and offset per stage and index, inline bytes up to 256). Draws, dispatches, barriers and `endEncoding` are never
-filtered. A filter belongs to one encoder.
+and offset per stage and index, inline bytes up to 256, for front ends that have them). Draws, dispatches, barriers and
+`endEncoding` are never filtered. An encoder wrapper belongs to one encoder, an `ArgumentDedup` to one table.
 
 Tests on a real device compare the output with and without the filter. Compute: 8 dispatches ping-ponging two buffers,
-the bytes changed halfway; the words equal the CPU's and 13 of 32 set calls are dropped. Render: 5 draws into a 16x16
+the constant changed halfway; the words equal the CPU's and 13 of 32 set calls are dropped. Render: 5 draws into a 16x16
 target with scissor and colour changes; the pixels are identical and 16 of 25 set calls are dropped. These counts
 describe the synthetic test, not a real frame. No timing is claimed: the saving per call has not been measured here.
 
@@ -123,7 +125,7 @@ cargo test --release -- --test-threads=1                          # 23 unit test
 cargo test --release --no-default-features                        # pure parts only, any platform
 ```
 
-Metal tests print `SKIP` and pass when there is no device.
+Metal tests print `SKIPPED` and pass when there is no Metal 4 device.
 
 ## Related
 

@@ -47,8 +47,9 @@ Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp,
 `dcap-replay` submits on an `MTL4CommandQueue` and nothing else (macOS 26; `mtl4run.h`, with the SDK header line of each call). GPU time is the
 difference of two timestamps of an MTL4 counter heap around the encoder. It prints one line, `queue MTL4 class=... commits=N feedback=N`, and exits 1 if
 the queue is not a Metal 4 one, or if a commit was not answered by its feedback. `dcap.h` captures from a Metal 4
-backend (`dcap_before4` / `dcap_after4`: heap and argument addresses as bound in the argument table, the residency sets for what they can reach; heaps
-must start their buffers) and from Metal 3 encoders (`dcap_before` / `dcap_after`, which have no GPU test any more). The test program is Metal 4 only too.
+backend only (`dcap_before4` / `dcap_after4`: heap and argument addresses as bound in the argument table, the residency sets for what they can reach; heaps
+must start their buffers). A program that submits on a Metal 3 queue is not captured: `dcap_before` prints
+`dcap: <label> dispatch N NOT captured: the program submits on a Metal 3 queue ...` and leaves `failed.txt`, no bundle.
 
 ## Synthetic inputs, no bundle
 

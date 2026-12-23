@@ -17,8 +17,9 @@
 //   dcap_forget(handle)                        when a pipeline handle is released
 //   dcap_present()                             once per presented frame
 //   DcapJob *j = dcap_match(pipeline handle)   per dispatch, only when dcap_armed_v; nil = not this one
-//   with no encoder open: dcap_before(j, ...), encode the dispatch in its own encoder, end it, dcap_after(j, ...)
-// A Metal 4 backend (MTL4CommandBuffer, argument tables, residency sets) calls dcap_before4 / dcap_after4 instead.
+//   with no encoder open: dcap_before4(j, ...), encode the dispatch in its own encoder, end it, dcap_after4(j, ...)
+// Metal 4 only (MTL4CommandBuffer, argument tables, residency sets). dcap_before / dcap_after, the Metal 3 calls,
+// capture nothing: they print that the dispatch is not captured and write failed.txt.
 // Off cost: the caller tests one int (dcap_armed_v) per dispatch.
 #pragma once
 #import <Foundation/Foundation.h>
@@ -361,10 +362,9 @@ static NSInteger dcap_add_tex(DcapJob *j, NSMutableDictionary *index, NSMutableD
 
 static id<MTLBuffer> dcap_stage(id<MTLDevice> dev, uint64_t n) { return [dev newBufferWithLength:n ? n : 16 options:MTLResourceStorageModeShared]; }
 
-// Encodes the BEFORE copies. No encoder of `cb` may be open; `fence` (may be nil) orders it after earlier encoders and
-// the dispatch's encoder after it. groups: NULL for an indirect dispatch (ind_buf, ind_off: the arguments the encoder
-// reads, records of ind_stride bytes, MTLDispatchThreadgroupsIndirectArguments first). universe: allocations to look
-// addresses up in (the residency set's), in addition to the buffers dcap_note_object saw.
+// Gathers what the dispatch can read. groups: NULL for an indirect dispatch (records of ind_stride bytes,
+// MTLDispatchThreadgroupsIndirectArguments first). universe: allocations to look addresses up in (the residency
+// sets'), in addition to the buffers dcap_note_object saw.
 static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers, const void *tlab, size_t tlab_len,
                          const uint32_t *groups, const uint32_t threads[3], uint64_t ind_stride, uint64_t ind_records,
                          NSArray<id<MTLAllocation>> *universe)
@@ -505,7 +505,7 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
     }
 }
 
-// `blit` is a Metal 3 blit encoder or a Metal 4 compute encoder: the copy selectors are the same.
+// `blit`: a Metal 4 compute encoder.
 static void dcap_copy_before(DcapJob *j, id<MTLDevice> dev, id blit, id<MTLBuffer> ind_buf, uint64_t ind_off)
 {
     for (DcapBuf *b in j.bufs) {
@@ -534,20 +534,6 @@ static void dcap_copy_before(DcapJob *j, id<MTLDevice> dev, id blit, id<MTLBuffe
         j.ind_stage = dcap_stage(dev, n);
         [blit copyFromBuffer:ind_buf sourceOffset:ind_off toBuffer:j.ind_stage destinationOffset:0 size:n];
     }
-}
-
-static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence, id<MTLBuffer> heap, id<MTLBuffer> samplers,
-                        const void *tlab, size_t tlab_len, const uint32_t *groups, const uint32_t threads[3],
-                        id<MTLBuffer> ind_buf, uint64_t ind_off, uint64_t ind_stride, uint64_t ind_records,
-                        NSArray<id<MTLAllocation>> *universe)
-{
-    dcap_collect(j, heap, samplers, tlab, tlab_len, groups, threads, ind_stride, ind_records, universe);
-    if (j.failed) return;
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (fence) [blit waitForFence:fence];
-    dcap_copy_before(j, cb.device, blit, ind_buf, ind_off);
-    if (fence) [blit updateFence:fence];
-    [blit endEncoding];
 }
 
 // ---- writing ----
@@ -717,6 +703,7 @@ static NSString *dcap_open_dir(DcapJob *j)
     if (j.failed) {
         [[j.failed stringByAppendingString:@"\n"] writeToFile:[dir stringByAppendingPathComponent:@"failed.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
         atomic_fetch_sub(&dcap_pending, 1);
+        fprintf(stderr, "dcap: %s dispatch %ld NOT captured: %s\n", j.label.UTF8String, j.nth, j.failed.UTF8String);
         return nil;
     }
     return dir;
@@ -785,20 +772,16 @@ static void dcap_finish(DcapJob *j, NSString *dir, BOOL failed, NSString *err)
         });
 }
 
-// Encodes the AFTER copies (no encoder open) and, when `cb` completes, writes the bundle on a background queue.
-static void dcap_after(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence)
+// ---- Metal 3: not captured ----
+// A caller that submits on a Metal 3 queue still compiles; it is told so instead of getting a bundle without a word.
+static void dcap_before(DcapJob *j, ...)
 {
-    NSString *dir = dcap_open_dir(j);
-    if (!dir) return;
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (fence) [blit waitForFence:fence];
-    dcap_copy_after(j, cb.device, blit);
-    if (fence) [blit updateFence:fence];
-    [blit endEncoding];
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        dcap_finish(j, dir, done.status == MTLCommandBufferStatusError, done.error.localizedDescription);
-    }];
+    if (!j) return;
+    j.failed = @"the program submits on a Metal 3 queue (dcap_before); dcap captures Metal 4 only (dcap_before4 / dcap_after4)";
+    dcap_open_dir(j);       // writes failed.txt and prints the line
 }
+
+static void dcap_after(DcapJob *j, ...) { (void)j; }
 
 // ---- Metal 4 ----
 // The caller binds by address (argument table) and keeps what a dispatch reads resident through residency sets, so the

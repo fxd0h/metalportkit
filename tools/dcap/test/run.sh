@@ -35,6 +35,9 @@ done
 # A heap address that is not the start of its buffer: refused with failed.txt, never a wrong bundle.
 rm_free "$work/badheap"; mkdir -p "$work/badheap"
 DCAP_TEST_BAD_HEAP=1 "$work/bin/dcap-synthetic" "$work/badheap" "$here/kernel.metal" >/dev/null 2>&1 || true
+# The Metal 3 calls capture nothing and say so, in one line.
+rm_free "$work/metal3"; mkdir -p "$work/metal3"
+DCAP_TEST_METAL3=1 "$work/bin/dcap-synthetic" "$work/metal3" "$here/kernel.metal" >"$work/metal3.log" 2>&1 || true
 R="$work/bin/dcap-replay"
 fail=0
 check() { if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (got $1 want $2)"; fail=1; fi; }
@@ -48,6 +51,7 @@ check "$(nd "$work/data-follow")/$(nd "$work/data-nofollow")" "1/0" "data pointe
 "$R" "$work/data-follow/direct-2" --relocate-data >/dev/null 2>&1 && echo "PASS data pointer: replay --relocate-data MATCH" || { echo "FAIL data pointer replay --relocate-data"; fail=1; }
 "$R" "$work/data-follow/direct-2" >/dev/null 2>&1 && { echo "FAIL control: replay without --relocate-data matched"; fail=1; } || echo "PASS control: without --relocate-data the replay differs"
 check "$(grep -c 'not the start' "$work/badheap/direct-2/failed.txt" 2>/dev/null)/$([ -f "$work/badheap/direct-2/manifest.json" ] && echo m)" "1/" "Metal 4: heap address inside a buffer is refused"
+check "$(grep -c 'NOT captured: the program submits on a Metal 3 queue' "$work/metal3.log")/$(grep -c 'Metal 3' "$work/metal3/direct-2/failed.txt" 2>/dev/null)/$([ -f "$work/metal3/direct-2/manifest.json" ] && echo m)" "1/1/" "Metal 3 calls: one line says not captured, no bundle"
 check "$man_wait" 2 "exit while writing: both bundles finished (exit wait)"
 [ "$man_nowait" -lt 2 ] && echo "PASS control: without the exit wait $man_nowait/2 bundles finished" || echo "INFO control: without the wait the bundles still finished ($man_nowait/2; writes were fast)"
 set +e
