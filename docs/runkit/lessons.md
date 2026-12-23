@@ -116,11 +116,42 @@ measured time, and it hid how the shader scales with GPU cores. Before you trust
 thread its own texel) and time it again. If the time falls a lot, the first number was about the writes. Check that the outputs are equal in a
 separate run with the writes in place, and keep one changed shader that must fail that check.
 
-## 27. Count work by kind when the gain is too small to time (doc only)
+## 27. Count work by kind when the gain is too small to time: `runkit-verdict work`
 A change that saves a tenth of a millisecond does not show in a noisy frame time. Count it by kind instead: ALU, memory reads, texture reads, spill,
 registers, atomics, barriers, copies, wakes, each times its calls per frame. If one kind falls, none rises and the output is equal, the change does
 less work. If a costly kind rises, only a timing decides. The total misleads: a shader that rebuilt its resource handles where it used them had 16 %
 more instructions and took 0.56 times the time, because the spill went away. Report "less work, counted", not "faster".
+
+`runkit-verdict work BEFORE AFTER` does this from two count files of any producer and finds the kinds by itself (`--kinds` lists them). One-line verdict
+first, then one page; `--json` holds the same. Two folders give the result over a set: how many programs change, and in how many some kind rises.
+
+| verdict | when | exit |
+|---|---|---|
+| ACCEPT | some kind falls, none rises, output proven equal, AFTER comes from a build | 0 |
+| POTENTIAL | the same, but AFTER was made by an experiment | 3 |
+| REJECT | the output differs; the only verdict that drops a change | 1 |
+| NO-LESS-WORK | work only rises: the count does not support it; only a timing can. It names the rises | 3 |
+| TIME-DECIDES | kinds fall and others rise; it names the rises and a short timing | 3 |
+| NOT-ENOUGH-DATA | an input is missing; it names the input and the command | 3 |
+
+    # produced-by: build: b42, SWITCH=1
+    instructions<TAB>980
+    device loads<TAB>80
+    loop body<TAB>device loads<TAB>4          (a region: needs --loops 'loop body=N')
+
+What it guards against, each seen in practice:
+- A hidden kind. Every listed kind fell and the total did not follow. What the total holds and no kind explains is the kind `not itemised`, UNKNOWN;
+  a name that the tool does not know is shown as UNKNOWN too. Without a total nothing is accepted (`--complete WHY` says that the list is whole).
+- Counts of a program that no build makes. An experiment that rewrote the program looked good; the real switch changed almost nothing.
+- Spill bytes that fall while spill reloads rise. A program that spills needs both.
+- A phase that the total leaves out (work moved to a function that runs once per dispatch). It is listed, and blocks the verdict until it is counted.
+- A count in a loop. Give regions and `--loops REGION=N`; without them each instruction counts once and the page says so.
+
+The place (`--frame FILE`, or `--waste waste.json --link NAME` from `runkit-critpath waste`) changes what the saving does, never the verdict: off the
+critical path it does not show until the longer path is gone, beside other work it can be hidden, before a wait it moves the wait. Milliseconds appear only as
+an upper bound, and only when a measured share of the frame is given.
+Limits: a rise and a fall are never weighed against each other, so most compiler changes end in TIME-DECIDES. NO-LESS-WORK does not mean "slower":
+a program that waits for memory can take the same time with a third more instructions. The factor of contention is not in a count.
 
 ## 28. Small dispatches: overlapped and in series are two different numbers (doc only)
 A dispatch of a few threadgroups behind a barrier pays the full latency of one group while most cores wait. Two real shaders on a 40-core GPU, with
@@ -146,3 +177,10 @@ A test that walks a large corpus on one thread holds its queue slot for as long 
 job behind it waits. Split the cases into parts that run at the same time inside the job's one slot (by index modulo the part count, or by
 file), and check that the parts together ran the same number of cases as before. One such test went from about 26 min to 3 min 24 s with the
 same cases. A part that fails must fail the whole job.
+
+## 32. Protect the machine, not the command (check: `runkit memwatch`)
+`runkit-guard --wired-guard` stops the command it started. Five copies of a GPU test started by plain ssh wired almost
+all the memory of a 24 GB machine and it panicked: no guard saw them. One watcher per machine reads the same floors and
+looks at every process, but it may only stop what is yours (executable or working directory under a configured root, no
+default root), because a watcher that can stop anything is a second hazard. Test it with fake memory figures, and let the
+watcher under test see only the test's own processes: then a seeded ownership fault cannot reach a real program.

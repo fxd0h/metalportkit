@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """runkit-experiment: run an A/B experiment from an arms table and judge it; the verdict is data (verdict.json).
 
-  runkit-experiment check --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
+  runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
       nothing runs, nothing is queued: the whole static validation (arms parse, registry, forbid rules, unknown
       variables, binary registry gaps, the cache stamp of every arm through the adapter's preflight with the arm's exact
       env file), every problem printed (ARM-CHECK lines), the mode the engine would use and why in-run A/B is refused.
@@ -73,7 +73,7 @@ def main(a):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all", "--json"))
     if "adapter" not in o:
         raise E.EngineError("--adapter is required")
     ad = E.load_adapter(o["adapter"])
@@ -141,6 +141,12 @@ def main(a):
         out = o.get("out") or os.path.join(os.getcwd(), "scratch", "experiment-check")
         eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
         p = eng.plan()
+        if o.get("json"):
+            void = any(x["void"] for x in p["arms"])
+            print(json.dumps({"format": "runkit.experiment-check", "version": 1, "verdict": "VOID" if void else "PASS", "mode": p["mode"], "differing": p["differing"],
+                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []),
+                              "arms": [{"label": x["label"], "void": x["void"], "findings": x["findings"]} for x in p["arms"]]}, default=str))
+            return 3 if void else 0
         for x in p["arms"]:
             for f in x["findings"]:
                 print("ARM-CHECK %s %s %s: %s" % (x["label"], f["kind"], f["switch"], f["why"]))

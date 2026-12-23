@@ -1,6 +1,7 @@
 """One sqlite file per target binary."""
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -248,6 +249,26 @@ class Db:
             "negatives": c.execute("SELECT * FROM negative WHERE lower(searched) LIKE ? OR lower(scope) LIKE ? ORDER BY id", (like, like)).fetchall(),
             "questions": c.execute("SELECT * FROM question WHERE lower(text) LIKE ? ORDER BY id", (like,)).fetchall(),
         }
+
+    def find_words(self, text: str):
+        """find() for a question in words: rows that hold every word; with none, the rows that hold most of them.
+        Returns (result as of find(), "all" | "some" | "none", the words found nowhere)."""
+        words = list(dict.fromkeys(w for w in re.split(r"[^0-9A-Za-z_:.$-]+", text) if len(w.strip(".:-")) > 1)) or [text]
+        hits, absent = {}, []
+        for w in words:
+            before = sum(n for _, n in hits.values())
+            for kind, rows in self.find(w.strip(".:-")).items():
+                for r in rows:
+                    k = (kind, tuple(r))
+                    hits[k] = (r, hits[k][1] + 1 if k in hits else 1)
+            if sum(n for _, n in hits.values()) == before:
+                absent.append(w)
+        best = max((n for _, n in hits.values()), default=0)
+        out = {"symbols": [], "facts": [], "negatives": [], "questions": []}
+        for (kind, _), (r, n) in hits.items():
+            if n == best:
+                out[kind].append(r)
+        return out, "none" if not best else "all" if best == len(words) else "some", absent
 
     def at(self, address):
         """Everything that mentions this address: symbols at it, facts and negatives whose range covers it."""

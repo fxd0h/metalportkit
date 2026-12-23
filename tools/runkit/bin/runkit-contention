@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """runkit-contention: tell whether other work on this machine spoiled a measurement.
 
-  runkit-contention sample                       one row: load1, GPU utilisation (macOS), top foreign processes
+  runkit-contention sample [--json]              one row: load1, GPU utilisation (macOS), top foreign processes
   runkit-contention step --state FILE --tsv FILE --t0 EPOCH [options]
                                                  ONE sample per call, for a caller that owns the loop (a shell script
                                                  that samples every N s). The streaks live in --state (a small JSON file;
@@ -180,7 +180,7 @@ def main():
     ap.add_argument("--sustain", type=float, default=float(cfg.get("contention", "sustain", 30)))
     ap.add_argument("--interval", type=float, default=float(cfg.get("contention", "interval", 10)))
     ap.add_argument("--tsv")
-    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--strict", action="store_true"); ap.add_argument("--json", action="store_true")
     ap.add_argument("--state"); ap.add_argument("--t0", type=int, default=0); ap.add_argument("--now", type=int); ap.add_argument("--foreign-tsv")
     ap.add_argument("--sample-file", default=os.environ.get("MPK_RUNKIT_SAMPLE_FILE"))
     cmd = argv[0]
@@ -193,6 +193,13 @@ def main():
     own = re.compile(a.own_re)
     if cmd == "sample":
         load, gpu, fsum, top = sample(own, a.sample_file)
+        if a.json:
+            import json
+            over = ["other programs use %.0f %% CPU, above %g %%: %s" % (fsum, a.foreign_max, ", ".join("%s %.0f %%" % (n, c) for c, n in top))] if fsum > a.foreign_max else []
+            over += ["%s uses %.0f %% CPU, above %g %%" % (top[0][1], top[0][0], a.cpu_max)] if top and top[0][0] > a.cpu_max else []
+            print(json.dumps({"format": "runkit.contention-sample", "version": 1, "load1": load, "gpu_pct": gpu, "foreign_cpu_pct": round(fsum), "over": over,
+                              "top": [{"cpu_pct": c, "name": n} for c, n in top], "foreign_max": a.foreign_max, "cpu_max": a.cpu_max}))
+            return 0
         print("load1=%s gpu=%s foreign_cpu=%.0f top=%s" % (load, gpu, fsum, "|".join("%.0f %s" % t for t in top)))
         return 0
     if cmd == "step":

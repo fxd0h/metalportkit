@@ -21,6 +21,7 @@ max_jobs = 10
 pausable = true                      # false: `labfarm pause` skips this machine (stopped jobs hold their slot lock)
 # runkit_bin = "runkit-timing"       # path of runkit-timing on this machine; jobs wait for timing runs and can be paused through it
 # timing_dir = ""                    # runkit timing state dir on this machine (default: runkit's own)
+# runkit_env = { MPK_RUNKIT_HOME = "/path/on/that/machine" }   # settings for `labfarm runkit NAME -- ...` (which job registry it reads)
 
 [labfarm.machines.helper]                     # a second box over ssh
 host = "helper"                      # ssh alias

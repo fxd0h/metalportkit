@@ -35,6 +35,7 @@ Checks, each logged as one line; any refusal exits 78 and prints why; stdout end
                     logged as OVERRIDE with id and reason). This is the ONLY way to lift a refusal.
   --dry       REPORT ONLY: prints what would be refused (WOULD-REFUSE), spends no token, exits 0. Never a launch decision.
   --no-cache / --no-env  skip a check: allowed only when a token for CACHE / VARIABLES matches (else refused).
+  --json      stdout is one JSON object (verdict, checks, refusals); the log lines go only to the log.
   --log F     also append the log lines to F;  --measure-ok  allow the names of [gate] measure_ok like --probe-ok.
   A REJECTED or PROBE name set to an OFF value ([gate] off_values, default 0,off,false,unset,empty) is a pin to the old
   path and is allowed; DEAD never is.
@@ -79,10 +80,13 @@ CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "EXTRA", "
 def git(*a):
     return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
 
+JS, LINES, GATES = False, [], []
+
 class Gate:
     def __init__(s, job, dry, logs=()):
         s.job, s.dry, s.refusals, s.logs = job, dry, [], list(logs)
         s.bins, s.lifted, s.overrides = [], {}, 0
+        GATES.append(s)
     def log(s, check, result, detail):
         line = "%s job=%s check=%s %s %s" % (time.strftime("%F %T"), s.job, check, result, detail)
         for path in [LOG] + s.logs:
@@ -92,7 +96,9 @@ class Gate:
                     f.write(line + "\n")
             except OSError:
                 pass
-        print("runkit-fresh-gate: " + line, file=sys.stderr if result == "ok" else sys.stdout)
+        LINES.append(dict(check=check, result=result, detail=detail))
+        if not JS:
+            print("runkit-fresh-gate: " + line, file=sys.stderr if result == "ok" else sys.stdout)
     def token(s, check):
         """A token that lifts refusals of `check` in this run (spent once per run and check)."""
         if s.dry:
@@ -528,10 +534,32 @@ def main(argv):
 def summary(g):
     n = len(g.refusals)
     word = "PASS" if not n else ("WOULD-REFUSE" if g.dry else "REFUSED")
+    if JS:
+        return 78 if n and not g.dry else 0
     print("FRESH-GATE verdict=%s refusals=%d overrides=%d job=%s%s" % (word, n, g.overrides, g.job, " dry=1 (report only)" if g.dry else ""))
     if n and not g.dry:
         print("runkit-fresh-gate: REFUSED (%d): not running" % n, file=sys.stderr)
         return 78
     return 0
 
-sys.exit(main(sys.argv[1:]))
+def json_main(argv):
+    """main() with its lines collected: the same checks, one JSON object."""
+    global JS
+    import json
+    JS = True
+    rc = main(argv)
+    if rc in (2, 3) or not GATES:
+        return rc
+    refusals = [m for g in GATES for m in g.refusals]
+    dry = GATES[0].dry
+    print(json.dumps(dict(format="runkit.fresh-gate", version=1, verdict="PASS" if not refusals else "WOULD-REFUSE" if dry else "REFUSED", dry=dry,
+                          refusals=refusals, checks=LINES, required_fixes=FIXES, switches=SWITCHES, repo=REPO)))
+    return rc
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    k = a.index("--") if "--" in a else len(a)
+    if "--json" in a[:k]:
+        a.remove("--json")
+        sys.exit(json_main(a))
+    sys.exit(main(a))

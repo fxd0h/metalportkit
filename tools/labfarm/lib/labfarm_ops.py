@@ -169,6 +169,9 @@ def cmd_claims(a):
         if a.action == "list":
             for r in rows:
                 if a.all or active(r, t):
+                    if a.json:
+                        print(json.dumps(dict(r, format="labfarm.claim", version=1, active=active(r, t))))
+                        continue
                     e = ("in %dm" % ((int(r["expires"]) - t) // 60)) if r["expires"] and active(r, t) else r["state"]
                     print("%-14s %-10s %-24s %-8s %-9s %s" % (r["id"], r["role"], r["resource"], r["mode"], e, r["note"]))
             return 0

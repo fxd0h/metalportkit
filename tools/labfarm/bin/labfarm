@@ -26,6 +26,9 @@ def main(argv):
     s = sp.add_parser("status", help="probe every machine: reachable, memory, load, disk floor, slots, timing lock")
     s.add_argument("--strict", action="store_true", help="exit 1 if a machine is down"); s.add_argument("--json", action="store_true")
     s.set_defaults(f=core.cmd_status)
+    s = sp.add_parser("runkit", help="HOST -- ARGS: `runkit ARGS` (quiet, plan, queue, job, start, running) on a configured machine")
+    s.add_argument("host"); s.add_argument("--kind", default="build", help="for `start`: the kind of job, checked against allow/deny")
+    s.add_argument("--cwd"); s.add_argument("--timeout", type=float, default=90); s.set_defaults(f=core.cmd_runkit, cmd=cmd)
     s = sp.add_parser("can", help="may KIND of job run on HOST? exit 0 yes, 1 no")
     s.add_argument("host"); s.add_argument("kind"); s.set_defaults(f=core.cmd_can)
     s = sp.add_parser("pick", help="print the first machine that allows KIND, is up, above its disk floor, free of timing runs and has a free slot")
@@ -57,7 +60,7 @@ def main(argv):
     s = sp.add_parser("claims", help="who owns which machine/lock: list | take | release | who | gc")
     s.add_argument("action", choices=["list", "take", "release", "who", "gc"]); s.add_argument("--role"); s.add_argument("--resource")
     s.add_argument("--for", dest="for_", help="expected duration: 40m, 2h"); s.add_argument("--note"); s.add_argument("--shared", action="store_true")
-    s.add_argument("--all", action="store_true"); s.add_argument("--archive", action="store_true"); s.add_argument("target", nargs="?", help="release: claim id")
+    s.add_argument("--all", action="store_true"); s.add_argument("--json", action="store_true"); s.add_argument("--archive", action="store_true"); s.add_argument("target", nargs="?", help="release: claim id")
     s.set_defaults(f=ops.cmd_claims)
 
     s = sp.add_parser("batch", help="arms to run on the next build: add | list | seal --train T | done | drop | switches")

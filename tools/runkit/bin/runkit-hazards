@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """runkit-hazards: per-resource GPU hazard report from a run's event trace (Metal 4: no automatic hazard tracking).
 
-  runkit-hazards [<adapter>] <run> [--json FILE] [--text FILE] [--queue-order serial|none] [--examples N] [--top N]
+  runkit-hazards [<adapter>] <run> [--json FILE|-] [--text FILE] [--queue-order serial|none] [--examples N] [--top N]
                  [--opt K=V ...] [--list-schema]
 
 <adapter>  'probejack' (a ringtrace file or directory written by a program that places probejack's hazard events, `pj_hz_*`: no adapter
@@ -14,6 +14,7 @@ PROBE_BAD_READ, NO_UPLOAD_DECISION, GPU_OVERWRITE_IN_FLIGHT: counts per resource
 are absent from the trace says NOT CHECKABLE and names the missing events: zero is never printed for what was not observed.
 --queue-order serial (default): a CB committed later on the same queue counts as ordered after an earlier one; none: only
 barriers, fences/events and completion count (Metal 4 encoders of one queue may overlap).
+--json - prints the report as JSON instead of text.
 Exit: 0 report written, 1 no events, 2 usage."""
 import argparse, json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
@@ -48,10 +49,13 @@ def main(argv=None):
         print("runkit-hazards: no events (a probejack program needs MPK_PROBEJACK_LEVEL=hazards and the pj_hz_* call sites)", file=sys.stderr)
         return 1
     txt = H.to_text(r)
-    sys.stdout.write(txt)
+    if a.json == "-":
+        json.dump(r, sys.stdout, default=str)
+    else:
+        sys.stdout.write(txt)
     if a.text:
         open(a.text, "w").write(txt)
-    if a.json:
+    if a.json and a.json != "-":
         json.dump(r, open(a.json, "w"), indent=1, default=str)
     return 0
 

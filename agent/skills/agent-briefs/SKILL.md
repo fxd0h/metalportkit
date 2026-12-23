@@ -54,3 +54,5 @@ down both with the reason. Do not let the reviewer's framing replace a measured 
   common cause and build an auditor with counters; pause the agents chasing symptoms.
 - Mistake: the agent's report narrated its search. Rule: fixed report format, short.
 - Mistake: an agent waited a long time for a queued job. Rule: end with PENDING and the notes to read the result.
+11. Agents with the metalportkit MCP server need no list of commands: state the question ("run X and say which tests fail",
+    "did the output change"). Forbid plain `ssh`, `nohup`, `pgrep` and sleep loops for jobs: `run_job` and `check_job` do that.

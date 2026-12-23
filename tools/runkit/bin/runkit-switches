@@ -14,6 +14,9 @@ The ledger is a TSV with a header row. Required columns: name, status, conflict_
                                            NO-READER name in the ledger, never read in code (candidate for DEAD)
                                            and one line per name: readers (lines that read the environment), mentions.
   runkit-switches status NAME              the ledger row as key=value lines
+  runkit-switches explain [--context C] NAME|VAR=VAL ...   one JSON object: the row of every name, the names not in the
+                                           ledger, and what is wrong with setting these values together; exit 1 when a
+                                           name is unknown or two of them must not be set together
 Registry (format `runkit.switches 2`, lib/runkit_switchreg.py: off values, cache class, live, effects, depends,
 conflicts, overrides, consequences, forbidden combinations):
   runkit-switches lint                     problems in the registry itself; exit 1 when any
@@ -269,6 +272,31 @@ def sync_main(a):
     return 1 if gaps and o.get("strict") else 0
 
 
+def explain(a):
+    import json
+    a = [x for x in a if x != "--json"]
+    ctx = "any"
+    if "--context" in a:
+        i = a.index("--context"); ctx = a[i + 1]; a = a[:i] + a[i + 2:]
+    if not a:
+        print(__doc__); return 2
+    try:
+        rows = {r["name"]: r for r in table()[1]}
+        r = reg.load(LEDGER)
+    except (OSError, reg.RegistryError) as x:
+        print("runkit-switches: %s" % x, file=sys.stderr); return 3
+    env = dict(x.split("=", 1) for x in a if "=" in x)
+    names = [x.split("=", 1)[0] for x in a]
+    f = [x for x in r.check_arm(env, ctx, touched=list(env)) if x[0] != "UNKNOWN"]
+    f += [("DEAD", n, "no reader in the code: setting it does nothing") for n in env if rows.get(n, {}).get("status") == "DEAD"]
+    f += [("REJECTED", n, "marked REJECTED in the ledger") for n in env if rows.get(n, {}).get("status") == "REJECTED"]
+    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN")]
+    unknown = [n for n in names if n not in rows]
+    print(json.dumps(dict(format="runkit.switches-explain", version=1, ledger=LEDGER, context=ctx, set=env, known=[rows[n] for n in names if n in rows],
+                          unknown=unknown, findings=[dict(kind=k, name=n, why=m) for k, n, m in f], conflict=bool(bad))))
+    return 1 if bad or unknown else 0
+
+
 def main(a):
     global LEDGER
     if "--registry" in a:
@@ -277,6 +305,8 @@ def main(a):
         print(__doc__); return 2
     if a[0] == "sync":
         return sync_main(a)
+    if a[0] == "explain":
+        return explain(a[1:])
     if a[0] in ("lint", "arm", "gate", "paths"):
         return registry_main(a)
     if a[0] == "check" and open(LEDGER).readline().startswith(reg.MAGIC):

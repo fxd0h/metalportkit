@@ -16,7 +16,7 @@ can be used alone, and the bash and Python tools are installed with one script.
 metalportkit ships three parts for AI coding agents in [`agent/`](agent/README.md):
 
 - **Skills** (plain Markdown with frontmatter): the method — measure honestly, find the biggest term, oracle-check a shader translator, batch runs on one timing machine, brief sub-agents. Link them with `agent/install.sh skills` (into `~/.claude/skills`, or `agent/install.sh skills PROJECT/.claude/skills` for one project).
-- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): read access to runkit state, labfarm, ringtrace, framediff and the facts store, plus one guarded action. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
+- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): one tool per question, for jobs, machine state, comparisons, traces and stored facts; starting a job is guarded. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
 - **Hooks** (`PreToolUse` scripts for Bash): block deletes, require the freshness gate before a measured run, refuse heavy jobs while a timing run holds the lock, warn on the wrong machine role. Copy `agent/hooks/hooks.example.json` to `~/.metalportkit-agent/hooks.json` and merge `agent/hooks/settings.example.json` into your agent settings.
 
 Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.py`. Details and the rules behind all three parts: [agent/README.md](agent/README.md).
@@ -54,7 +54,7 @@ Python tools into `~/.local/bin`, writes a default `~/.metalportkit/metalportkit
 To see what a function does at run time (every call: arguments, result, caller, frame), place one line,
 `ringtrace::event!(ID, "name", x: f32 = x, ret: u32 = r, caller: Addr = ra, ...)` (C: `PJ_RECORD`), run with
 `ringtrace-collect`, then ask offline: `ringtrace-query.py run.rtr.zst -e name -w 'ret==0' --box 0,0,0:10,10,10 --group caller`.
-No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `ringtrace.query`.
+No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `read_trace`.
 
 ## Start here: probejack
 

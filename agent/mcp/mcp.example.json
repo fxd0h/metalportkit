@@ -3,7 +3,12 @@
     "metalportkit": {
       "command": "python3",
       "args": ["/ABSOLUTE/PATH/TO/metalportkit/agent/mcp/metalportkit_mcp.py"],
-      "env": { "MPK_AGENT_HOME": "/ABSOLUTE/PATH/TO/a/private/folder" }
+      "env": {
+        "MPK_AGENT_HOME": "/ABSOLUTE/PATH/TO/a/private/folder",
+        "MPK_RUNKIT_HOME": "/ABSOLUTE/PATH/TO/the/job/registry",
+        "MPK_RUNKIT_CONFIG": "/ABSOLUTE/PATH/TO/runkit.toml",
+        "MPK_ALLOW_QUEUE": "1"
+      }
     }
   }
 }

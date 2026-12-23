@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """runkit: job handling that cannot silently fail.
 
-  runkit start  [options] -- CMD...   run CMD in the background as a registered job (returns once running or queued)
+  runkit start  -- CMD...             run CMD in the background when it fits beside the other jobs. No option is needed: memory,
+                                      cores and time come from earlier runs. First line: STARTED or WAITING (for what, since
+                                      when, expected start); --json has the same. Measurements: --class timing
   runkit wait   --pid N | --done FILE | --job ID [--timeout S]     the only way to wait (never `pgrep -f` in a loop)
   runkit jobs   [--all] [--json] [--ack-lost]                      queued / running / lost / finished
   runkit jobs relaunch ID                                          run a job again from its RECORDED command, cwd and env
+  runkit quiet  [--json]                       may a measured run start here now, and if not, what is in the way
+  runkit plan   [--for timing|gpu|cpu] -- CMD  which class and slots CMD should be queued with, and why
+  runkit queue  [--json]                       what runs, what waits and why, what was lost, what ended in the last hour
+  runkit job ID [--wait S] [--tail N] [--json] one job: state, result, end of its output
   runkit build  ...   DEPRECATED: forwards to `labfarm build` (routing + verified artefacts)
   runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
-  runkit run    [options] -- CMD...   same as runkit-heavy (foreground, registered)
-  runkit running --name N [--args RE]   is program N running? by argv[0] basename, never by command text
+  runkit run    [options] -- CMD...   the same in the foreground: returns with the exit code of CMD
+  runkit memwatch start|stop|status|run                            one watcher per machine: protects it however a job was started
+  runkit memwatch status [--json]                                  is it watching, and what did it stop last
+  runkit running --name N [--args RE] [--json]   is program N running? by argv[0] basename, never by command text
 Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
@@ -75,6 +83,12 @@ def doctor(argv):
     except OSError as e:
         print("FAIL ps: %s" % e)
         bad += 1
+    try:
+        import runkit_memwatch
+        for line in runkit_memwatch.doctor_lines():          # a warning, not a fault of runkit itself
+            print(line)
+    except Exception as e:
+        print("WARN memwatch: cannot check: %s" % e)
     print("DOCTOR self verdict=%s" % ("FAIL" if bad else "CLEAN"))
     return 1 if bad else 0
 
@@ -90,6 +104,9 @@ def main(argv):
         return J.cmd_wait(rest)
     if c == "jobs":
         return J.cmd_jobs(rest)
+    if c in ("quiet", "plan", "queue", "job"):
+        import runkit_advise
+        return runkit_advise.main(c, rest)
     if c == "build":
         # Moved to labfarm (placing work on machines is labfarm's job, ARCHITECTURE.md 2). Forwarded as a process.
         lf = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "labfarm", "bin", "labfarm"))
@@ -103,10 +120,13 @@ def main(argv):
         return subprocess.call([sys.executable, lf, "build"] + rest)
     if c == "doctor":
         return doctor(rest)
+    if c == "memwatch":
+        import runkit_memwatch
+        return runkit_memwatch.main(rest)
     if c == "running":
         return J.cmd_running(rest)
     if c == "run":
-        return J.cmd_heavy(rest, "runkit: ")
+        return J.cmd_heavy(rest, "runkit: ", J.default_class())
     sys.stderr.write("runkit: unknown command %s\n%s\n" % (c, __doc__))
     return 2
 

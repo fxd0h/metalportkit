@@ -89,11 +89,11 @@ def segments(command, depth=0):
             if not words:
                 continue
             yield words
-            if depth < 3 and os.path.basename(words[0]) in SHELLS and "-c" in words:
-                i = words.index("-c")
-                if i + 1 < len(words):
-                    for w in segments(words[i + 1], depth + 1):
-                        yield w
+            w = effective(words)                             # sudo bash -lc '...'
+            i = next((k for k, x in enumerate(w) if k and re.match(r"^-[a-z]*c$", x)), 0) if w else 0
+            if depth < 3 and i and os.path.basename(w[0]) in SHELLS and i + 1 < len(w):
+                for x in segments(w[i + 1], depth + 1):
+                    yield x
 
 
 def effective(words):

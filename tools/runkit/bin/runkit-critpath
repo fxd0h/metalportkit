@@ -1,4 +1,4 @@
 #!/bin/bash
-# runkit-critpath: see lib/runkit_critpath.py (run with -h)
+# runkit-critpath: why a thread's frame takes as long as it does: its wait-for chain and the exact partition of the frame, from an xctrace System Trace (lib/runkit_critpath.py; run with -h)
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
 exec python3 "$(cd "$(dirname "$self")/.." && pwd)/lib/runkit_critpath.py" "$@"

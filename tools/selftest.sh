@@ -30,6 +30,7 @@ else
   skip "framediff picture tests" "numpy not installed (pip install numpy)"
 fi
 suite "revfacts tests" python3 "$here/revfacts/tests/test_revfacts.py"
+"$d/bin/metalportkit" commands thermal | head -1 | grep -q runkit-thermal || { echo "FAIL metalportkit commands"; exit 1; }
 "$d/bin/metalportkit" --version >/dev/null || { echo "FAIL metalportkit --version"; exit 1; }
 python3 "$here/metalportkit/bin/metalportkit" doctor >/dev/null || [ $? -eq 1 ] || { echo "FAIL metalportkit doctor crashed"; exit 1; }
 # doctor must run the Metal compiler, not only find its file (macOS; fake xcrun and xcodebuild on PATH)

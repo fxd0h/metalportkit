@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """runkit-speed-gate: did a change make any pass (stage, kernel, section) slower than a reference, beyond run-to-run spread?
 
-  runkit-speed-gate compare [options] --ref RUN... --cand RUN...
+  runkit-speed-gate compare [options] [--json] --ref RUN... --cand RUN...
   runkit-speed-gate selftest
 
 A RUN is a TSV file `name<TAB>milliseconds` (one row per pass; `#` lines are skipped) or a directory of such files
@@ -82,6 +82,8 @@ def report(res, nref, ncand):
         len(res["regress"]), len(res["new"]), len(res["gone"]), (" why=" + "+".join(res["why"])) if res["fail"] else ""))
 
 def cmd_compare(argv):
+    js = "--json" in argv
+    argv = [x for x in argv if x != "--json"]
     o = {"--min-ms": "0.3", "--min-pct": "5", "--spread-k": "1.5"}
     ref, cand, cur = [], [], None
     i = 0
@@ -101,6 +103,15 @@ def cmd_compare(argv):
     if not R or not C:
         print("SPEED-GATE NODATA ref_runs=%d cand_runs=%d" % (len(R), len(C))); return 2
     res = compare(R, C, float(o["--min-ms"]), float(o["--min-pct"]), float(o["--spread-k"]))
+    if js:
+        import json
+        row = lambda x: dict(name=x[1], ref_ms=x[2], spread_ms=x[4], cand_ms=x[3], delta_ms=x[0])
+        print(json.dumps(dict(format="runkit.speed-gate", version=1, verdict="FAIL" if res["fail"] else "PASS", why=res["why"], repeats=[len(R), len(C)],
+                              regressed=[row(x) for x in res["regress"]], rows=[row(x) for x in res["rows"]],
+                              new=[dict(name=k, cand_ms=c) for k, c in res["new"]], gone=[dict(name=k, ref_ms=r) for k, r in res["gone"]],
+                              total=dict(ref_ms=res["ref_total"][0], spread_ms=res["ref_total"][1], cand_ms=res["cand_total"][0]),
+                              limits=dict(min_ms=float(o["--min-ms"]), min_pct=float(o["--min-pct"]), spread_k=float(o["--spread-k"])))))
+        return 1 if res["fail"] else 0
     report(res, len(R), len(C))
     return 1 if res["fail"] else 0
 

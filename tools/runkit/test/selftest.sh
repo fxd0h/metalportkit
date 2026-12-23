@@ -1,7 +1,8 @@
 #!/bin/bash
 # runkit selftest: exercises every tool against synthetic data. No network, no global state: everything lives in
-# $MPK_RUNKIT_TEST_DIR (default scratch/selftest-<pid> inside this repo, git-ignored). Takes about 40 s (it waits for timeouts).
-# Usage: test/selftest.sh [name-filter]
+# $MPK_RUNKIT_TEST_DIR (default scratch/selftest-<pid> inside this repo, git-ignored). It waits for timeouts; a full run
+# starts its blocks side by side and takes about a minute.
+# Usage: test/selftest.sh [name-filter]      (a filter runs the matching blocks one after another)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
 T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
@@ -9,7 +10,31 @@ pass=0; fail=0; only=${1:-}
 ok() { # ok NAME CONDITION-EXIT-STATUS
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
 }
-want() { [ -z "$only" ] || [[ $1 == *$only* ]]; }
+PART=${MPK_RUNKIT_SELFTEST_PART:-}     # set by the parallel run below: exactly this block
+want() { if [ -n "$PART" ]; then [ "$1" = "$PART" ]; else [ -z "$only" ] || [[ $1 == *$only* ]]; fi; }
+SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-idle"
+
+# ---------------------------------------------------------------- a full run: every block is a process of its own, several at a time
+# Each part has its own work directory and state. MPK_RUNKIT_SELFTEST_JOBS: how many at once (default: half the cores, 3 to 10).
+if [ -z "$only$PART" ]; then
+  parts="$(sed -n 's/^if want \([a-z0-9]*\); then.*/\1/p' "$0") lint $SCHED_PARTS"; t0=$(date +%s)
+  nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
+  # the longest first, so that none is left alone at the end
+  first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
+  printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
+  for p in $parts; do
+    grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"
+    l=$(tail -1 "$T/part-$p.txt")
+    case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
+  done
+  # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
+  DECLARED=483
+  if [ $((pass + fail)) -ne $DECLARED ]; then
+    echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
+  fi
+  echo "runkit selftest: $pass passed, $fail failed in $(( $(date +%s) - t0 )) s, $nj parts at a time (work dir $T, times in parts.txt)"
+  [ "$fail" = 0 ]; exit
+fi
 eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
 nsub=0
 suite() { # suite NAME COMMAND...: another suite as one check; when it fails, its failed tests and assertions are printed
@@ -315,9 +340,20 @@ if want switch; then
   echo "$inv" | grep -q '^NO-READER *APP_F'; ok "switches: inventory flags a ledger name that is not in the code at all" $?
   echo "$inv" | grep -q '^ok *APP_A readers=1'; ok "switches: inventory counts a reader" $?
   eq "switches: inventory exit 1 when anything is off" $rc 1
+  out=$("$B/runkit-switches" explain APP_A=0 APP_B=1 APP_NOPE=1); eq "switches explain: conflict and unknown = exit 1" $? 1
+  echo "$out" | grep -q '"conflict": true' && echo "$out" | grep -q '"unknown": \["APP_NOPE"\]'; ok "switches explain: names both in JSON" $?
+  "$B/runkit-switches" explain APP_A=1 APP_B=1 | grep -q '"conflict": false'; ok "switches explain: no conflict is said" $?
   "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
   # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
-  py=$(command -v python3); suite "switch registry v2 + experiment engine suite" env MPK_TEST_DIR="$T" "$py" "$ROOT/test/test_experiment.py"
+  # in three processes at a time: the end-to-end runs, the application lock, everything else
+  py=$(command -v python3); X=$ROOT/test/test_experiment.py; mkdir -p "$T/x1" "$T/x2" "$T/x3"
+  rest=$(sed -n 's/^class \([A-Za-z]*\)(unittest.TestCase).*/\1/p' "$X" | grep -v -x -e EndToEnd -e App)
+  ( MPK_TEST_DIR=$T/x1 "$py" "$X" EndToEnd > "$T/x1.txt" 2>&1; echo $? > "$T/x1.rc" ) &
+  ( MPK_TEST_DIR=$T/x2 "$py" "$X" App > "$T/x2.txt" 2>&1; echo $? > "$T/x2.rc" ) &
+  MPK_TEST_DIR=$T/x3 "$py" "$X" $rest > "$T/x3.txt" 2>&1; echo $? > "$T/x3.rc"; wait
+  out=$(cat "$T/x1.txt" "$T/x2.txt" "$T/x3.txt"; echo "Ran $(cat "$T"/x?.txt | awk '/^Ran /{n+=$2} END{print n+0}') tests"); rc=$(sort -n "$T"/x?.rc | tail -1)
+  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | tail -1))" $rc 0
+  [ $rc = 0 ] || for x in "$T"/x?.txt; do bash "$ROOT/../lib/show-failure.sh" "$x"; done
   unset MPK_RUNKIT_SWITCHES_LEDGER MPK_RUNKIT_SWITCHES_PREFIX
 fi
 
@@ -422,10 +458,11 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
+  export MPK_RUNKIT_JOBS_DEFAULT_CLASS=heavy      # these blocks test the exclusive lock; the default (auto) has the sched blocks
   R=$B/runkit
   jf() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]+"/jobs/"+sys.argv[2]+".json")).get(sys.argv[3]); print("" if v is None else v)' "$MPK_RUNKIT_HOME" "$1" "$2"; }
   jid() { sed -n 's/^JOB \([^ ]*\) .*/\1/p' <<<"$1"; }
@@ -652,12 +689,12 @@ PY
   eq "queue: the waiting job says it once in its log" "$(grep -c "waiting: QUEUE job $JS " "$MPK_RUNKIT_HOME/jobs/$JW.log")" 1
   eq "queue: report only, the holder still runs" "$(jf "$JS" state)" running
   killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; "$R" jobs --ack-lost >/dev/null
-  # last output: a file is watched, a pipe cannot be
+  # last output: a file is watched; for a pipe the copy that runkit keeps
   "$B/runkit-heavy" --class check --slots 2 -- bash -c 'echo hello; sleep 9' > "$Q/fg.out" 2>&1 & f1=$!
   ( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1
   "$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)
   echo "$out" | grep -q 'echo hello.*last output .* ago'; ok "queue: last output of a job redirected to a file" $?
-  echo "$out" | grep -q 'sleep 9.*output not visible'; ok "queue: through a pipe the report says the output is not visible" $?
+  echo "$out" | grep -q 'sleep 9.*no output since it started'; ok "queue: last output of a job in a pipe" $?
   wait $f1 $f2
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_JOBS_HOLD_MIN MPK_RUNKIT_JOBS_WAIT_MIN MPK_RUNKIT_JOBS_WATCH_EVERY
 fi
@@ -680,30 +717,95 @@ if want cap; then
   "$B/runkit-heavy" --class build --timeout 0 -- bash -c 'sleep 1' 2>/dev/null; eq "--timeout 0 means no cap" $? 0
 fi
 
+if want drain; then
+  # --drain-max: a job that runs alone must not keep the machine idle behind a long job
+  export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_SCHED_POLL=0.2
+  seed() { PYTHONPATH="$ROOT/lib" python3 -c 'import sys, runkit_sched as s; s.record(sys.argv[1], s.machine(), dict(id="seed", mem_mb=10, wired_mb=None, wired_src="no GPU use seen", cores=1, seconds=float(sys.argv[2]), gpu=False, full=True, at=0))' "$1" "$2"; }
+  st() { jf "$1" state; }
+  gone() { "$R" wait --job "$1" --timeout ${2:-20} >/dev/null 2>&1; }
+  stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
+  seed longjob 1800
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
+  # control: without the option the waiting job keeps a free slot empty
+  JM=$(jid "$("$R" start --class measured -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  eq "drain: without --drain-max a waiting measured job keeps a free slot idle (the control)" "$(st "$JB")" queued
+  stop "$JM"; gone "$JB"
+  JM=$(jid "$("$R" start --class measured --drain-max 30 --priority 5 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  eq "drain: behind a job with 30 min to go it stands aside, and a lower priority job starts" "$(st "$JB") $(st "$JM")" "finished queued"
+  out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*--drain-max 30s stands aside for .*, blocks nobody; waits for $JH .* left"
+  ok "drain: the report says who it waits for and that it blocks nobody" $?
+  stop "$JM" "$JH"
+  # no history: it may close the queue, until the limit
+  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory -- sleep 9)")
+  JM=$(jid "$("$R" start --class measured --drain-max 3 -- true)"); sleep 0.6
+  out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
+  ok "drain: inside the limit the report says it closes the queue, and after whom" $?
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)")
+  eq "drain: inside the limit the others wait" "$(st "$JB")" queued
+  gone "$JB" 7
+  eq "drain: when the limit passes it gives its place back" "$(st "$JB") $(st "$JH") $(st "$JM")" "finished running queued"
+  gone "$JM" 20
+  eq "drain: it runs once the job that was too long has ended" "$(jf "$JM" outcome)" ok
+  # the same for a timing job, admitted by memory
+  seed longfit 1800
+  JH=$(jid "$("$R" start --class auto --kind longfit --need-mb 32 --cores 1 -- sleep 60)"); sleep 1.5
+  JM=$(jid "$("$R" start --class timing --drain-max 30 --need-mb 32 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class auto --kind short --need-mb 32 --cores 1 -- true)"); gone "$JB" 10
+  eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
+  stop "$JM" "$JH"
+  "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
 if want prio; then
   # priority: a low-priority waiter queued first must not take the slot before a high-priority one
   export MPK_RUNKIT_HEAVY_POLL=0.2
   P=$T/prio; mkdir -p "$P"; rm -f "$P"/*
-  out=$("$R" start --name holder -- sleep 3); JH=$(jid "$out")
+  # the holders end when the test says so, not after a time: on a slow machine a fixed sleep ends before the others are queued
+  held() { printf 'while [ ! -e %s ]; do sleep 0.1; done' "$1"; }
+  out=$("$R" start --name holder -- sh -c "$(held "$P/go1")"); JH=$(jid "$out")
   sleep 0.5
   out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6
   out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")
   eq "priority is recorded" "$(jf "$JHI" priority)" 9
+  touch "$P/go1"
   "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
   [ -s "$P/low" ] && [ -s "$P/high" ] && python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
   ok "priority inversion: the high-priority job queued LATER starts before the low-priority one" $?
   # slot jobs of one class: same rule
   : > "$P/s"; rm -f "$P/low" "$P/high"
-  out=$("$R" start --class check --slots 1 -- sleep 3); sleep 0.5
+  out=$("$R" start --class check --slots 1 -- sh -c "$(held "$P/go2")"); sleep 0.5
   out=$("$R" start --class check --slots 1 --priority 0 -- bash -c "date +%s.%N > $P/low"); JL=$(jid "$out"); sleep 0.6
   out=$("$R" start --class check --slots 1 --priority 5 -- bash -c "date +%s.%N > $P/high"); JHI=$(jid "$out")
-  "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
+  touch "$P/go2"; "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
   python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
   ok "priority: slot jobs of a class obey it too" $?
   # equal priority keeps working (no deadlock), default 0
   "$R" wait --job "$JH" >/dev/null
   "$B/runkit-heavy" -- true; eq "priority: default jobs still run" $? 0
   "$R" start --priority x -- true >/dev/null 2>&1; eq "priority: a non-number is a usage error" $? 2
+  # the same, with no time between the higher job's arrival and the free lock: the waiter's cached answer is older than it
+  cat > "$P/late.py" <<'EOF'
+import os, sys, fcntl
+sys.path.insert(0, sys.argv[1]); import runkit_jobs as J
+def job(prio, slots):
+    j = J.Job(J.make_record(dict(cmd=["true"], priority=prio, slots=slots, cls="late")))
+    j.set(waiter=os.getpid(), heartbeat=J.now())
+    return j
+def one(slots):        # no line of this text starts like a shell loop, the script lint reads here-documents too
+    low = job(0, slots); a = J.Admission(low)
+    holder = os.open(J.lock_path(), os.O_RDWR | os.O_CREAT); fcntl.flock(holder, fcntl.LOCK_EX)
+    assert a.try_admit()                      # it waits, and has just looked for a higher priority
+    high = job(9, slots); os.close(holder)    # both happen before its next look
+    why = a.try_admit(); print("higher" if "higher priority" in why else why or "admitted")
+    [j.set(state="finished") for j in (low, high)]
+    a.release()
+list(map(one, (None, 1)))
+EOF
+  out=$(MPK_RUNKIT_HEAVY_LOCK=$P/late.lock MPK_RUNKIT_HOME=$P/late python3 "$P/late.py" "$ROOT/lib" 2>&1 | tr '\n' ' ')
+  eq "priority: a higher job that arrives just before the lock frees still goes first (exclusive, slot)" "$out" "higher higher "
   unset MPK_RUNKIT_HEAVY_POLL
 fi
 
@@ -721,10 +823,11 @@ if want class; then
   kill $sp 2>/dev/null; wait $sp 2>/dev/null; killjob "$JC"
   # measured excludes everything else, slot jobs included
   M=$T/measured; mkdir -p "$M"; rm -f "$M"/*
-  out=$("$R" start --class measured -- bash -c "date +%s.%N > $M/m-start; sleep 2; date +%s.%N > $M/m-end"); JM=$(jid "$out"); sleep 0.5
+  out=$("$R" start --class measured -- bash -c "date +%s.%N > $M/m-start; while [ ! -e $M/go ]; do sleep 0.1; done; date +%s.%N > $M/m-end"); JM=$(jid "$out"); sleep 0.5
   out=$("$R" start --class check --slots 3 -- bash -c "date +%s.%N > $M/c"); JC=$(jid "$out")
   out=$("$R" start --class build -- bash -c "date +%s.%N > $M/b"); JB=$(jid "$out")
   eq "class measured: a check queues behind it" "$(jf "$JC" state)" queued
+  sleep 1; touch "$M/go"
   "$R" wait --job "$JC" --timeout 30 >/dev/null; "$R" wait --job "$JB" --timeout 30 >/dev/null
   python3 -c 'import sys; e=float(open(sys.argv[1]).read()); sys.exit(0 if float(open(sys.argv[2]).read())>=e and float(open(sys.argv[3]).read())>=e else 1)' "$M/m-end" "$M/c" "$M/b"
   ok "class measured: nothing else ran until it ended" $?
@@ -790,6 +893,14 @@ if want build; then
 fi
 
 if want relaunch; then
+  # a caller that goes away (a dropped connection) must not lose the queued job
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  "$R" start -- sleep 3 >/dev/null; sleep 0.5; rm -f "$T/gone-ran"
+  python3 -c 'import os,subprocess,sys
+r,w=os.pipe(); os.close(r)
+subprocess.run(sys.argv[1:], stdout=w, stderr=w)' "$B/runkit-heavy" -- touch "$T/gone-ran"
+  [ -e "$T/gone-ran" ]; ok "a queued job whose caller's pipe is closed waits and runs" $?
+  unset MPK_RUNKIT_HEAVY_POLL
   W=$T/relaunch-cwd; mkdir -p "$W"
   out=$(cd "$W" && RELAUNCH_PROBE="v a l ue" OTHER_PROBE=2 "$R" start -- bash -c 'echo "$RELAUNCH_PROBE|$OTHER_PROBE|$PWD" '"> $T/relaunch.out"); JR=$(jid "$out")
   "$R" wait --job "$JR" --timeout 20 >/dev/null; cp "$T/relaunch.out" "$T/relaunch.first"; rm -f "$T/relaunch.out"
@@ -853,11 +964,25 @@ if want lint || want doctor; then
     cat "$T/rr/build.txt" "$T/rr/run.txt" | sed 's/^/  | /'
   fi
   bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3
+  "$R" running --name fakeapp --json | grep -q '"running": false'; ok "running --json" $?
   "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
   "$R" running >/dev/null; eq "running: no --name is usage (2)" $? 2
   "$R" doctor --scripts "$L/nosuch" >/dev/null 2>&1; eq "lint: missing path is 3" $? 3
   "$R" doctor --scripts "$ROOT/bin" "$ROOT/lib" "$ROOT/test" "$ROOT/../../install.sh" >/dev/null; eq "lint: runkit's own scripts are clean" $? 0
+  # a case inside $( ) that bash 3.2 cannot parse and `bash -n` accepts
+  cat > "$L/rk5.sh" <<'EOF'
+#!/bin/bash
+x=$(for i in a b; do case " a " in *" $i "*) ;; *) echo $i;; esac; done)
+EOF
+  cat > "$L/rk5ok.sh" <<'EOF'
+#!/bin/bash
+x=$(for i in a b; do case " a " in (*" $i "*) ;; (*) echo $i;; esac; done)
+case $x in b) echo "$x";; esac
+EOF
+  "$R" doctor --scripts "$L/rk5.sh" >"$T/lint.out"; eq "lint: an unbalanced case pattern inside \$( ) is an error" $? 1
+  grep -q 'rk5.sh:2: ERROR RK005' "$T/lint.out"; ok "lint: it is RK005, with the line" $?
+  "$R" doctor --scripts "$L/rk5ok.sh" >/dev/null; eq "lint: patterns written (so), and a case outside \$( ), are clean" $? 0
   "$R" doctor >/dev/null; eq "doctor (no args): the registry and locks work here" $? 0
 fi
 
@@ -910,13 +1035,47 @@ if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
 fi
 
-# Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=389
-if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
-  echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
+# ---------------------------------------------------------------- keep: the output of a job without --out
+if want keep; then
+  export MPK_RUNKIT_HOME=$T/khome MPK_RUNKIT_HEAVY_LOCK=$T/k.lock MPK_RUNKIT_HEAVY_POLL=1; mkdir -p "$MPK_RUNKIT_HOME"
+  H="$B/runkit-heavy --class check --slots 4"; tl() { "$B/runkit" job "$(ls "$MPK_RUNKIT_HOME/jobs" | sed -n 's/^\([0-9-]*[0-9a-f]*\)\.json$/\1/p' | while read -r i; do grep -l "\"name\": \"$1\"" "$MPK_RUNKIT_HOME/jobs/$i.json"; done | head -1 | sed 's/.*\///; s/\.json//')" --json | python3 -I -c 'import json,sys; print("|".join(json.load(sys.stdin)["output_tail"]))'; }
+  seq 1 300000 > "$T/want.txt"
+  $H --name big -- cat "$T/want.txt" 2>/dev/null | cmp -s - "$T/want.txt"; ok "keep: the reader of a pipe gets every byte" $?
+  tl big | grep -q '|299999|300000$'; ok "keep: runkit job shows the last lines" $?
+  eq "keep: stderr stays apart for the caller" "$($H --name two -- bash -c 'echo A; echo B >&2' 2>/dev/null)" A
+  eq "keep: both streams are in the copy" "$(tl two)" "A|B"
+  echo before > "$T/shared.txt"; $H --name file -- echo mine >> "$T/shared.txt" 2>/dev/null; echo after >> "$T/shared.txt"
+  eq "keep: of a file that others write too, only the part of the job" "$(tl file)" mine
+  s=$SECONDS; $H --name endless -- yes 2>/dev/null | head -1 >/dev/null; [ $((SECONDS - s)) -lt 20 ]; ok "keep: a job whose reader goes away ends" $?
+  MPK_RUNKIT_JOBS_KEEP_OUTPUT_MB=1 $H --name cut -- bash -c 'yes 0123456789 | head -c 5000000; echo last' 2>/dev/null | cat >/dev/null
+  f=$(ls -S "$MPK_RUNKIT_HOME"/jobs/*.out | while read -r f; do tail -1 "$f" | grep -q 'last$' && echo "$f"; done | head -1)
+  [ -n "$f" ] && [ "$(wc -c < "$f")" -le 1048576 ]; ok "keep: the copy stays under its limit and holds the end" $?
+  MPK_RUNKIT_JOBS_KEEP_OUTPUT_MB=0 $H --name off -- echo x 2>/dev/null | cat >/dev/null
+  "$B/runkit" jobs --all --json | grep '"name": "off"' | grep -q '"kept": \[\]'; ok "keep: 0 turns it off" $?
+  # the supervisor is killed: the job goes on and its output is still kept
+  $H --name orphan -- bash -c 'sleep 3; echo still-here' 2>/dev/null | cat > "$T/orphan.txt" & sleep 1.5
+  j=$(grep -l '"name": "orphan"' "$MPK_RUNKIT_HOME"/jobs/*.json); kill -9 "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["waiter"])' "$j")"; wait
+  eq "keep: a job whose supervisor is killed still reaches its reader" "$(cat "$T/orphan.txt")" still-here
 fi
+
+# ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
+
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
-if want lessons; then suite "lessons unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_lessons.py"; fi
+if want lessons; then
+  suite "lessons unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_lessons.py"
+  suite "verdict work unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_work.py"
+fi
+
+# ---------------------------------------------------------------- sched: admission by memory (its own parts; each scenario also runs with a seeded fault)
+for sp in $SCHED_PARTS; do
+  if want "$sp"; then
+    MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_sched.py" $( [ "$sp" = sched-plan ] && echo plan || echo "live ${sp#sched-}" ) > "$T/$sp.txt" 2>&1; rc=$?
+    grep -E '^(ok  |FAIL) ' "$T/$sp.txt"
+    n=$(grep -c '^ok  ' "$T/$sp.txt"); f=$(grep -c '^FAIL' "$T/$sp.txt"); pass=$((pass + n)); fail=$((fail + f))
+    [ $rc = 0 ] || [ "$f" -gt 0 ] || { echo "FAIL $sp ended with $rc: $(tail -1 "$T/$sp.txt")"; fail=$((fail + 1)); }
+  fi
+done
 
 echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
 [ "$fail" = 0 ]
