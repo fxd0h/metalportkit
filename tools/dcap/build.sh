@@ -5,6 +5,8 @@ out="$1"; [ -n "$out" ] || { echo "usage: $0 OUT_DIR" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
 cc="/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -g -fobjc-arc -Wall -Wno-unused-function"
-$cc -o "$out/dcap-replay" "$here/dcap-replay.m" -framework Metal -framework Foundation
+# The replayer is Metal 4 only (macOS 26); -mmacosx-version-min given again wins.
+$cc -mmacosx-version-min=26.0 -o "$out/dcap-replay" "$here/dcap-replay.m" -framework Metal -framework Foundation
 $cc -o "$out/dcap-synthetic" "$here/test/synthetic.m" -framework Metal -framework Foundation
+if strings - "$out/dcap-replay" | grep -qxE "newCommandQueue|blitCommandEncoder|computeCommandEncoderWithDispatchType:"; then echo "dcap-replay: a Metal 3 submit path is in the binary" >&2; exit 1; fi
 echo "built $out/dcap-replay $out/dcap-synthetic"

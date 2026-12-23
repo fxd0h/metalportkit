@@ -1,0 +1,16 @@
+// Program for the --synthetic test: the converter's binding model, 8 x 4 threads. WRONG=1 is the injected wrong output.
+#include <metal_stdlib>
+using namespace metal;
+struct Entry { device float *gpu; texture2d<float, access::read_write> tex; ulong meta; };
+struct SEntry { sampler s; ulong a; ulong b; };
+struct Root { uint u[8]; device const float *mem; device const SEntry *smp; };
+kernel void main0(device const Entry *heap [[buffer(0)]], device const SEntry *smp [[buffer(1)]], constant Root &root [[buffer(2)]],
+                  uint2 tid [[thread_position_in_grid]])
+{
+    float4 v = heap[4 + root.u[0] % 8].tex.read(tid % 256) + float(root.u[1]) + float(tid.x);
+#if WRONG
+    if (all(tid == uint2(5, 3))) v.y += 1.0;
+#endif
+    heap[3].tex.write(v, tid % 256);
+    heap[1020].gpu[tid.y * 256 + tid.x] = v.y;
+}

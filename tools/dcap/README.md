@@ -41,6 +41,19 @@ one of each in turn (A B C A B C...), so that a clock change lands on every vari
 captured program. `candidates` in the report has one comparison per candidate (`candidate` stays the first).
 Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
 
+## Metal 4 only
+
+`dcap-replay` submits on an `MTL4CommandQueue` and nothing else (macOS 26; `mtl4run.h`, with the SDK header line of each call). GPU time is the
+difference of two timestamps of an MTL4 counter heap around the encoder. It prints one line, `queue MTL4 class=... commits=N feedback=N`, and exits 1 if
+the queue is not a Metal 4 one, or if a commit was not answered by its feedback. `dcap.h` still captures from Metal 3 encoders.
+
+## Synthetic inputs, no bundle
+
+    OUT/dcap-replay --synthetic a=A.metallib b=B.metallib --threads 8,4 --groups 80,45 --repeat 8 --n 24 --seed 58
+
+Compiled programs of the converter's binding model on made-up inputs (`synthetic-inputs.h` lists the options): the output of each against the first,
+then interleaved times. Exit 2 if an output differs. The branches taken are not the captured program's: check that the seed enters the loops.
+
 ## Test
 
 `tools/dcap/test/run.sh WORK_DIR` (needs a Metal GPU): direct and indirect capture of a synthetic program between work

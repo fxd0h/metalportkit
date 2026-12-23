@@ -101,5 +101,19 @@ if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcru
 else
   echo "SKIP metallib checks: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain)"
 fi
+# Metal 4 only: the report names the queue, and every commit was answered by it.
+python3 -I -c "import json,sys; q=json.load(open(sys.argv[1]))['queue']; print(('PASS' if q['api']=='MTL4' and q['commits']==q['feedback']>0 else 'FAIL')+' Metal 4 queue used: %s'%q)" "$work/time.json"
+# --synthetic: the same program is equal, an injected wrong texel and buffer word are caught, the queue line is printed.
+if xcrun metal -o "$work/syn.metallib" "$here/synthetic-inputs.metal" 2>/dev/null && xcrun metal -DWRONG=1 -o "$work/syn-wrong.metallib" "$here/synthetic-inputs.metal" 2>/dev/null; then
+  for tx in 256x256:rgba32f 640x320:rgba16f; do
+    $R --synthetic a="$work/syn.metallib" b="$work/syn.metallib" --groups 4,4 --repeat 3 --serial --n 4 --texture $tx > "$work/syn.txt"; check $? 0 "synthetic $tx: same program -> equal"
+    check "$(grep -c '^queue	MTL4 ' "$work/syn.txt")/$(grep -c '^time' "$work/syn.txt")" 1/2 "synthetic $tx: queue line and two timed rows"
+    check "$(sed -n 's/^out	b .*texels_written=\([0-9]*\).*/\1/p' "$work/syn.txt")" 512 "synthetic $tx: the program wrote its 512 texels"
+    $R --synthetic a="$work/syn.metallib" b="$work/syn-wrong.metallib" --groups 4,4 --n 0 --texture $tx > "$work/syn-wrong.txt"; check $? 2 "synthetic $tx: injected wrong output -> exit 2"
+    check "$(sed -n 's/^out	b .*texels_differ=\([0-9]*\)	buffer_bytes_differ=\([0-9]*\).*/\1 \2/p' "$work/syn-wrong.txt" | awk '{print $1, ($2>0)}')" "1 1" "synthetic $tx: exactly the wrong texel and its buffer word"
+  done
+else
+  echo "SKIP synthetic checks: no Metal toolchain"
+fi
 python3 -I -c "import json,sys; r=json.load(open(sys.argv[1]))['time']; print('micro: GPU us median ref %.1f cand %.1f (n=%d)'%(r['reference']['median_us'],r['candidate']['median_us'],r['reference']['n']))" "$work/time.json"
 exit $fail
