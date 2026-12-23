@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=478
+  DECLARED=479
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -757,6 +757,17 @@ if want drain; then
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want relaunch; then
+  # a caller that goes away (a dropped connection) must not lose the queued job
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  "$R" start -- sleep 3 >/dev/null; sleep 0.5; rm -f "$T/gone-ran"
+  python3 -c 'import os,subprocess,sys
+r,w=os.pipe(); os.close(r)
+subprocess.run(sys.argv[1:], stdout=w, stderr=w)' "$B/runkit-heavy" -- touch "$T/gone-ran"
+  [ -e "$T/gone-ran" ]; ok "a queued job whose caller's pipe is closed waits and runs" $?
+  unset MPK_RUNKIT_HEAVY_POLL
 fi
 
 if want prio; then

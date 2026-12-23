@@ -84,8 +84,13 @@ def new_id():
 
 
 def say(prefix, msg):
-    sys.stderr.write("%s%s\n" % (prefix, msg))
-    sys.stderr.flush()
+    try:
+        sys.stderr.write("%s%s\n" % (prefix, msg))
+        sys.stderr.flush()
+    except OSError:     # the caller went away (a closed connection): the job stays queued and runs
+        fd = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(fd, sys.stderr.fileno())
+        os.close(fd)
 
 
 # ------------------------------------------------------------------ the record
