@@ -373,6 +373,7 @@ class Box(object):
                             (os.killpg if g else os.kill)(p, signal.SIGKILL)
                         except OSError:
                             pass
+        self.text("jobs")       # looking is what turns the killed ones into `lost`: no record stays "running"
 
 
 def live(f, faults):

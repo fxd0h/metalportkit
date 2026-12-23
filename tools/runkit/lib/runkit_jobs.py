@@ -5,7 +5,7 @@ One engine behind `runkit start`, `runkit wait`, `runkit jobs` and `runkit-heavy
 A job is a JSON record in $MPK_RUNKIT_HOME/jobs/<id>.json, written atomically by ONE process, its supervisor:
 
   state    queued | running | finished | lost
-  outcome  (when finished/lost) ok | failed | signal | cap | idle-killed | refused | gave-up | stopped | exec-failed | lost
+  outcome  (when finished/lost) ok | void | failed | signal | cap | idle-killed | refused | gave-up | stopped | exec-failed | lost
   rc       the job's OWN exit status (null when it never ran or was killed); `exit` is what the wrapper returns
   reason   one sentence for every outcome that is not ok/failed: a kill is never silent
   waiter   pid of the supervisor while queued; pid / pgid of the job while running; heartbeat (unix s) every few seconds
@@ -15,7 +15,7 @@ process is gone (queued with a dead waiter, or running with a dead supervisor an
 
 Admission. An exclusive job (default) takes the heavy lock exclusively, so it waits for every slot job to drain and for
 a measured run to end. A slot job (`--slots N`) takes the same lock SHARED plus one of N tokens of its class, so up to N
-run side by side and none starts beside an exclusive job. A gate lock held by a waiting exclusive job keeps new slot
+run side by side (tokens in order of priority, then arrival) and none starts beside an exclusive job. A gate lock held by a waiting exclusive job keeps new slot
 jobs out, so slot jobs cannot starve it. Slot jobs also wait for `min_free_mb` of available memory.
 
 Admission by memory (runkit_sched.py). The classes `timing`, `gpu` and `cpu` have no slots: each job reserves what its
@@ -26,13 +26,15 @@ shared), so jobs of the older classes and these respect each other. Every such j
 
 Exit codes of the wrapper (a job's own status is in `rc`, never mixed up with these):
   job's own rc 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 killed as idle | 70 lost
-  (wait only) | 76 stopped by the wired guard | 128+N died of signal N.
+  (wait only) | 76 stopped by the wired guard | 79 void (a measured or
+timing job while the GPU restarted) | 128+N died of signal N.
 """
 import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
 
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
+import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
 import runkit_sched as sched  # noqa: E402
@@ -168,7 +170,11 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None, "aside": None,
+        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0,   # asides: the next drain is 2^asides longer
+        # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
+        "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
+        "mark_wait": bool(a.get("after_mark")),
+        "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
     }
 
@@ -382,6 +388,20 @@ class Admission(object):
                 out |= tree_of(rows, r["pid"])
         return out
 
+    def not_asking(self, r):
+        """Is the queued job `r` held by its own memory gate, so that others need not wait behind it? The same test it
+        applies to itself, made by whoever looks, so it counts again the moment the memory is there. After pass_s it
+        does hold back new ones while jobs of its class still run: else small ones would keep the memory taken for ever."""
+        if r.get("mark_wait"):
+            return True
+        need = r.get("min_free_mb")
+        if not (r.get("slots") and need and free_mb() < need):
+            return False
+        if now() - r["queued_at"] < sched.settings()["pass_s"]:
+            return True
+        return not any(x.get("state") == "running" and x.get("slots") and x.get("class") == r.get("class")
+                       and classify(x, reap=False)[0] == "running" for x in all_recs())
+
     def higher_priority_waiter(self):
         """'' or the id of a queued job with a strictly higher priority that contends for the same admission pool
         (an exclusive job contends with everything, slot jobs with exclusive jobs and slot jobs of their class)."""
@@ -395,10 +415,27 @@ class Admission(object):
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
                 continue
+            if (r.get("fit") and not r.get("exclusive") and not j["fit"]) or self.not_asking(r):
+                continue            # it takes no lock of ours, or waits for its own memory
             if classify(r, reap=False)[0] == "queued":
                 self.pri_val = r["id"]
                 break
         return self.pri_val
+
+    def queue_place(self):
+        """A slot job's place among the waiting jobs of its class -> (place from 1, how many, id of the one before it).
+        Tokens go in order of priority, then arrival. A waiter that died or stopped beating does not count. A job started
+        from inside a running job of the class does not queue: the ones before it may be waiting for that very job."""
+        j, cls = self.job, self.job["class"]
+        outer = read_rec(os.environ.get("MPK_RUNKIT_JOB_ID", "")) if os.environ.get("MPK_RUNKIT_JOB_ID") else None
+        if outer and outer.get("state") == "running" and outer.get("class") == cls:
+            return 1, 1, ""
+        key = lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"])
+        fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+        same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
+                and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
+        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)), key=key)
+        return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
 
     def _beaten(self):
         """The locks are taken: look once more, not from the cache. A job of higher priority queued a moment ago gets them."""
@@ -474,17 +511,62 @@ class Admission(object):
         finally:
             os.close(fd)
 
+    def drain_group(self):
+        """The waiting jobs with --drain-max that are asking now, this one included, the first in line first. They share
+        one drain: the first one closes the queue, and the others run right after it."""
+        j, fresh = self.job, max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+        others = [r for r in all_recs() if r["id"] != j["id"] and r.get("state") == "queued" and r.get("exclusive")
+                  and r.get("drain_max") and not r.get("mark_wait") and now() - (r.get("heartbeat") or 0) < fresh
+                  and not (r.get("min_free_mb") and free_mb() < r["min_free_mb"]) and classify(r, reap=False)[0] == "queued"]
+        return sorted(others + [j.d], key=lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"]))
+
+    def _give_up_place(self):
+        self._drop("gate")
+        if self.job["fit"]:
+            self.job.set(asking=False, gate=False)      # out of the plan: it holds nobody back
+
     def stand_aside(self):
-        """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside."""
+        """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside.
+        It never closes the queue while a running job may go on for longer than its limit. Its turn is sure: every drain
+        it gives up, and every time the jobs it waited for are replaced by new long ones, doubles the limit."""
         j, t = self.job, now()
-        limit = j["drain_max"]
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside")]
-        left = dict((r["id"], seconds_left(r, t)) for r in held)
-        long_ones = sorted((i for i in left if left[i] is not None and left[i] > limit), key=lambda i: -left[i])
+        group = self.drain_group()
+        lead = group[0]
         a = j["aside"]
+        if a and a.get("shared") and lead["id"] == j["id"]:
+            j.set(aside=None)
+            a = None
+        alone = any(r.get("exclusive") for r in held)   # one that runs alone runs now: standing aside lets nobody start
+        if lead["id"] != j["id"]:
+            theirs = None if alone else lead.get("aside")
+            mine = dict(since=t, ids=[], after_limit=False, limit=theirs.get("limit"), shared=lead["id"]) if theirs else None
+            if bool(mine) != bool(a) or j["held_since"]:
+                j.set(aside=mine, held_since=None)
+            self._give_up_place()
+            return sched.Why("shares the drain of job %s, which %s" % (
+                lead["id"], "stands aside; others may start" if theirs else "is first in line"), [lead["id"]])
+        if alone:
+            if a or j["held_since"]:
+                j.set(aside=None, held_since=None)
+            return ""
+        n = max(r.get("asides") or 0 for r in group)
+        if n != j["asides"]:
+            j.set(asides=n)
+        limit = a["limit"] if a else j["drain_max"] * 2 ** min(n, 20)
+        left = dict((r["id"], drain_rest(r, t)) for r in held)
+        long_ones = sorted((i for i in left if left[i] is not None and left[i] > limit), key=lambda i: -left[i])
+        if long_ones and a and not a.get("after_limit") and not set(a["ids"]) & set(left):
+            # what it waited for has ended and new long jobs took the slots: the next limit is twice as long
+            n += 1
+            limit = j["drain_max"] * 2 ** min(n, 20)
+            long_ones = [i for i in long_ones if left[i] > limit]
+            a = dict(a, since=t, ids=long_ones, limit=limit) if long_ones else None
+            j.set(aside=a, asides=n)
         if not long_ones:
             if a and a.get("after_limit") and (set(a["ids"]) & set(left) or (not a["ids"] and t - a["since"] < limit)):
+                self._give_up_place()
                 return sched.Why("stands aside (--drain-max %gs passed): tries again when %s ended; others may start" % (
                     limit, ", ".join(a["ids"]) + " has" if a["ids"] else "as long again has"), a["ids"])
             if not (j["held_since"] and t - j["held_since"] >= limit):
@@ -494,12 +576,12 @@ class Admission(object):
             ids, why = sorted(left), "stands aside (--drain-max %gs passed without the machine being free); others may start" % limit
         else:
             ids = long_ones
-            why = "stands aside (--drain-max %gs): %s still runs about %d s; others may start" % (limit, ids[0], left[ids[0]])
+            why = "waits for %s, which may run %d s more (over --drain-max %gs): does not hold the queue" % (
+                ids[0], left[ids[0]], limit)
         if not a:
-            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones), held_since=None)
-        self._drop("gate")
-        if j["fit"]:
-            j.set(asking=False, gate=False)         # out of the plan: it holds nobody back
+            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones, limit=limit), held_since=None,
+                  asides=n if long_ones else n + 1)      # only a drain that was given up counts
+        self._give_up_place()
         return sched.Why(why, ids)
 
     def try_admit(self):
@@ -543,12 +625,16 @@ class Admission(object):
         self._drop("gate")
         os.makedirs(self.slotdir, exist_ok=True)
         cls = re.sub(r"[^A-Za-z0-9_.-]", "_", j["class"])
-        for i in range(j["slots"]):
-            if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
-                j.d["slot"] = i
-                return self._beaten()
+        place, queued, before = self.queue_place()
+        if place == 1:
+            for i in range(j["slots"]):
+                if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
+                    j.d["slot"] = i
+                    return self._beaten()
         self._drop("heavy")
-        return "all %d slots of class %s are in use" % (j["slots"], j["class"])
+        return "all %d slots of class %s are in use%s: place %d of %d in the queue%s" % (
+            j["slots"], j["class"], "" if place == 1 else " or due to earlier jobs", place, queued,
+            ", behind job %s" % before if before else "")
 
 
 # ------------------------------------------------------------------ admission by memory: what the plan is made from
@@ -614,6 +700,15 @@ def seconds_left(r, t):
     return None if e is None else max(0.0, r["started_at"] + e - t)
 
 
+def drain_rest(r, t):
+    """How long a running job may go on, for --drain-max: what its earlier runs say, and once there is none or it is past
+    that, its wall cap. None only when there is no history and no cap."""
+    left = seconds_left(r, t)
+    if not left and r.get("cap_s"):
+        return max(0.0, r["started_at"] + r["cap_s"] - t)
+    return left
+
+
 def outer_job():
     """The registered job this command runs inside (its process is one of our ancestors), or None. Such a command must not
     queue: the job around it would wait for itself."""
@@ -638,6 +733,25 @@ def limits():
             float(conf("jobs", "again_min", 15.0)) * 60.0, max(0.1, float(conf("jobs", "watch_every", 60.0))))
 
 
+def mark_why(mark, seen):
+    """--after-mark FILE:PREFIX -> '' once a line of FILE starts with PREFIX, else what the job waits for. `seen` is the
+    caller's memory: the file is read again only when its size or time changed."""
+    path, prefix = mark
+    try:
+        st = os.stat(path)
+        at = (st.st_size, st.st_mtime_ns)
+        if seen.get("at") != at:
+            with open(path, errors="replace") as f:
+                seen["hit"] = any(line.startswith(prefix) for line in f)
+            seen["at"] = at
+        if seen["hit"]:
+            return ""
+        state = ""
+    except OSError:
+        state = " (the file is not there yet)"
+    return "for a line starting with '%s' in %s%s" % (prefix, path, state)
+
+
 def what_is(r):
     # paths cut to their last part: the script that matters is often behind two wrappers
     return r.get("name") or " ".join(shlex.quote(os.path.basename(c.rstrip("/")) if c.startswith("/") else c)
@@ -649,7 +763,7 @@ def queue_report(records, t, hold_s, wait_s):
     least one job behind it has waited for wait_s. Pure: nothing is read, written or signalled."""
     if not hold_s:
         return []
-    queued = [r for r, st in records if st == "queued"]
+    queued = [r for r, st in records if st == "queued" and not r.get("mark_wait")]   # those wait for a file, not for h
     exclusive = sorted((r for r in queued if r.get("exclusive")), key=lambda r: r["queued_at"])
     out = []
     for h, st in records:
@@ -859,8 +973,33 @@ def output_signature(targets):
 
 
 # ------------------------------------------------------------------ the supervisor
+def gpu_restarts(job, outcome, exit_code, reason, ended):
+    """Once per job that ran, after its timed part: did the GPU restart meanwhile? A job that runs alone to be measured
+    is then VOID (its numbers count for nothing); any other gets a warning. -> (outcome, exit, reason)"""
+    how = os.environ.get("MPK_RUNKIT_GPULOG")
+    if how == "0" or (how is None and not conf("jobs", "gpu_log", True)):
+        return outcome, exit_code, reason
+    got = gpurestart.look(job["started_at"], ended, os.environ.get("MPK_RUNKIT_GPULOG_CMD"),
+                          float(os.environ.get("MPK_RUNKIT_GPULOG_TIMEOUT", "20")))
+    n, by = got if got else (None, [])
+    job.set(gpu_restarts=n, gpu_by=by)
+    if n:
+        what = "%s: the GPU restarted while this job ran, its GPU work may be lost or wrong" % gpurestart.words(n, by)
+        if job["class"] in ("measured", "timing") and conf("jobs", "gpu_void", True):
+            if outcome == "ok":
+                outcome, exit_code = "void", gpurestart.EX_VOID
+            reason = (reason + "; " if reason else "") + "VOID, " + what
+            say("", "job %s VOID, %s" % (job["id"], what))
+        else:
+            say("", "job %s WARNING %s" % (job["id"], what))
+    return outcome, exit_code, reason
+
+
 def finish(job, outcome, exit_code, reason="", rc=None, sig=None, state="finished"):
-    job.set(state=state, outcome=outcome, exit=exit_code, reason=reason, rc=rc, sig=sig, finished_at=now(),
+    ended = now()
+    if state == "finished" and job["started_at"]:
+        outcome, exit_code, reason = gpu_restarts(job, outcome, exit_code, reason, ended)
+    job.set(state=state, outcome=outcome, exit=exit_code, reason=reason, rc=rc, sig=sig, finished_at=ended,
             heartbeat=now(), waiting="")
     if job["result"]:
         write_json_kv(job["result"], job)
@@ -873,6 +1012,9 @@ def write_json_kv(path, job):
         for k in ("id", "outcome", "rc", "exit", "reason", "class"):
             v = job[k]
             f.write("%s=%s\n" % (k if k != "rc" else "job_rc", "" if v is None else v))
+        if "gpu_restarts" in job.d:
+            n = job["gpu_restarts"]
+            f.write("gpu_restarts=%s\ngpu_by=%s\n" % ("not known" if n is None else n, ",".join(job["gpu_by"])))
     os.replace(tmp, path)
 
 
@@ -909,7 +1051,7 @@ def _execute(job, foreground, pfx, adm, stop):
             return finish(job, "refused", r.returncode, "pre_hook refused (exit %d)" % r.returncode)
     poll = min(0.5, float(conf("heavy", "poll", 10)))
     t0, last = time.time(), None
-    said, look = {}, 0.0
+    said, look, marks = {}, 0.0, {}
     key = lambda s: re.sub(r"[\d.:]+", "#", s or "")       # a new number in the same reason is not a new reason
     if job["fit"]:
         poll = min(sched.settings()["poll"], float(conf("heavy", "poll", 10)))
@@ -922,7 +1064,11 @@ def _execute(job, foreground, pfx, adm, stop):
     while True:
         if stop["sig"]:
             return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
-        why = "" if outer else adm.try_admit()
+        why = mark_why(job["after_mark"], marks) if job["mark_wait"] else ""
+        if job["mark_wait"] and not why:
+            job.set(mark_wait=False, aside=None)
+        if not why and not outer:
+            why = adm.try_admit()
         # ready = "start may report": an admitted job is ready when it is running, not in the gap before (start said queued)
         if why and (not job["ready"] or why != (last or "")):
             job.set(ready=True, waiting=str(why), waiting_for=getattr(why, "ids", []), expected_start=getattr(why, "start", None),
@@ -1226,7 +1372,8 @@ def parse_run_opts(argv, usage):
              "--class": ("cls", str), "--min-free-mb": ("min_free_mb", int), "--idle-min": ("idle_min", float),
              "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
-             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float)}
+             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
+             "--after-mark": ("after_mark", str)}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -1264,6 +1411,12 @@ def parse_run_opts(argv, usage):
         sys.stderr.write("no command given. Fix: runkit start -- COMMAND...\n")
         sys.stderr.write(usage)
         sys.exit(EX_USAGE)
+    if a.get("after_mark") is not None:
+        path, _, prefix = a["after_mark"].partition(":")
+        if not (path and prefix):
+            sys.stderr.write("--after-mark FILE:PREFIX needs both. Fix: --after-mark gate.out:GATE-END\n")
+            sys.exit(EX_USAGE)
+        a["after_mark"] = (path, prefix)
     if a.get("slots") is not None and a["slots"] < 1:
         sys.stderr.write("--slots needs N >= 1. Fix: --slots 1, or leave it out\n")
         sys.exit(EX_USAGE)
@@ -1287,9 +1440,15 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
   --wait-max S     give up waiting for the machine after S seconds (exit 75)
+  --after-mark FILE:PREFIX
+                   do not ask for the machine before a line of FILE starts with PREFIX (the text after the first ':').
+                   Meanwhile it holds nobody back, and `runkit jobs` says what it waits for. --wait-max counts this wait
+                   too. A mark already in the file counts: name one that only this run can write
   --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
-                   may last. When a running job is expected to go on for longer (its own expected time, or the earlier
-                   runs of the same command), or S passes, it gives its place back, others start, and it tries again
+                   may last. While a running job may go on for longer (the earlier runs of the same command; without
+                   them, or past them, its wall cap) it does not close the queue and says which job it waits for. When S
+                   passes it gives its place back. Each drain given up, and each time new long jobs took the slots,
+                   doubles S, so its turn comes. Several such jobs share one drain and run one after the other
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
@@ -1422,7 +1581,9 @@ def answer(r, st, note):
     elif r["outcome"] in ("ok", "failed", "signal"):
         s = "FINISHED %s: %s, exit %s" % (me, r["outcome"], r["exit"])
     else:
-        s = "%s %s: %s" % ("REFUSED" if r["outcome"] == "refused" else "STOPPED", me, r["reason"])
+        s = "%s %s: %s" % ({"refused": "REFUSED", "void": "VOID"}.get(r["outcome"], "STOPPED"), me, r["reason"])
+    if st == "finished" and "gpu_restarts" in r and r["outcome"] != "void":
+        s += ", " + gpurestart.words(r["gpu_restarts"], r.get("gpu_by"))
     return s + (". Fix: " + fix if fix else "")
 
 
@@ -1447,6 +1608,8 @@ def show(r, st, note, as_json=False, first=False):
     if st == "lost":
         bits.append('reason="%s"' % note)
     bits.append("class=%s" % r["class"])
+    if "gpu_restarts" in r:
+        bits.append(gpurestart.words(r["gpu_restarts"], r.get("gpu_by")))
     if r.get("out"):
         bits.append("out=%s" % r["out"])
     print(" ".join(bits))
@@ -1642,7 +1805,7 @@ def cmd_relaunch(argv):
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
-         "need_cores": r.get("need_cores")}
+         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0
@@ -1700,6 +1863,17 @@ def show_profiles(as_json):
             p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
             q(p["seconds"]), " gpu" if p["gpu"] else "", p["machine"]))
     return 0
+
+
+def restart_line(recs, t, hours=6):
+    """Who restarted the GPU lately: one entry per job that saw it, newest first."""
+    seen = sorted((r for r in recs if r.get("gpu_restarts") and t - r.get("finished_at", 0) < hours * 3600),
+                  key=lambda r: -r["finished_at"])
+    if not seen:
+        return ""
+    return "GPU restarted in the last %d h, by job (a job sees every restart of the machine; by= is what the kernel blamed): %s%s" % (
+        hours, "; ".join("%s class=%s %s" % (r["id"], r["class"], gpurestart.words(r["gpu_restarts"], r.get("gpu_by")))
+                         for r in seen[:8]), "; and %d more" % (len(seen) - 8) if len(seen) > 8 else "")
 
 
 def cmd_jobs(argv):
@@ -1804,6 +1978,8 @@ def cmd_jobs(argv):
                                                     (" reason: " + r["reason"]) if r["reason"] else "")
         if note and st == "running":
             extra += " [%s]" % note
+        if r.get("gpu_restarts"):
+            extra += " " + gpurestart.words(r["gpu_restarts"], r.get("gpu_by"))
         print("%-22s %-8s %-6s %s | %s" % (r["id"], st.upper(), r["class"], " ".join(shlex.quote(c) for c in r["cmd"])[:60],
                                             extra))
     if not as_json:
@@ -1811,6 +1987,9 @@ def cmd_jobs(argv):
             for x in current_report():
                 print(report_line(x))
             line = room_line()
+            if line:
+                print(line)
+            line = restart_line(all_recs(), now())
             if line:
                 print(line)
         print("JOBS queued=%d running=%d lost=%d finished=%d idle=%d" % (cnt["queued"], cnt["running"], cnt["lost"],

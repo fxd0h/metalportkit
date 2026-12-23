@@ -78,6 +78,7 @@ dependencies = [
 name = "framediff-metal"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "framediff",
  "metalbits",
  "objc2",

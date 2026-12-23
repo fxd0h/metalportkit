@@ -38,14 +38,18 @@ Exit 0 MATCH/EQUAL, 2 mismatch, 1 error, 3 unsupported (`--gfx10-oracle`: a bund
 A candidate is MSL source (`--msl`) or a compiled library (`--lib`); without `--entry`, a library gives the function named like
 the captured one, or its only function. Both options repeat. With more than one candidate, or with `--interleave`, the timing runs
 one of each in turn (A B C A B C...), so that a clock change lands on every variant, and reports the median per-round ratio to the
-captured program. `candidates` in the report has one comparison per candidate (`candidate` stays the first).
+captured program. `--repeat K` times K overlapping copies of the dispatch in one encoder (a dispatch of a few groups is too short
+to time alone); outputs are still compared after a single one. `candidates` in the report has one comparison per candidate (`candidate` stays the first).
 Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
 
 ## Metal 4 only
 
 `dcap-replay` submits on an `MTL4CommandQueue` and nothing else (macOS 26; `mtl4run.h`, with the SDK header line of each call). GPU time is the
 difference of two timestamps of an MTL4 counter heap around the encoder. It prints one line, `queue MTL4 class=... commits=N feedback=N`, and exits 1 if
-the queue is not a Metal 4 one, or if a commit was not answered by its feedback. `dcap.h` still captures from Metal 3 encoders.
+the queue is not a Metal 4 one, or if a commit was not answered by its feedback. `dcap.h` captures from a Metal 4
+backend only (`dcap_before4` / `dcap_after4`: heap and argument addresses as bound in the argument table, the residency sets for what they can reach; heaps
+must start their buffers). A program that submits on a Metal 3 queue is not captured: `dcap_before` prints
+`dcap: <label> dispatch N NOT captured: the program submits on a Metal 3 queue ...` and leaves `failed.txt`, no bundle.
 
 ## Synthetic inputs, no bundle
 

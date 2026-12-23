@@ -17,6 +17,8 @@ Rules (suppress one line with a trailing `# runkit-lint: ok`):
                that process's own command line contains the pattern
   RK003 warn   `ps ... | grep PATTERN` inside a loop, where PATTERN is not written as [p]attern
   RK005 error  `case` inside `$( )` with a pattern not written as `(pattern)`
+  RK006 error  `find /` (without -maxdepth 0..2)
+  RK007 error  lsof with neither -p nor a time limit in front of it (`timeout N lsof ...`)
 """
 import os, re, sys
 
@@ -27,6 +29,12 @@ INLINE = re.compile(r"""(?:\b(?:ba|z|da|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\b|
 PSGREP = re.compile(r"\bps\b[^|;\n]*\|\s*grep\s+(?:-\S+\s+)*(?P<pat>[^\s|;)]+)")
 SKIP_DIRS = {".git", "node_modules", "target", "scratch", "__pycache__", ".venv", "venv", "build"}
 EXTS = (".sh", ".bash", ".zsh", ".ksh", ".command")
+
+
+# RK006, RK007: what a process stuck in the kernel turns into a wait with no end.
+COMMAND = r"(?:^|[;&|({`]|\$\(|\b(?:then|do|else|if|while|until|sudo|exec|nohup)\b|!)\s*(?:/[\w./-]*/)?"
+FINDROOT = re.compile(COMMAND + r"""find\s+(?:-[HLPXEsx]+\s+)*(["']?)/\1(?=\s|$|[;|&)])(?![^;|&]*-maxdepth\s+[012]\b)""")
+LSOF = re.compile(COMMAND + r"lsof\b(?P<args>[^;|&)`]*)")
 
 
 # RK004: a pgrep -f used as a yes/no "is it running" test (if / ! / && / || / >/dev/null), not a pid listing piped on.
@@ -220,6 +228,17 @@ def lint_text(text):
                 found.append((n, "error", "RK004", "pgrep -f as an 'is it running' test: it matches ANY process whose command line "
                               "contains the text, including an agent's or a user's shell that only mentions it, so the test says "
                               "'running' when nothing runs. Use `runkit running --name N [--args RE]` (argv[0] basename)."))
+        inner = INLINE.search(l)
+        finds = [m for m in FINDROOT.finditer(l) if lb[l.index("find", m.start()):][:4] == "find"]     # not quoted text
+        if finds or (inner and FINDROOT.search(inner.group("body"))):
+            found.append((n, "error", "RK006", "`find /` walks every disk of the machine and can hang on one of them: "
+                          "name the directories to search."))
+        for where in (lb, inner.group("body") if inner else ""):
+            if any(not re.search(r"(?:^|\s)-[A-Za-z]*p", m.group("args")) for m in LSOF.finditer(where)):
+                found.append((n, "error", "RK007", "lsof with neither -p nor a time limit never returns while a process "
+                              "is stuck in the kernel: `lsof -p PID`, or `timeout 10 lsof ...` and read a timeout as "
+                              "'could not tell'."))
+                break
         if depth + opens > 0:
             m = PSGREP.search(l)
             if m and not re.match(r"\[.\]", m.group("pat").strip("'\"")) and "grep -v grep" not in l:

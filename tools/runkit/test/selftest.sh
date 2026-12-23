@@ -6,6 +6,7 @@
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
 T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
+export MPK_RUNKIT_GPULOG=0    # the kernel log takes over a second a job; the part `gpulog` turns it on, with a recorded log
 pass=0; fail=0; only=${1:-}
 ok() { # ok NAME CONDITION-EXIT-STATUS
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
@@ -27,8 +28,11 @@ if [ -z "$only$PART" ]; then
     l=$(tail -1 "$T/part-$p.txt")
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
+  # every job this run started is closed: none still says queued or running, and so none has a live process
+  if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
+  else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=483
+  DECLARED=560
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -458,7 +462,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock || want memq || want mark; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -738,7 +742,7 @@ if want drain; then
   ok "drain: the report says who it waits for and that it blocks nobody" $?
   stop "$JM" "$JH"
   # no history: it may close the queue, until the limit
-  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory -- sleep 9)")
+  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory --timeout 0 -- sleep 9)")
   JM=$(jid "$("$R" start --class measured --drain-max 3 -- true)"); sleep 0.6
   out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
   ok "drain: inside the limit the report says it closes the queue, and after whom" $?
@@ -756,7 +760,225 @@ if want drain; then
   eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
+  # no history, or past it: the wall cap says how long a job may go on, and the queue is not closed for it
+  seed pasthistory 0.5
+  for kind in unseen pasthistory; do
+    JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- sleep 7)"); [ $kind = pasthistory ] && sleep 3.5
+    JM=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
+    w=$(jf "$JM" waiting); JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 2
+    case $w in ("waits for $JH,"*"does not hold the queue") w=says ;; esac
+    eq "drain: $kind job with a long cap: the exclusive job does not close the queue, and says whom it waits for" "$(st "$JB") $w" "finished says"
+    gone "$JM" 20; eq "drain: ... and runs when that job has ended" "$(jf "$JM" outcome) $(st "$JH")" "ok finished"
+  done
+  # a sure turn: slots that are refilled all the time must not keep a job that runs alone out for ever
+  W=$T/drain; mkdir -p "$W"; rm -f "$W"/*
+  faulty() { # faulty NAME SED: a copy of the tool with a fault in it; it must differ and still run
+    local w=$W/$1/runkit; rm -rf "$W/$1"; mkdir -p "$w"; cp -R "$ROOT/bin" "$ROOT/lib" "$w/"; cp -R "$ROOT/../lib" "$W/$1/lib"
+    sed "$2" "$ROOT/lib/runkit_jobs.py" > "$w/lib/runkit_jobs.py"; ! cmp -s "$ROOT/lib/runkit_jobs.py" "$w/lib/runkit_jobs.py" && "$w/bin/runkit" jobs >/dev/null 2>&1; [ $? -le 1 ]; }
+  refilled() { # refilled RUNKIT SECONDS: a measured job behind slot jobs of 3 s that keep coming -> its state after SECONDS at most
+    local r=$1 f i M; rm -f "$W/stop" "$W/fed"
+    ( while [ ! -e "$W/stop" ]; do jid "$("$r" start --class check --slots 2 --kind refill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    sleep 2; M=$(jid "$("$r" start --class measured --drain-max 1 -- true)"); "$r" wait --job "$M" --timeout $2 >/dev/null 2>&1
+    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
+  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 30)" finished
+  faulty same 's/2 \*\* min(n, 20)/1/'; ok "drain: the fault of a drain that never grows is in" $?
+  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 12)" queued
+  # one drain for all of them: they run one after the other, before the slot job that came later
+  shared() { # shared RUNKIT -> "what the second says | the order in which they ran"
+    local r=$1 H1 M1 M2 M3 S w; rm -f "$W/order"
+    H1=$(jid "$("$r" start --class check --slots 2 --kind held --timeout 0 -- sleep 3)")
+    M1=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m1 >> $W/order; sleep 0.5")"); sleep 0.4
+    M2=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m2 >> $W/order; sleep 0.5")")
+    M3=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m3 >> $W/order; sleep 0.5")")
+    S=$(jid "$("$r" start --class check --slots 2 -- sh -c "echo slot >> $W/order")"); sleep 0.6
+    w=$(jf "$M2" waiting); for i in $H1 $M1 $M2 $M3 $S; do gone $i; done
+    case $w in ("shares the drain of job $M1"*) w=shares ;; (*) w=alone ;; esac
+    echo "$w | $(tr '\n' ' ' < "$W/order")"; }
+  eq "drain: several jobs that run alone share one drain and run one after the other" "$(shared "$R")" "shares | m1 m2 m3 slot "
+  faulty own 's/return sorted(others + \[j.d\], key.*/return [j.d]/'; ok "drain: the fault of a drain of its own is in" $?
+  out=$(shared "$W/own/runkit/bin/runkit")
+  eq "drain: with that fault the second does not share, so the check sees it" "${out%% *} $(echo "${out#*| }" | tr ' ' '\n' | grep -c '^m')" "alone 3"
+  faulty nocap 's/if not left and r.get("cap_s"):/if False:/'; ok "drain: the fault of a cap not looked at is in" $?
+  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- sleep 5)")
+  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 30 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
+  for j in $JM $JB $JH; do gone $j; done
+  # and when the first stands aside, the others do too: none of them closes the queue in its place
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
+  M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
+  M2=$(jid "$("$R" start --class measured --drain-max 3000 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  eq "drain: when the first stands aside, one behind it does not close the queue in its place" "$(st "$JB") $(st "$M1") $(st "$M2")" "finished queued queued"
+  stop "$M2" "$M1" "$JH"
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want lsof; then
+  # lsof can block for ever behind a process stuck in the kernel: a time limit, and "could not tell" is not "nobody"
+  W=$T/lsof; mkdir -p "$W/bin"; rm -f "$W"/x.lock*
+  printf '#!/bin/sh\nsleep 8\n' > "$W/bin/lsof"; chmod +x "$W/bin/lsof"; : > "$W/x.lock"
+  t=$(date +%s); out=$(PATH="$W/bin:$PATH" MPK_RUNKIT_LOCK_LSOF_S=1 "$B/runkit-lock" watchdog --legacy "$W/x.lock" 2>&1); rc=$?
+  [ $(( $(date +%s) - t )) -lt 7 ]; ok "lsof: one that hangs does not hang the watchdog" $?
+  eq "lsof: it says it could not tell who has the lock open, and leaves it" "$rc $(echo "$out" | grep -c 'could not tell who has it open: left as it is')" "0 1"
+  printf '#!/bin/sh\nexit 1\n' > "$W/bin/lsof"
+  eq "lsof: one that answers 'nobody' is not reported (the control)" "$(PATH="$W/bin:$PATH" "$B/runkit-lock" watchdog --legacy "$W/x.lock" 2>&1)" ""
+  L=$W/lint; mkdir -p "$L"
+  printf '%s\n' 'find / -name x' 'x=$(find "/" -type f)' "ssh host 'find / -name y'" > "$L/find.sh"  # runkit-lint: ok (test data)
+  printf '%s\n' 'lsof -t /tmp/a' 'sudo /usr/sbin/lsof +D .' "sh -c 'lsof /x'" > "$L/lsof.sh"  # runkit-lint: ok (test data)
+  printf '%s\n' 'find /Users -name x' 'find "$D/" -name x' 'find / -maxdepth 1' 'lsof -p 12' 'lsof -a -p $$ -d cwd' 'timeout 10 lsof -t f' 'echo "never run find / or lsof here"' 'command -v lsof >/dev/null' > "$L/fine.sh"
+  eq "lint: find / is RK006, also quoted and over ssh" "$("$B/runkit" doctor --scripts "$L/find.sh" | grep -c ' RK006 ')" 3
+  eq "lint: lsof without -p or a time limit is RK007" "$("$B/runkit" doctor --scripts "$L/lsof.sh" | grep -c ' RK007 ')" 3
+  "$B/runkit" doctor --scripts "$L/fine.sh" >/dev/null; ok "lint: bounded find and lsof, and words about them, pass" $?
+fi
+
+if want fifo; then
+  # slot tokens go in order of arrival, whatever each waiter's poll is
+  F=$T/fifo; mkdir -p "$F"; rm -f "$F"/*
+  held() { printf 'while [ ! -e %s ]; do sleep 0.1; done' "$1"; }
+  q() { MPK_RUNKIT_HEAVY_POLL=$1 "$R" start --class fifo --slots ${3:-1} -- sh -c "echo $2 >> $F/order; sleep 0.3"; }
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.5 a)"); B1=$(jid "$(q 0.05 b)"); C=$(jid "$(q 0.05 c)")
+  sleep 1; jf "$C" waiting | grep -q 'place 3 of 3 in the queue, behind job '; ok "fifo: the wait line says the place in the queue" $?
+  touch "$F/go"; for x in $A $B1 $C; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: three waiters start in the order they arrived" "$(tr '\n' ' ' < "$F/order")" "a b c "
+  rm -f "$F"/*
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.2 a)"); B1=$(jid "$(q 0.2 b)"); C=$(jid "$(q 0.2 c)")
+  kill -9 "$(jf "$A" waiter)"; touch "$F/go"; for x in $B1 $C; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: a killed first waiter blocks nobody" "$(tr '\n' ' ' < "$F/order")" "b c "
+  rm -f "$F"/*
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.5 a 1)"); B1=$(jid "$(q 0.05 b 3)"); sleep 1
+  eq "fifo: a job with more --slots does not overtake an older one" "$(jf "$B1" state)" queued
+  touch "$F/go"; for x in $A $B1; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: then both run, the older first" "$(tr '\n' ' ' < "$F/order")" "a b "
+  rm -f "$F"/*
+  # a job started from inside a slot job of the class does not wait behind those who wait for that job
+  O=$(jid "$("$R" start --class fifo --slots 2 -- sh -c "$(held "$F/in"); '$B/runkit-heavy' --class fifo --slots 2 --wait-max 10 -- touch $F/nested; $(held "$F/go")")")
+  "$R" start --class fifo --slots 2 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.2 a 1)"); touch "$F/in"; sleep 0.5
+  for i in 1 2 3 4 5 6; do [ -e "$F/nested" ] && break; sleep 0.5; done
+  [ -e "$F/nested" ] || [ "$(jf "$A" state)" = queued ]; rc=$?
+  touch "$F/go"; "$R" wait --job $O --timeout 30 >/dev/null; "$R" wait --job $A --timeout 30 >/dev/null
+  [ -e "$F/nested" ]; ok "fifo: a nested job of the class does not deadlock behind older waiters" $?
+  unset MPK_RUNKIT_HEAVY_POLL
+fi
+
+if want shlock; then
+  # runkit-lock run --shared: many at once, never beside an exclusive one, a waiting exclusive one goes first
+  H=$T/shlock; mkdir -p "$H"; L=$B/runkit-lock; K=$H/gpu.lock
+  export MPK_RUNKIT_LOCK_POLL_S=0.1 MPK_RUNKIT_LOCK_REAP_S=1
+  for v in MPK_RUNKIT_LOCK_META_DIR MPK_RUNKIT_LOCK_DIRS MPK_RUNKIT_LOCK_NEST; do unset $v ${v#MPK_}; done    # also the names from before the prefix
+  hold() { printf 'echo in-%s >> %s/order; while [ ! -e %s/%s ]; do sleep 0.1; done; echo out-%s >> %s/order' $1 "$H" "$H" $1 $1 "$H"; }
+  seen() { local i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && return 1; sleep 0.1; done; }
+  take() { local n=$1; shift; "${TAKE:-$L}" run --lock "$K" --wait-max 60 "$@" -- bash -c "$(hold $n)" 2>"$H/$n.err" & eval "P_$n=$!"; }
+  # in: its command runs; holds: its record is written too (that comes a moment after the start)
+  holds() { seen "$H/order" in-$1 && seen "$H/$1.err" 'runkit-lock: HOLD'; }
+  take s1 --shared; take s2 --shared; holds s1 && holds s2; ok "shared: two hold at once" $?
+  "$L" status --lock "$K" >"$H/st" 2>&1; eq "shared: status names both holders" "$(grep -c '^  shared pid=[0-9]* alive=True' "$H/st")" 2
+  take x; seen "$H/x.err" 'waiting for .*2 shared holder'; ok "shared: exclusive waits and names the shared holders" $?
+  take s3 --shared; seen "$H/s3.err" 'an exclusive job waits first'; ok "shared: a new shared waits behind a waiting exclusive" $?
+  "$L" status --lock "$K" | grep -q 'exclusive_waiting_pid='; ok "shared: status says an exclusive one waits" $?
+  touch "$H/s1"; seen "$H/order" out-s1; sleep 0.5; ! grep -q in-x "$H/order"; ok "shared: exclusive waits for the second too" $?
+  touch "$H/s2"; holds x; ok "shared: then the exclusive runs" $?
+  "$L" status --lock "$K" >"$H/st"; grep -q "gpu.lock kind=\|^  exclusive pid=$P_x " "$H/st"; ok "shared: status names the exclusive holder" $?
+  touch "$H/x" "$H/s3"; wait $P_s1 $P_s2 $P_x $P_s3
+  eq "shared: order was shared, exclusive, late shared" "$(grep in- "$H/order" | sed -n '3,4p' | tr '\n' ' ')" "in-x in-s3 "
+  # the exclusive one gives its place back at its maximum
+  rm -f "$H"/*; take s1 --shared; holds s1
+  "$L" run --lock "$K" --wait-max 2 -- true 2>"$H/x.err" & x=$!; sleep 0.5
+  take s2 --shared; sleep 0.7; ! grep -q in-s2 "$H/order"; ok "shared: held back while the exclusive one still waits" $?
+  wait $x; eq "shared: the exclusive one gives up at its maximum (75)" $? 75
+  holds s2; ok "shared: and the shared go on" $?
+  touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2
+  # a stopped exclusive waiter cannot leave: past its maximum it holds nobody back
+  rm -f "$H"/*; take s1 --shared; holds s1
+  "$L" run --lock "$K" --wait-max 1 -- true 2>"$H/x.err" & x=$!; seen "$H/x.err" waiting; kill -STOP $x
+  take s2 --shared; holds s2; ok "shared: a stopped exclusive waiter blocks nobody after its maximum" $?
+  kill -9 $x; touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2 $x 2>/dev/null
+  # killed holders of each kind
+  for kind in --shared ""; do
+    rm -f "$H"/*; take s1 $kind; holds s1
+    take x; seen "$H/x.err" waiting; kill -9 $P_s1; touch "$H/x"; wait $P_x; eq "shared: a killed ${kind:-exclusive} holder frees the lock" $? 0
+    "$L" status --lock "$K" >"$H/st"; ! grep -q 'alive=True' "$H/st" && ! grep -q '^  shared' "$H/st"
+    ok "shared: ... and leaves no holder behind (${kind:-exclusive})" $?
+    touch "$H/s1"
+  done
+  # nesting, and under a runkit job
+  rm -f "$H"/*
+  "$L" run --lock "$K" --shared -- "$L" run --lock "$K" --shared --wait-max 3 -- true 2>"$H/n.err"; ok "shared: shared inside shared runs" $?
+  "$L" run --lock "$K" -- "$L" run --lock "$K" --shared --wait-max 3 -- true 2>"$H/n.err"; ok "shared: shared inside exclusive runs" $?
+  "$L" run --lock "$K" --shared -- "$L" run --lock "$K" --wait-max 30 -- true 2>"$H/n.err"; eq "shared: exclusive inside shared is refused at once" $? 2
+  "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --shared --wait-max 5 -- true >"$H/n.out" 2>&1 &&
+    "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --wait-max 5 -- true >>"$H/n.out" 2>&1
+  ok "shared: both kinds inside an exclusive runkit job do not wait for their parent" $?
+  # holder records kept in another directory (MPK_RUNKIT_LOCK_META_DIR)
+  rm -f "$H"/*; export MPK_RUNKIT_LOCK_META_DIR=$H/meta
+  take s1 --shared; take s2 --shared; holds s1 && holds s2; "$L" status --lock "$K" >"$H/st"
+  eq "shared: records elsewhere, status --lock still names both" "$(grep -c '^  shared pid=[0-9]* alive=True' "$H/st")" 2
+  take x; touch "$H/s1" "$H/s2"; holds x; "$L" status --lock "$K" >"$H/st"; grep -q "^  exclusive pid=$P_x " "$H/st"
+  ok "shared: ... and the exclusive holder" $?
+  touch "$H/x"; wait $P_s1 $P_s2 $P_x; unset MPK_RUNKIT_LOCK_META_DIR; rm -rf "$H/meta"
+  # injected fault: a shared taker that ignores the gate overtakes the waiting exclusive one, and the order check sees it
+  rm -f "$H"/*; mkdir -p "$H/bad"
+  sed 's/free = try_flock(gfd, fcntl.LOCK_SH)$/free = True/' "$ROOT/lib/runkit_lock.py" >"$H/bad/runkit_lock.py"
+  printf '#!/bin/bash\nPYTHONPATH=%s exec python3 %s/bad/runkit_lock.py "$@"\n' "$ROOT/lib" "$H" >"$H/bad/lock"; chmod +x "$H/bad/lock"
+  TAKE=$H/bad/lock; take s1 --shared; holds s1; take x; seen "$H/x.err" waiting; take s3 --shared
+  holds s3; ok "shared: injected fault (gate ignored) is seen: the late shared overtakes" $?
+  touch "$H/s1" "$H/s3" "$H/x"; wait $P_s1 $P_x $P_s3; unset TAKE
+  unset MPK_RUNKIT_LOCK_POLL_S MPK_RUNKIT_LOCK_REAP_S
+fi
+
+if want memq; then
+  # a slot job that waits for free memory holds its place only while it is really asking for a token
+  M=$T/memq; mkdir -p "$M"; rm -f "$M"/*
+  export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_FREE_MB_FAKE_FILE=$M/free MPK_RUNKIT_SCHED_PASS_S=600
+  mq() { local n=$1; shift; jid "$("$R" start --class memq --slots 2 "$@" -- sh -c "echo $n >> $M/order; while [ ! -e $M/$n ]; do sleep 0.1; done")"; }
+  runs() { local i=0; while [ "$(jf "$1" state)" != running ]; do i=$((i+1)); [ $i -gt 60 ] && return 1; sleep 0.1; done; }
+  over() { local x; for x in "$@"; do "$R" wait --job $x --timeout 30 >/dev/null; done; }
+  echo 500 > "$M/free"
+  A=$(mq a --min-free-mb 1000); sleep 0.5; B1=$(mq b --min-free-mb 0)
+  runs $B1; ok "memq: a job behind one that waits for memory takes a free slot at once" $?
+  D=$(mq d --min-free-mb 0); runs $D; C=$(mq c --min-free-mb 0); sleep 0.5
+  echo 5000 > "$M/free"; touch "$M/b"; runs $A; ok "memq: with its memory there the older job is first again" $?
+  eq "memq: ... and the later one still waits" "$(jf "$C" state)" queued
+  touch "$M/a" "$M/c" "$M/d"; over $A $B1 $C $D
+  rm -f "$M"/*; echo 500 > "$M/free"
+  A=$(mq a --min-free-mb 1000 --priority 5); sleep 0.5; B1=$(mq b --min-free-mb 0)
+  runs $B1; ok "memq: a higher priority that waits for memory does not hold back a lower one" $?
+  echo 5000 > "$M/free"; runs $A; touch "$M/a" "$M/b"; over $A $B1
+  # after pass_s it is not passed by new jobs while others of the class still run; with none running they go on
+  rm -f "$M"/*; echo 500 > "$M/free"; export MPK_RUNKIT_SCHED_PASS_S=2
+  A=$(mq a --min-free-mb 1000); B1=$(mq b --min-free-mb 0); runs $B1; sleep 2.5
+  E=$(mq e --min-free-mb 0); sleep 1.5; eq "memq: past pass_s nothing new starts beside the running ones" "$(jf "$E" state)" queued
+  touch "$M/b"; runs $E; ok "memq: ... and when they have ended the next one runs, the large job cannot stop the class" $?
+  F=$(mq f --min-free-mb 0); echo 5000 > "$M/free"; touch "$M/e"; runs $A
+  ok "memq: ... and the large job takes the memory at the next end" $?
+  touch "$M/a" "$M/f"; over $A $B1 $E $F
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_FREE_MB_FAKE_FILE MPK_RUNKIT_SCHED_PASS_S
+fi
+
+if want mark; then
+  # --after-mark: a job waits for a line of a file, found by its start
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  W=$T/mark; mkdir -p "$W"; rm -f "$W"/*
+  J=$(jid "$(cd "$W" && "$R" start --priority 5 --after-mark gate.out:GATE-END -- sh -c "echo ran > $W/ran")")
+  "$R" jobs > "$W/jobs.txt" 2>&1; grep "$J" "$W/jobs.txt" | grep -q "for a line starting with 'GATE-END' in .*/mark/gate.out"
+  ok "mark: jobs says which line and file the job waits for" $?
+  O=$(jid "$("$R" start --class mk --slots 1 -- true)"); "$R" wait --job $O --timeout 20 >/dev/null
+  ok "mark: it holds back nobody, not even as an exclusive job of higher priority" $?
+  echo "note: GATE-END is not here yet" > "$W/gate.out"; sleep 1
+  eq "mark: the words inside a line are not the mark" "$(jf "$J" state)" queued
+  echo "GATE-END 05:54:42 rc=0" >> "$W/gate.out"; "$R" wait --job $J --timeout 20 >/dev/null
+  eq "mark: a line that starts with it lets the job run (the rest of the line is free)" "$(cat "$W/ran" 2>/dev/null)" ran
+  N=$(jid "$("$R" start --wait-max 2 --after-mark "$W/never:DONE" -- true)"); "$R" wait --job $N --timeout 20 >/dev/null
+  eq "mark: --wait-max ends the wait" "$(jf "$N" outcome) $(jf "$N" exit)" "gave-up 75"
+  echo DONE > "$W/never"; M=$(jid "$("$R" jobs relaunch $N)"); "$R" wait --job $M --timeout 20 >/dev/null
+  eq "mark: relaunch keeps the mark" "$(jf "$M" outcome) $(jf "$M" after_mark | grep -c DONE)" "ok 1"
+  "$R" start --after-mark nocolon -- true >/dev/null 2>&1; eq "mark: without a prefix it is a usage error" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL
 fi
 
 if want prio; then
@@ -799,13 +1021,13 @@ def one(slots):        # no line of this text starts like a shell loop, the scri
     holder = os.open(J.lock_path(), os.O_RDWR | os.O_CREAT); fcntl.flock(holder, fcntl.LOCK_EX)
     assert a.try_admit()                      # it waits, and has just looked for a higher priority
     high = job(9, slots); os.close(holder)    # both happen before its next look
-    why = a.try_admit(); print("higher" if "higher priority" in why else why or "admitted")
+    print("waits" if a.try_admit() else "admitted")
     [j.set(state="finished") for j in (low, high)]
     a.release()
 list(map(one, (None, 1)))
 EOF
   out=$(MPK_RUNKIT_HEAVY_LOCK=$P/late.lock MPK_RUNKIT_HOME=$P/late python3 "$P/late.py" "$ROOT/lib" 2>&1 | tr '\n' ' ')
-  eq "priority: a higher job that arrives just before the lock frees still goes first (exclusive, slot)" "$out" "higher higher "
+  eq "priority: a higher job that arrives just before the lock frees still goes first (exclusive, slot)" "$out" "waits waits "
   unset MPK_RUNKIT_HEAVY_POLL
 fi
 
@@ -1033,6 +1255,43 @@ fi
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
+fi
+
+# ---------------------------------------------------------------- gpulog: GPU restarts during a job, from a recorded kernel log
+if want gpulog; then
+  export MPK_RUNKIT_HOME=$T/ghome MPK_RUNKIT_HEAVY_LOCK=$T/g.lock MPK_RUNKIT_HEAVY_POLL=1; mkdir -p "$MPK_RUNKIT_HOME"; unset MPK_RUNKIT_GPULOG
+  # the lines are as the macOS kernel writes them; `victim` stands for the program it blames
+  cat > "$T/log.faulted" <<'LOG'
+Timestamp               Ty Process[PID:TID]
+2026-01-02 03:07:31.673 F  kernel[0:866] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=68 type=1
+2026-01-02 03:07:33.237 F  kernel[0:866] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=68 type=1
+2026-01-02 03:07:33.247 F  kernel[0:897] (IOGPUFamily) void IOGPUCommandQueue::retireCommandBuffer(IOGPUEventFence *): Deny submissions/ignore app[victim] with 2 GPURestarts in 74 submissions.
+LOG
+  head -1 "$T/log.faulted" > "$T/log.clean"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase $FAKE_LOG in fails) exit 64;; hangs) exec sleep 30;; junk) echo nothing;; *) cat "%s/log.$FAKE_LOG";; esac\n' "$T/log.args" "$T" > "$T/fakelog"; chmod +x "$T/fakelog"
+  export MPK_RUNKIT_GPULOG_CMD="$T/fakelog" MPK_RUNKIT_GPULOG_TIMEOUT=2
+  R="$B/runkit"; jid() { echo "$1" | sed -n 's/^JOB \([0-9a-f-]*\) .*/\1/p' | head -1; }
+  g() { FAKE_LOG=$1; export FAKE_LOG; shift; J=$(jid "$("$R" start "$@")"); line=$("$R" wait --job "$J" --timeout 30); rc=$?; }
+  has() { case $line in *"$1"*) return 0;; *) echo "  | $line"; return 1;; esac; }
+  g faulted --class check --slots 2 -- true
+  eq "gpulog: a check job over a restart still passes" $rc 0
+  has "gpu_restarts=2 by=victim"; ok "gpulog: and its end line says how many restarts and by whom" $?
+  grep -q 'WARNING gpu_restarts=2 by=victim' "$MPK_RUNKIT_HOME"/jobs/"$J"*.log 2>/dev/null || grep -rq 'WARNING gpu_restarts=2 by=victim' "$MPK_RUNKIT_HOME"; ok "gpulog: and it is warned about" $?
+  grep -q 'show --style compact --start 20.* --end 20.*processID == 0.*GPURestartBegin' "$T/log.args"; ok "gpulog: the kernel is asked, over a time window" $?
+  g faulted --class measured -- true
+  eq "gpulog: a measured job over a restart is void" $rc 79
+  has "outcome=void"; ok "gpulog: with that outcome" $?
+  case $("$R" jobs) in *"GPU restarted in the last 6 h, by job"*"$J class=measured gpu_restarts=2 by=victim"*) true ;; *) false ;; esac; ok "gpulog: runkit jobs shows who saw a restart, by job" $?
+  g faulted --class measured -- false
+  has "outcome=failed"; ok "gpulog: a measured job that failed by itself stays failed" $?
+  g clean --class measured -- true
+  eq "gpulog: a log without restarts leaves the job as it is" $rc 0
+  has "gpu_restarts=0"; ok "gpulog: and says 0" $?
+  for how in fails hangs junk; do
+    g $how --class measured -- true
+    has "gpu_restarts=not known" && [ $rc = 0 ]; ok "gpulog: a log that $how is 'not known', not 0, and voids nothing" $?
+  done
+  unset MPK_RUNKIT_GPULOG_CMD MPK_RUNKIT_GPULOG_TIMEOUT FAKE_LOG; export MPK_RUNKIT_GPULOG=0
 fi
 
 # ---------------------------------------------------------------- keep: the output of a job without --out

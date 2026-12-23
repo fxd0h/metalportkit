@@ -27,11 +27,22 @@ Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/
 |---|---|---|
 | everything | macOS on Apple Silicon (the target) or Linux | Linux gets the platform-neutral crates and tools, no Metal |
 | install | `git`, `curl`, `zstd`, Python 3.9+ with `venv`, Rust (offered via rustup when missing) | `./install.sh` checks all of it; `metalportkit doctor` re-checks later |
-| Metal tools (framediff-metal, metalbits, MTL4 archive repro) | Xcode command line tools and the Metal compiler | macOS only |
+| Metal tools (framediff-metal, metalbits, dcap, MTL4 archive repro) | macOS 26, a GPU with Metal 4, Xcode command line tools and the Metal compiler | see "Which macOS" below |
 | reverse-engineering facts (`revfacts`) | nothing extra to store and query facts; **REA** to produce them from a binary | REA is a third-party reverse-engineering tool server (MCP), not included and installed from its own project; revfacts imports its evidence bundles. Ghidra or any disassembler works too through TSV import. Workflow: [docs/revfacts/rea-workflow.md](docs/revfacts/rea-workflow.md) |
 | coding agents | Claude Code or any MCP client | see the section above |
 
 Nothing in metalportkit is tied to a particular game or application: project specifics live in your own config.
+
+### Which macOS
+
+GPU work submitted by metalportkit is Metal 4 only; there is no Metal 3 path (`tools/selftest.sh` fails when a Metal 3 queue comes into the tree).
+
+| piece | macOS 26 with Metal 4 | older macOS, or a GPU without Metal 4 (virtual machines, CI runners) |
+|---|---|---|
+| the pure crates (`metalbits` `deps`, `clock`, `retire`, `encdedup`; framediff), runkit, labfarm, the Python tools | works | works |
+| `metalbits::metal`, `framediff-metal` | works | not supported: check `supportsFamily(MTLGPUFamily::Metal4)` first. Their tests and sample print `SKIPPED` |
+| `dcap` capture and replay | works | not supported (the build needs the macOS 26 SDK) |
+| `runkit-gpucap` | works; its test captures a Metal 4 program | the tool is as before; its test prints `SKIPPED` |
 
 ## Install
 

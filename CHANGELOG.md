@@ -1,0 +1,44 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- runkit: GPU restarts while a job ran, from the macOS kernel log: `gpu_restarts=N by=NAME` in the record, the end line and
+  `runkit jobs`; a `measured`/`timing` job with any is VOID (exit 79), others get a warning.
+- runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
+  with PREFIX. `runkit jobs` says what it waits for, and it holds no other job back meanwhile.
+- `runkit-critpath threads` with `--config`, `--split`, `--out`, `--frame-log`: per thread role and per frame, instructions,
+  cycles, CPU ms, IPC and GHz from the kernel's counts, the cycles split into classes by Time Profiler (not `sample`, which
+  stops the program and gave one class 9 to 43 points too much).
+- `runkit-critpath profwin START END OUT`: the counts of a window of a run, from two copies of its live LLVM profile.
+
+### Fixed
+
+- runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
+  long), and several jobs that run alone share one drain and run one after the other. It no longer closes the queue for a
+  running job whose cap is longer than the limit when nothing shorter is known about it.
+- `runkit-lock watchdog`: `lsof` has a time limit (`MPK_RUNKIT_LOCK_LSOF_S`, 10 s); on a timeout it says it could not
+  tell who has the lock open and leaves it.
+- `runkit doctor --scripts`: RK006 (`find /`) and RK007 (`lsof` with neither `-p` nor a time limit).
+
+### Changed: Metal 4 only (macOS 26)
+
+All GPU work that metalportkit submits goes through Metal 4. There is no Metal 3 path any more.
+
+- `metalbits::metal` (breaking): `track` takes `&MTL4CommitOptions`, `gpu_time` and `gpu_ms` take the commit feedback,
+  `RenderDedup` and `ComputeDedup` wrap MTL4 encoders. Buffer and bytes calls are gone from them (Metal 4 binds through
+  argument tables); `ArgumentDedup` filters `setAddress` on a table.
+- `framediff-metal` (breaking): `read_texture` and `record_texture` take an `MTL4CommandQueue`.
+- `dcap.h`: captures Metal 4 submissions only (`dcap_before4` / `dcap_after4`). `dcap_before` / `dcap_after` still
+  compile, capture nothing, print one line that says the dispatch is not captured and leave `failed.txt`. A capture that
+  fails for any other reason prints the same kind of line.
+- The `metalbits` tests, the `framediff-metal` sample, the `runkit-gpucap` test program and the dcap test program run on
+  Metal 4. `runkit-gpucap` itself is unchanged.
+- `tools/selftest.sh` fails when a source file creates a Metal 3 command queue.
+
+### Which macOS
+
+- macOS 26 and a GPU of the Metal 4 family: everything above.
+- Older macOS, or a GPU without Metal 4: the pure crates and the other tools work as before. `metalbits::metal`,
+  `framediff-metal` and dcap are not supported; the tests of the first two print `SKIPPED`.
