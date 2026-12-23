@@ -126,3 +126,17 @@ more instructions and took 0.56 times the time, because the spill went away. Rep
 A dispatch of a few threadgroups behind a barrier pays the full latency of one group while most cores wait. Two real shaders on a 40-core GPU, with
 synthetic inputs (medians of 8), cost 8 to 22 us each in series and 1 to 11 us overlapped up to 240 threadgroups, and about the same both ways from
 920. A bench with an empty kernel gives a much lower cost per barrier. Time the real shader both ways, at the sizes the application uses.
+
+## 29. Threads against processes: the same start gate for both (doc only)
+To compare N threads in one process with N processes, every worker of both sides must wait at the same gate, one that all of them can see: a
+start file, a shared-memory flag or a semaphore with a name. A barrier inside one process aligns its threads and nothing else, so the processes
+start one after another while the threads start together. Part of the process run then has fewer workers in it than the label says. In one
+comparison this left a "20 % of the cost is still shared" that was only the uneven start. Record the first and last start time of the workers
+and reject a run whose spread is large beside the measured time.
+
+## 30. A mutant control must prove that the mutant ran (doc only)
+A control that breaks the code on purpose and expects the check to fail proves nothing until the fault is in the binary that was checked. A
+mutant built after the source had been restored "passed", and it was the unchanged program. Best is one binary with the fault switched on by an
+environment variable: nothing is rebuilt between the two runs, and the program prints a line when it takes the faulty path, which the control
+requires. When the fault has to be compiled in, verify the artefact itself (a marker string that only the mutant has, or a hash that differs
+from the clean build) before the result counts.

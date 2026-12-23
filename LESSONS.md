@@ -29,6 +29,8 @@ Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append 
 | 26 | A synthetic compute bench whose threads all write the same texels measures contention, not the shader | doc (section 26) | n/a |
 | 27 | Judge a small code change by counted work per kind, never by the total instruction count | doc (section 27) | n/a |
 | 28 | Time a small dispatch both overlapped and in series; the two can differ several times over | doc (section 28) | n/a |
+| 29 | Threads against processes are compared behind one start gate that both sides see; an in-process barrier aligns threads only | doc (section 29) | n/a |
+| 30 | A mutant control proves the mutant is what ran: best one binary, fault switched by an environment variable | doc (section 30) | n/a |
 
 ## 19. Nondeterministic scenes void A/B runs (18 Dec)
 Scripted runs from the same save and the same key presses can land in different game states (here: two scene states ~10 ms GPU apart, plus a menu-like "no world" state that still shows 30+ fps). Timing the key press to an internal milestone did not fix it. Classify every run by a scene signature read from the log (e.g. acceleration-structure instance counts and bounds), keep only runs in the expected state, retry the arm otherwise. fps and GPU ms alone cannot tell world from menu.
