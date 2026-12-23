@@ -64,6 +64,14 @@ ledger = "$MPK_RUNKIT_HOME/switches.tsv"
 prefix = "APP_"
 ext = ".rs,.c,.h,.cc,.cpp,.m,.mm,.swift,.go,.py,.sh,.js,.ts,.toml"
 
+[memwatch]                    # runkit memwatch: one watcher per machine (lib/runkit_memwatch.py); floors: [memguard]
+roots = []                    # ["~/work/gpu-jobs"]: what it may stop (executable or cwd under one). Empty = alerts only
+high_gb = 4                   # high mark: unwired headroom below max(high_gb, high_pct of RAM) is published
+high_pct = 15
+grace_s = 1                   # SIGTERM, then SIGKILL after this long
+min_mb = 256                  # smaller processes are never stopped: it would not help
+heavy_wired_pct = 50          # runkit doctor warns about a missing watcher from this much of RAM wired
+
 [memguard]   # runkit-memfit / runkit-guard --wired-guard (lib/runkit_mem.py)
 # margin_gb = 3        # pre-flight keeps max(margin_gb, margin_pct % of RAM) unwired
 # margin_pct = 10

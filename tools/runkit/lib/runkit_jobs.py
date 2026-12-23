@@ -875,7 +875,6 @@ def _execute(job, foreground, pfx, adm, stop):
         keep.started()
         job.set(kept=keep.record())
     watch = Watch(job, p.pid, wired0, light, pfx)
-    seen = output_targets(job)
     job.set(ready=True, state="running", pid=p.pid, pid_start=sched.start_of(p.pid), pgid=pgid, started_at=now(), waiting="",
             waiting_for=[], expected_start=None, fix="", output_visible=bool(seen), output_at=None)
     grace = float(os.environ.get("MPK_RUNKIT_HEAVY_GRACE", "5"))

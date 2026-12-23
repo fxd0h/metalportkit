@@ -971,6 +971,9 @@ if want keep; then
   eq "keep: a job whose supervisor is killed still reaches its reader" "$(cat "$T/orphan.txt")" still-here
 fi
 
+# ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
+
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
 if want lessons; then
   suite "lessons unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_lessons.py"

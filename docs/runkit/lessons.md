@@ -177,3 +177,10 @@ A test that walks a large corpus on one thread holds its queue slot for as long 
 job behind it waits. Split the cases into parts that run at the same time inside the job's one slot (by index modulo the part count, or by
 file), and check that the parts together ran the same number of cases as before. One such test went from about 26 min to 3 min 24 s with the
 same cases. A part that fails must fail the whole job.
+
+## 32. Protect the machine, not the command (check: `runkit memwatch`)
+`runkit-guard --wired-guard` stops the command it started. Five copies of a GPU test started by plain ssh wired almost
+all the memory of a 24 GB machine and it panicked: no guard saw them. One watcher per machine reads the same floors and
+looks at every process, but it may only stop what is yours (executable or working directory under a configured root, no
+default root), because a watcher that can stop anything is a second hazard. Test it with fake memory figures, and let the
+watcher under test see only the test's own processes: then a seeded ownership fault cannot reach a real program.
