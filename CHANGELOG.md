@@ -4,6 +4,7 @@
 
 ### Added
 
+- `ringtrace-query.py --per EVENT`: with `--group`, counts and sums are divided by the records of EVENT in the window (per frame, say); `--hex F,F` prints integer fields in hex.
 - dcap: static samplers are captured and replayed, and a bundle that cannot be faithful is refused; textures and samplers no longer share one id map; `--steady`, `--dump` per candidate, a thread depth for `--synthetic`; the captured program's id is recorded and a library of another one is refused.
 - runkit: job files no longer hold secret values (environment, command lines, lock sidecars, build log, MCP answers); `jobs relaunch` takes them from the caller; new `runkit jobs scrub [--apply]` for the files already written.
 - runkit: a `timing` or `measured` job records every process of the project's folders that is no child of a job (`beside: PID command`), so that it cannot pass as a run alone.

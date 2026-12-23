@@ -32,14 +32,30 @@ rc=0; out=$("${q[@]}" -e lookup_call --after 0x7777 2>&1) || rc=$?
 [ $rc = 4 ] && grep -q "window start #1 missing: VOID" <<<"$out" || fail "--after absent -> exit 4" "$rc $out"
 n=$("${q[@]}" -e lookup_call --after lookup_call --window-s 0 --fields obj 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
 [ "$n" = 1 ] || fail "--window-s 0 keeps only the start" "$n"
-all=$("${q[@]}" -e lookup_call --group caller --agg sum:obj,max:obj 2>/dev/null | sed -n 2p)
-frames=$("${q[@]}" -e lookup_call --group caller --per 0x2 2>&1 >/dev/null | sed -n 's/^# per 0x2: divided by //p')
-[ "${frames:-0}" -gt 1 ] || fail "--per counts the marks" "$frames"
-out=$("${q[@]}" -e lookup_call --group caller --agg sum:obj,max:obj --per 0x2 2>/dev/null | sed -n 2p)
-want=$(awk -v n="$frames" 'BEGIN{OFS="\t"}{print $1, sprintf("%.9g",$2/n), sprintf("%.9g",$3/n), $4}' <<<"$all")
-[ "$out" = "$want" ] || fail "--per divides count and sum, not max" "$out" "$want"
+# --per against numbers counted by hand from make_typed_trace.py: 2 FRAME marks in the whole file, 6 calls from A, 4 from B.
+# per_ok TOOL: the same file, the whole run, a window that starts at the first mark and one that ends before the second.
+per_ok() {
+  local t=($py "$1" "$d/t.rtr.zst" -e lookup_call --group caller --agg sum:obj,max:obj --per 0x2) got
+  got=$("${t[@]}" 2>/dev/null | tail -n +2 | tr '\t\n' '  ')
+  [ "$got" = "0x40001000 3 13 9 0x40002000 2 14.5 10 " ] || { echo "whole run: $got"; return 1; }
+  got=$("${t[@]}" --after 0x2 2>/dev/null | tail -n +2 | tr '\t\n' '  ')
+  [ "$got" = "0x40002000 1.5 12 10 0x40001000 1 8 9 " ] || { echo "from the first mark: $got"; return 1; }
+  got=$("${t[@]}" --after 0x2 --window-s 0.00000004 2>/dev/null | tail -n +2 | sort | tr '\t\n' '  ')
+  [ "$got" = "0x40001000 2 16 9 0x40002000 2 14 8 " ] || { echo "window with one mark: $got"; return 1; }
+}
+out=$(per_ok "$here/ringtrace-query.py") || fail "--per divides count and sum by the marks of the window, not max" "$out"
+# the check itself: a tool that counts one mark too many, or the marks of the whole file, must fail it
+sed 's/^\( *\)print("# per %s: divided by %d"/\1per += 1\n&/' "$here/ringtrace-query.py" > "$d/one-more.py"
+sed 's/(in_window & (r\["id"\]/((r["id"]/' "$here/ringtrace-query.py" > "$d/no-window.py"
+for bad in one-more no-window; do
+  cmp -s "$d/$bad.py" "$here/ringtrace-query.py" && fail "--per control: the fault $bad was not injected"
+  per_ok "$d/$bad.py" >/dev/null && fail "--per control: a wrong count ($bad) passes the check"
+done
 rc=0; out=$("${q[@]}" -e lookup_call --group caller --per 0x7777 2>&1) || rc=$?
 [ $rc = 4 ] && grep -q VOID <<<"$out" || fail "--per absent -> exit 4" "$rc $out"
+if "${q[@]}" -e lookup_call --per 0x2 >/dev/null 2>&1; then fail "--per without --group is refused"; fi
+out=$("${q[@]}" -e lookup_call --group obj --hex obj --where 'obj==10' 2>/dev/null | tail -n 1 | cut -f1)
+[ "$out" = 0xa ] || fail "--hex on a group key" "$out"
 out=$("${q[@]}" -e lookup_call --hex obj --fields obj --where 'obj==10' 2>/dev/null | tail -1)
 [ "$out" = 0xa ] || fail "--hex" "$out"
 if "${q[@]}" -e lookup_call --hex x --limit 1 >/dev/null 2>&1; then fail "--hex on a float is refused"; fi
