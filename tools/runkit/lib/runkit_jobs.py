@@ -1250,7 +1250,7 @@ def _execute(job, foreground, pfx, adm, stop):
                 job.set(idle=None)
     if verdict:
         kill_group(pgid, p, grace)
-        watch.end(False)
+        watch.end("cut")
         say(pfx, verdict[2])
         if outf:
             outf.close()
@@ -1261,7 +1261,7 @@ def _execute(job, foreground, pfx, adm, stop):
     s = p.returncode
     beside.next = 0.0
     beside.look(time.time())
-    watch.end(s == 0)
+    watch.end(sched.how_it_ended(s, stopped=bool(stop["sig"])))
     if outf:
         outf.close()
     if keep:
@@ -1420,11 +1420,12 @@ class Watch(object):
             return why
         return ""
 
-    def end(self, full):
+    def end(self, how):
+        """how: sched.how_it_ended()."""
         if not self.meter.n:
             return              # it ended before it could be measured: nothing is known, nothing is recorded
         settled = self.meter.settle(lambda: self.light()["wired"])
-        run = self.meter.run_record(self.job["id"], full, settled)
+        run = self.meter.run_record(self.job["id"], how == "ok", settled, end=how)
         self.job.set(measured=run)
         try:
             sched.record(self.job["kind"], self.mach, run, sched.settings()["history"])
@@ -1716,6 +1717,8 @@ def answer(r, st, note):
     if st == "running":
         s = "STARTED %s at %s, expected end %s" % (
             me, when(r["started_at"]), when(r["started_at"] + v["expect_s"]) if v.get("expect_s") is not None else "unknown (no complete run of this kind yet)")
+        if v.get("basis", "").startswith("declared, "):
+            s += " (%s)" % v["basis"]
     elif st == "queued":
         s = "WAITING %s since %s: %s; expected start %s" % (me, when(r["queued_at"]), note, when(r.get("expected_start")))
     elif st == "lost":
