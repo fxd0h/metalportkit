@@ -5,9 +5,6 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
 
 # Measure honestly (runkit)
 
-With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is_build_fresh`, `check_switches`, then `run_job`
-(`job_for: timing`) and `check_job`; judge with `did_output_change`, `did_speed_change` or `read_experiment`. The commands below are the same tools by hand.
-
 ## Before a run
 1. Quiet machine: no build, test or copy is running. Use `runkit-heavy-wait` before a measured run, and send builds
    through `runkit-heavy` so they wait for measured runs. `runkit-contention run -- CMD` says CLEAN or CONTENDED;
@@ -47,3 +44,7 @@ With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is
   process group (`runkit-heavy --timeout`), and long jobs run under `runkit-guard`.
 - Mistake: numbers quoted without where they came from. Rule: provenance with every number: live, bench,
   replay or estimate, and n.
+
+## With the MCP server
+With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is_build_fresh`, `check_switches`, then `run_job`
+(`job_for: timing`) and `check_job`; judge with `did_output_change`, `did_speed_change` or `read_experiment`. The commands above are the same tools by hand.

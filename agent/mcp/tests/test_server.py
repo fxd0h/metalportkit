@@ -262,7 +262,7 @@ class T(unittest.TestCase):
         a = self.write("instructions\t200\nload\t60\nspill_store\t20\n", "work", "a.tsv")
         b = self.write("instructions\t180\nload\t60\nspill_store\t0\n", "work", "b.tsv")
         r = self.says(self.idle.call("is_fix_worth_it", before=a, after=b, output_equal_proof="digests", made_by="build:x"), "Yes, keep it", "spill_store 20 to 0")
-        self.says(self.idle.call("is_fix_worth_it", before=b, after=a, output_equal_proof="digests", made_by="build:x"), "No, drop it")
+        self.says(self.idle.call("is_fix_worth_it", before=b, after=a, output_equal_proof="digests", made_by="build:x"), "Not by the counts")
         self.says(self.idle.call("is_fix_worth_it", before=a, after=b), "Not decided", "Missing")
         self.assertTrue(r["coverage"])
 

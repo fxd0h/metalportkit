@@ -533,7 +533,7 @@ def is_fix_worth_it(a):
         for x in a.get(k) or []:
             args += [f, x]
     r = run_json("runkit-verdict", args, ok=(0, 1, 3), fix="each file has lines `kind<TAB>count`; the kinds: runkit-verdict work --kinds")
-    say = {"ACCEPT": "Yes, keep it", "REJECT": "No, drop it", "POTENTIAL": "Promising, but it is only an experiment", "TIME-DECIDES": "The counts cannot decide, a timing must", "NOT-ENOUGH-DATA": "Not decided, something is missing"}
+    say = {"ACCEPT": "Yes, keep it", "REJECT": "No, drop it", "NO-LESS-WORK": "Not by the counts, only a timing can show a gain", "POTENTIAL": "Promising, but it is only an experiment", "TIME-DECIDES": "The counts cannot decide, a timing must", "NOT-ENOUGH-DATA": "Not decided, something is missing"}
     moved = [k for k in r["kinds"] if k.get("change") or k.get("falls_in") or k.get("rises_in")]
     ans = "%s: %s." % (say.get(r["verdict"], r["verdict"]), r["why"])
     if moved:
