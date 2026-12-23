@@ -34,6 +34,8 @@ static id<MTL4ArgumentTable> m4_end_table;
 static id<MTLBuffer> m4_mark;                // word 0 what the GPU wrote last, word 64 what this commit has to write
 static unsigned long m4_no_mark;             // DCAP_TEST_NO_MARK=N: commit N does not write its mark (test of the check)
 static const char *m4_what = "copy";         // what the commit runs, for the error line
+static FILE *m4_log;                         // DCAP_LOG_COMMITS=FILE: number, unix time of commit and of its end, what it ran
+static double m4_now(void) { return [NSDate date].timeIntervalSince1970; }
 static double m4_began;                      // unix time of the first use of the GPU
 #define M4_EX_RESTART 4                      // the GPU did not finish the work, restarted, or nobody can say
 
@@ -108,6 +110,7 @@ static void m4_open(void)
     [queue addResidencySet:rs];
     m4_hz = [dev queryTimestampFrequency];
     if (!m4_hz) m4_die("timestamp frequency is 0", nil);
+    if (getenv("DCAP_LOG_COMMITS") && !(m4_log = fopen(getenv("DCAP_LOG_COMMITS"), "w"))) m4_die("DCAP_LOG_COMMITS cannot be written", nil);
     m4_no_mark = strtoul(getenv("DCAP_TEST_NO_MARK") ?: "0", NULL, 10);
 }
 
@@ -152,10 +155,12 @@ static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeComma
     __block NSError *err = nil; __block double fb_us = 0;
     MTL4CommitOptions *o = [MTL4CommitOptions new];
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { err = f.error; fb_us = (f.GPUEndTime - f.GPUStartTime) * 1e6; dispatch_semaphore_signal(done); }];
+    double sent = m4_now();
     [queue commit:&cb count:1 options:o];
     m4_commits++;
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC))) m4_die("no feedback from the Metal 4 queue in 60 s", nil);
     m4_feedbacks++;
+    if (m4_log) { fprintf(m4_log, "%lu\t%.6f\t%.6f\t%.1f\t%u\t%s\n", m4_commits, sent, m4_now(), fb_us, mark[0], m4_what); fflush(m4_log); }
     if (err || mark[0] != want) {
         char line[256];
         m4_restarts(line, sizeof line);
