@@ -31,7 +31,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=512
+  DECLARED=514
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -800,6 +800,7 @@ if want shlock; then
   # runkit-lock run --shared: many at once, never beside an exclusive one, a waiting exclusive one goes first
   H=$T/shlock; mkdir -p "$H"; L=$B/runkit-lock; K=$H/gpu.lock
   export MPK_RUNKIT_LOCK_POLL_S=0.1 MPK_RUNKIT_LOCK_REAP_S=1
+  unset MPK_RUNKIT_LOCK_META_DIR RUNKIT_LOCK_META_DIR MPK_RUNKIT_LOCK_DIRS RUNKIT_LOCK_DIRS MPK_RUNKIT_LOCK_NEST
   hold() { printf 'echo in-%s >> %s/order; while [ ! -e %s/%s ]; do sleep 0.1; done; echo out-%s >> %s/order' $1 "$H" "$H" $1 $1 "$H"; }
   seen() { local i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && return 1; sleep 0.1; done; }
   take() { local n=$1; shift; "${TAKE:-$L}" run --lock "$K" --wait-max 60 "$@" -- bash -c "$(hold $n)" 2>"$H/$n.err" & eval "P_$n=$!"; }
@@ -812,7 +813,7 @@ if want shlock; then
   "$L" status --lock "$K" | grep -q 'exclusive_waiting_pid='; ok "shared: status says an exclusive one waits" $?
   touch "$H/s1"; seen "$H/order" out-s1; sleep 0.5; ! grep -q in-x "$H/order"; ok "shared: exclusive waits for the second too" $?
   touch "$H/s2"; holds x; ok "shared: then the exclusive runs" $?
-  "$L" status --dir "$H" >"$H/st"; grep -q 'gpu.lock kind=' "$H/st"; ok "shared: --dir names the exclusive holder" $?
+  "$L" status --lock "$K" >"$H/st"; grep -q "gpu.lock kind=\|^  exclusive pid=$P_x " "$H/st"; ok "shared: status names the exclusive holder" $?
   touch "$H/x" "$H/s3"; wait $P_s1 $P_s2 $P_x $P_s3
   eq "shared: order was shared, exclusive, late shared" "$(grep in- "$H/order" | sed -n '3,4p' | tr '\n' ' ')" "in-x in-s3 "
   # the exclusive one gives its place back at its maximum
@@ -843,6 +844,13 @@ if want shlock; then
   "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --shared --wait-max 5 -- true >"$H/n.out" 2>&1 &&
     "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --wait-max 5 -- true >>"$H/n.out" 2>&1
   ok "shared: both kinds inside an exclusive runkit job do not wait for their parent" $?
+  # holder records kept in another directory (MPK_RUNKIT_LOCK_META_DIR)
+  rm -f "$H"/*; export MPK_RUNKIT_LOCK_META_DIR=$H/meta
+  take s1 --shared; take s2 --shared; holds s1 && holds s2; "$L" status --lock "$K" >"$H/st"
+  eq "shared: records elsewhere, status --lock still names both" "$(grep -c '^  shared pid=[0-9]* alive=True' "$H/st")" 2
+  take x; touch "$H/s1" "$H/s2"; holds x; "$L" status --lock "$K" >"$H/st"; grep -q "^  exclusive pid=$P_x " "$H/st"
+  ok "shared: ... and the exclusive holder" $?
+  touch "$H/x"; wait $P_s1 $P_s2 $P_x; unset MPK_RUNKIT_LOCK_META_DIR; rm -rf "$H/meta"
   # injected fault: a shared taker that ignores the gate overtakes the waiting exclusive one, and the order check sees it
   rm -f "$H"/*; mkdir -p "$H/bad"
   sed 's/free = try_flock(gfd, fcntl.LOCK_SH)$/free = True/' "$ROOT/lib/runkit_lock.py" >"$H/bad/runkit_lock.py"

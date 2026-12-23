@@ -666,6 +666,10 @@ def cmd_status(a):
                 line += " exclusive_waiting_pid=%s cmd=%r" % (first.get("pid"), first.get("cmd", "")[:80])
             os.close(fd)
         print(line)
+        x = jload(side(p, ".holder")) if st == "HELD" else None    # not beside the lock under MPK_RUNKIT_LOCK_META_DIR
+        if x and (x["lock"], x["pid"]) not in listed:
+            print("  exclusive pid=%s alive=%s held=%dm kind=%s cmd=%s" % (
+                x["pid"], alive(x["pid"]), (now() - x["start"]) // 60, x["kind"], x["cmd"][:80]))
         for r in shared_records(p):
             if (r["lock"], r["pid"]) not in listed:
                 print("  shared pid=%s alive=%s held=%dm kind=%s cmd=%s" % (
