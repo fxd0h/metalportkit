@@ -55,6 +55,18 @@ static id<MTLBuffer> tlab;
 static NSArray *groups;
 static MTLSize threads;
 static long relocated, unrelocated_heap;
+// Words of the capture that name nothing in it: left as they are they are addresses and ids of a process that is gone, and
+// a program that reads through one can make the kernel restart the GPU. So the bundle is refused, or with --zero-unmapped
+// they are made to name a zero page and a 1 x 1 zero texture.
+static long stale_f0, stale_f1, stale_root;
+static NSMutableArray<NSString *> *stale_ex;
+static int zero_unmapped, keep_unmapped;   // keep: DCAP_TEST_KEEP_UNMAPPED=1, the old words stay (to show what they do; run it alone)
+static id<MTLBuffer> zero_page;
+static id<MTLTexture> zero_tex;
+static void stale(long *count, NSString *where, uint64_t v)
+{
+    if ((*count)++ < 4) [stale_ex addObject:[NSString stringWithFormat:@"%@=0x%llx", where, v]];
+}
 
 static long find(uint64_t a)
 {
@@ -120,9 +132,10 @@ static MTLBlitOption plane_opt(MTLPixelFormat f, NSUInteger plane)
     return MTLBlitOptionNone;
 }
 
-static void run_blit(id<MTLBuffer> staging, void (^body)(id<MTL4ComputeCommandEncoder>))
+// The texture too: load() uploads before the residency set of everything is on the queue, and a copy to a texture that is not resident is a fault.
+static void run_blit(id<MTLBuffer> staging, id<MTLTexture> t, void (^body)(id<MTL4ComputeCommandEncoder>))
 {
-    m4_run(m4_resident(@[staging]), body);
+    m4_run(m4_resident(@[staging, t]), body);
 }
 
 // Uploads `which` (@"before" or @"after") data of root texture i.
@@ -135,13 +148,19 @@ static void tex_upload(long i, NSString *which)
         NSData *d = file(f);
         if (!d) continue;
         id<MTLBuffer> st = [dev newBufferWithBytes:d.bytes length:d.length options:MTLResourceStorageModeShared];
-        run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
+        char what[128];
+        snprintf(what, sizeof what, "upload texture %ld format %lu type %lu level %s slice %s plane %s %sx%sx%s", i, (unsigned long)T[i].t.pixelFormat, (unsigned long)T[i].t.textureType,
+                 [s[@"level"] description].UTF8String, [s[@"slice"] description].UTF8String, [s[@"plane"] description].UTF8String,
+                 [s[@"w"] description].UTF8String, [s[@"h"] description].UTF8String, [s[@"d"] description].UTF8String);
+        m4_what = what;
+        run_blit(st, T[i].t, ^(id<MTL4ComputeCommandEncoder> b) {
             [b copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:[s[@"bytes_per_row"] unsignedLongValue]
                 sourceBytesPerImage:[s[@"bytes_per_image"] unsignedLongValue]
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
                 toTexture:T[i].t destinationSlice:[s[@"slice"] unsignedLongValue] destinationLevel:[s[@"level"] unsignedLongValue]
                 destinationOrigin:MTLOriginMake(0, 0, 0) options:plane_opt(T[i].t.pixelFormat, [s[@"plane"] unsignedLongValue])];
         });
+        m4_what = "copy";
     }
 }
 
@@ -149,7 +168,7 @@ static NSData *tex_read(long i, NSDictionary *s)
 {
     NSUInteger n = [s[@"bytes_per_image"] unsignedLongValue] * [s[@"d"] unsignedLongValue];
     id<MTLBuffer> st = [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
-    run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
+    run_blit(st, T[i].t, ^(id<MTL4ComputeCommandEncoder> b) {
         [b copyFromTexture:T[i].t sourceSlice:[s[@"slice"] unsignedLongValue] sourceLevel:[s[@"level"] unsignedLongValue]
               sourceOrigin:MTLOriginMake(0, 0, 0)
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
@@ -195,7 +214,12 @@ static void relocate_heaps(void)
                 if (!v) continue;
                 NSNumber *m = ridmap[@(v)];
                 if (m) { e[3 * k + f] = m.unsignedLongLongValue; relocated++; continue; }
-                if (f == 0) { int ok; uint64_t r = reloc(v, &ok); if (ok) { e[3 * k] = r; relocated++; } else unrelocated_heap++; }
+                NSString *at = [NSString stringWithFormat:@"%@[%llu].f%d", key, k, f];
+                if (f == 0) {
+                    int ok; uint64_t r = reloc(v, &ok);
+                    if (ok) { e[3 * k] = r; relocated++; continue; }
+                    unrelocated_heap++; stale(&stale_f0, at, v); if (!keep_unmapped) e[3 * k] = [key isEqual:@"heap"] ? zero_page.gpuAddress : 0;
+                } else { stale(&stale_f1, at, v); if (!keep_unmapped) e[3 * k + 1] = [key isEqual:@"heap"] ? zero_tex.gpuResourceID._impl : 0; }
             }
         }
     }
@@ -283,6 +307,13 @@ static void load(void)
         [keep addObject:s];
         ridmap[@(hex(k))] = @(s.gpuResourceID._impl);
     }
+    stale_ex = [NSMutableArray new];
+    zero_page = [dev newBufferWithLength:1 << 24 options:MTLResourceStorageModeShared];
+    memset(zero_page.contents, 0, zero_page.length);
+    MTLTextureDescriptor *zd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
+    zd.storageMode = MTLStorageModeShared; zd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    zero_tex = [dev newTextureWithDescriptor:zd];
+    [zero_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&(uint32_t){0} bytesPerRow:4];
     relocate_heaps();
     if (relocate_data_v) {
         uint64_t lo = ~0ull, hi = 0;
@@ -307,7 +338,20 @@ static void load(void)
     for (NSUInteger o = 0; o + 8 <= tl8.length; o += 8) {
         uint64_t v; memcpy(&v, (uint8_t *)tl8.mutableBytes + o, 8);
         int ok; uint64_t r = reloc(v, &ok);
-        if (ok) { memcpy((uint8_t *)tl8.mutableBytes + o, &r, 8); relocated++; }
+        if (ok) { memcpy((uint8_t *)tl8.mutableBytes + o, &r, 8); relocated++; continue; }
+        // Root words are pointers and constants alike: one inside the span of the captured buffers is taken for a pointer.
+        uint64_t lo = ~0ull, hi = 0;
+        for (long i = 0; i < nB; i++) { lo = MIN(lo, B[i].gpu); hi = MAX(hi, B[i].gpu + B[i].len); }
+        if (v < lo || v >= hi) continue;
+        stale(&stale_root, [NSString stringWithFormat:@"root+%lu", (unsigned long)o], v);
+        if (keep_unmapped) continue;
+        uint64_t zp = zero_page.gpuAddress;
+        memcpy((uint8_t *)tl8.mutableBytes + o, &zp, 8);
+    }
+    if (stale_f0 + stale_f1 + stale_root) {
+        fprintf(stderr, "unmapped\theap addresses %ld, texture ids %ld, root pointers %ld that name nothing in the capture (%s): %s\n", stale_f0, stale_f1,
+                stale_root, [stale_ex componentsJoinedByString:@", "].UTF8String, keep_unmapped ? "KEPT as they are (test)" : zero_unmapped ? "they name zeros now" : "refused; --zero-unmapped makes them name zeros");
+        if (!zero_unmapped && !keep_unmapped) exit(3);
     }
     tlab = [dev newBufferWithBytes:tl8.bytes length:MAX(16u, tl8.length) options:MTLResourceStorageModeShared];
     // The heaps were relocated in place: their relocated form is the reset state from now on.
@@ -327,7 +371,7 @@ static void load(void)
     rd.initialCapacity = (NSUInteger)(nB + nT + 4);
     id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:rd error:nil];
     for (long i = 0; i < nB; i++) [rs addAllocation:B[i].b];
-    [rs addAllocation:tlab];
+    [rs addAllocation:tlab]; [rs addAllocation:zero_page]; [rs addAllocation:zero_tex];
     for (long i = 0; i < nT; i++) if ([T[i].e[@"parent"] longValue] < 0 && !T[i].e[@"buffer"]) [rs addAllocation:T[i].t];
     [rs commit];
     [rs requestResidency];
@@ -394,9 +438,11 @@ static id<MTLComputePipelineState> reference(void)
 // `times`: the whole dispatch that often in one encoder, with nothing between the copies, as many small dispatches of one
 // pass overlap. For timing a dispatch too short to time; every copy writes the same values.
 static int times = 1;
+static int skip_program;   // DCAP_TEST_NO_PROGRAM=1: everything but the dispatches (does the fault need the program?)
 static double run(id<MTLComputePipelineState> p)
 {
-    return m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) {
+    m4_what = "the dispatch";
+    double us = m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) {
         long hi = [M[@"dispatch"][@"heap"] longValue], si = [M[@"dispatch"][@"sampler_heap"] longValue];
         m4_bind(c, p, hi >= 0 ? B[hi].b.gpuAddress : 0, si >= 0 ? B[si].b.gpuAddress : 0, tlab.gpuAddress);
         int any = 0;
@@ -404,16 +450,23 @@ static double run(id<MTLComputePipelineState> p)
             MTLSize s = MTLSizeMake([g[0] unsignedLongValue], [g[1] unsignedLongValue], [g[2] unsignedLongValue]);
             if (!s.width || !s.height || !s.depth) continue;
             if (any++ && times == 1) m4_order(c);
+            if (skip_program) continue;
             [c dispatchThreadgroups:s threadsPerThreadgroup:threads];
             m4_dispatches++;
         }
     });
+    m4_what = "copy";
+    return us;
 }
 
 // Restores inputs: dirty buffer pages and writable textures.
 static void reset(void)
 {
     buf_reset(0);
+    if (stale_f0 + stale_f1 + stale_root) {
+        memset(zero_page.contents, 0, zero_page.length);
+        [zero_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&(uint32_t){0} bytesPerRow:4];
+    }
     for (long i = 0; i < nT; i++)
         if ([T[i].e[@"parent"] longValue] < 0 && !T[i].e[@"buffer"] && [T[i].e[@"writable"] boolValue]) tex_upload(i, @"before");
 }
@@ -576,8 +629,17 @@ static double median(NSMutableArray<NSNumber *> *v, double q)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        if (argc > 1 && !strcmp(argv[1], "--synthetic")) { m4_open(); return synthetic(argc, argv); }
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc > 1 && !strcmp(argv[1], "--synthetic")) {
+            // Its rows are held back until the GPU is known to have run through.
+            char *text = NULL; size_t len = 0;
+            sy_out = open_memstream(&text, &len);
+            m4_open(); m4_what = "synthetic dispatch";
+            int r = synthetic(argc, argv);
+            if (m4_commits) m4_ran_through();
+            fclose(sy_out); fwrite(text, 1, len, stdout);
+            return r;
+        }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave]] [--zero-unmapped] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
         NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
@@ -594,6 +656,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--time")) timing = 1;
             else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = MAX(1, atoi(argv[++i]));
+            else if (!strcmp(argv[i], "--zero-unmapped")) zero_unmapped = 1;
             else if (!strcmp(argv[i], "--relocate-data")) relocate_data_v = 1;
             else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--gfx10-oracle")) oracle = 1;
@@ -607,11 +670,15 @@ int main(int argc, char **argv)
             return 3;
         }
         if (n < 1) n = 1;
+        keep_unmapped = getenv("DCAP_TEST_KEEP_UNMAPPED") != NULL;
+        skip_program = getenv("DCAP_TEST_NO_PROGRAM") != NULL;
         m4_open();
         load();
         NSMutableDictionary *rep = [@{ @"bundle": bundle, @"device": dev.name, @"label": M[@"label"] ?: @"", @"fnv": M[@"fnv"] ?: @"",
                                        @"relocated_words": @(relocated), @"heap_f0_not_relocated": @(unrelocated_heap),
-                                       @"capture_unmapped": M[@"unmapped"] ?: @{} } mutableCopy];
+                                       @"capture_unmapped": M[@"unmapped"] ?: @{},
+                                       @"unmapped": @{ @"heap_f0": @(stale_f0), @"heap_f1": @(stale_f1), @"root": @(stale_root), @"examples": stale_ex,
+                                                         @"read_as": keep_unmapped ? @"kept" : stale_f0 + stale_f1 + stale_root ? @"zeros" : @"none" } } mutableCopy];
         id<MTLComputePipelineState> ref = reference();
         NSMutableArray<id<MTLComputePipelineState>> *cands = [NSMutableArray new];
         if (early_entry && variants.count && !variants[0][@"entry"]) variants[0][@"entry"] = early_entry;
@@ -702,6 +769,8 @@ int main(int argc, char **argv)
         }
         rep[@"queue"] = @{ @"api": @"MTL4", @"class": NSStringFromClass([(id)queue class]), @"commits": @(m4_commits), @"feedback": @(m4_feedbacks) };
         m4_proof(stderr);
+        m4_ran_through();
+        rep[@"gpu_restarts"] = @0;
         rep[@"result"] = rc == 0 ? (cands.count ? @"EQUAL" : eq ? @"MATCH" : @"MATCH-WRITES") : @"MISMATCH";
         NSData *out = [NSJSONSerialization dataWithJSONObject:rep options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
         fwrite(out.bytes, 1, out.length, stdout); printf("\n");

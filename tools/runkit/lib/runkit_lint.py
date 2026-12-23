@@ -19,6 +19,8 @@ Rules (suppress one line with a trailing `# runkit-lint: ok`):
   RK005 error  `case` inside `$( )` with a pattern not written as `(pattern)`
   RK006 error  `find /` (without -maxdepth 0..2)
   RK007 error  lsof with neither -p nor a time limit in front of it (`timeout N lsof ...`)
+  RK008 error  a wrapper (nice, env, nohup, timeout, lockf, runkit run --) in front of $* or $@ in an ssh command: the
+               remote shell splits the text again, so only its first simple command runs under the wrapper
 """
 import os, re, sys
 
@@ -40,6 +42,52 @@ LSOF = re.compile(COMMAND + r"lsof\b(?P<args>[^;|&)`]*)")
 # RK004: a pgrep -f used as a yes/no "is it running" test (if / ! / && / || / >/dev/null), not a pid listing piped on.
 LIVENESS = re.compile(r"(\bif\s+!?\s*|\bwhile\s+!?\s*|\buntil\s+!?\s*|!\s*|&&\s*|\|\|\s*|\{\s*)$")
 LIVENESS_AFTER = re.compile(r"^[^|]*?(&&|\|\||;\s*then|\}\s*)")
+
+
+# RK008: `ssh HOST "... nice $*"` hands the remote shell plain text: what follows the first `;` or `&&` of $* runs outside
+# the wrapper (and outside a lock that wraps it). Only a wrapper directly in front of the arguments is flagged; a remote
+# command that is the arguments alone (`ssh HOST "$*"`) is meant to be shell text.
+SSH = re.compile(r"""(?:^|[;&|(){]|\bthen\b|\bdo\b|\belse\b)\s*(?:exec\s+)?(?:"?/[\w./-]*/)?ssh\b""")
+WRAPPED = re.compile(r"""(?<![\w-])(?:nice(?:\s+-n\s*\d+)?|nohup|env(?:\s+[A-Za-z_]\w*=[^\s;&|]*)*|timeout\s+\d+[smhd]?"""
+                     r"""|lockf(?:\s+-\w+(?:\s+\d+)?)*\s+[^\s;&|]+|runkit\s+run\b[^;&|\n]*?\s--)\s+(?:\\?")?(?<!\\)\$(?:[*@]|\{[*@]\})""")
+
+
+def unquoted_remote(text):
+    """-> line numbers of ssh commands with a wrapper in front of the local $* or $@."""
+    found, cmd, first = [], [], 0
+    for n, raw in enumerate(text.splitlines() + [""], 1):
+        if not cmd and raw.lstrip().startswith("#"):
+            continue
+        first = first or n
+        cmd.append(raw)
+        if raw.endswith("\\"):
+            continue
+        whole, at = " ".join(x[:-1] if x.endswith("\\") else x for x in cmd), first
+        ok, cmd, first = any("runkit-lint: ok" in x for x in cmd), [], 0
+        if ok or "ssh" not in whole:
+            continue
+        for m in SSH.finditer(blank_quotes(whole.replace('\\"', "__").replace("\\'", "__"))):
+            # walk the ssh command to its end, noting what sits inside '...' (there $@ is the remote shell's own)
+            q, i, single = None, m.end(), set()
+            while i < len(whole):
+                c = whole[i]
+                if c == "\\" and q != "'":
+                    i += 2
+                    continue
+                if q:
+                    if q == "'":
+                        single.add(i)
+                    if c == q:
+                        q = None
+                elif c in "'\"":
+                    q = c
+                elif c in ";|&\n":
+                    break
+                i += 1
+            if any(w.end() - 1 not in single for w in WRAPPED.finditer(whole, m.end(), i)):
+                found.append(at)
+                break
+    return found
 
 
 def is_shell(path):
@@ -250,6 +298,10 @@ def lint_text(text):
         if "runkit-lint: ok" not in lines[n - 1]:
             found.append((n, "error", "RK005", "`case` inside $( ) with a pattern written without its opening \"(\": bash 3.2 "
                           "(the /bin/bash of a Mac) ends the $( ) at that \")\", and `bash -n` does not say so. Write (pattern)."))
+    for n in unquoted_remote(text):
+        found.append((n, "error", "RK008", "a wrapper in front of $*/$@ in an ssh command: the remote shell splits the text "
+                      "again, so whatever follows the first `;` or `&&` runs outside it. Send one quoted word (`printf %q`, "
+                      "or the script on stdin)."))
     return sorted(found)
 
 

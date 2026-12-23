@@ -94,3 +94,70 @@ fn typed_events_collect_and_query() {
     let rows = q(&["-e", "demo_call", "--fields", "frame,_frame", "--csv"]);
     assert!(rows.lines().skip(1).all(|l| { let (a, b) = l.split_once(',').unwrap(); a == b }), "{rows}");
 }
+
+/// An object whose creator is `pid`: what a helper that shares the producer's environment leaves behind.
+fn stale_object(shm: &str, pid: u32) {
+    let map = ringtrace::create(shm, 16).unwrap();
+    // SAFETY: the test owns the object; a plain header field, no producer yet.
+    unsafe { (*(map.base as *mut ringtrace::Header)).pid = pid };
+    map.unmap();
+}
+
+#[test]
+fn a_helper_that_made_the_object_and_left_does_not_end_the_collection() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let out = dir.join(format!("e2e-stale-{}.rtr.zst", std::process::id()));
+    let shm = format!("rt-e2e-s-{}", std::process::id());
+    let mut helper = Command::new("sleep").arg("30").spawn().unwrap();
+    stale_object(&shm, helper.id());
+    let collect = Command::new(env!("CARGO_BIN_EXE_ringtrace-collect"))
+        .args(["--shm", &shm, "--out", out.to_str().unwrap(), "--wait-secs", "20", "--stale-secs", "20"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500)); // the collector has seen the helper alive
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500)); // and now gone, with nothing produced
+    let demo = Command::new(env!("CARGO_BIN_EXE_ringtrace-bench"))
+        .args(["demo", "--shm", &shm, "--frames", "10", "--per-frame", "100", "--threads", "1"])
+        .output()
+        .unwrap();
+    assert!(demo.status.success());
+    let collected = collect.wait_with_output().unwrap();
+    assert!(collected.status.success());
+    let line = String::from_utf8_lossy(&collected.stdout).to_string();
+    assert!(line.contains("events=1010 "), "collector: {line}");
+}
+
+#[test]
+fn the_collector_gives_up_on_a_dead_creator_and_answers_a_signal() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let out = dir.join(format!("e2e-gone-{}.rtr.zst", std::process::id()));
+    let shm = format!("rt-e2e-g-{}", std::process::id());
+    let start = |shm: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ringtrace-collect"))
+            .args(["--shm", shm, "--out", out.to_str().unwrap(), "--wait-secs", "60"])
+            .args(extra)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut helper = Command::new("sleep").arg("30").spawn().unwrap();
+    stale_object(&shm, helper.id());
+    let began = std::time::Instant::now();
+    let collect = start(&shm, &["--stale-secs", "1"]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert!(collect.wait_with_output().unwrap().status.success());
+    assert!(began.elapsed().as_secs() < 20);
+    ringtrace::unlink(&shm);
+    // no object at all: SIGTERM ends the wait
+    let mut waiting = start(&format!("{shm}-none"), &[]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let began = std::time::Instant::now();
+    assert!(Command::new("kill").args(["-TERM", &waiting.id().to_string()]).status().unwrap().success());
+    assert_eq!(waiting.wait().unwrap().code(), Some(130));
+    assert!(began.elapsed().as_secs() < 10);
+}

@@ -23,6 +23,8 @@ pub(crate) const CTL: usize = 384;
 pub const PUB: u64 = 64;
 pub(crate) const ST_READY: u32 = 1;
 pub(crate) const ST_CLOSED: u32 = 2;
+/// One producer is taking over (or replacing) an object whose creator is gone: the others wait.
+const ST_CLAIMED: u32 = 3;
 
 #[repr(C, align(128))]
 pub struct Header {
@@ -73,6 +75,12 @@ unsafe impl Send for Map {}
 unsafe impl Sync for Map {}
 
 impl Map {
+    /// Gives the mapping back. A `Map` is not unmapped when it is dropped (a producer keeps its own for good), so whoever
+    /// attaches again and again calls this. Nothing may use `base` afterwards.
+    pub fn unmap(self) {
+        // SAFETY: a live mapping of `len` bytes, and `self` is gone after this.
+        unsafe { libc::munmap(self.base as *mut libc::c_void, self.len) };
+    }
     pub fn header(&self) -> &Header {
         // SAFETY: base is a live mapping of at least HDR bytes laid out as Header.
         unsafe { &*(self.base as *const Header) }
@@ -144,8 +152,74 @@ pub fn total_len(cap_log2: u32) -> usize {
     HDR + MAX_RINGS * (CTL + (REC << cap_log2))
 }
 
+/// Whether `pid` names no live process.
+fn pid_dead(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing.
+    pid != 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Take the right to act on a stale object last seen in `state` with creator `owner`. True for one caller only: the swap of
+/// `state` shuts out whoever is there at the same moment, the second look at `pid` whoever comes after the winner is done.
+fn claim(h: &Header, state: u32, owner: u32) -> bool {
+    if h.state.compare_exchange(state, ST_CLAIMED, AcqRel, Acquire).is_err() {
+        return false;
+    }
+    // SAFETY: volatile, a field another process may have written before we held the claim.
+    if unsafe { std::ptr::read_volatile(&h.pid) } != owner {
+        h.state.store(state, Release);
+        return false;
+    }
+    true
+}
+
+/// What `create` does about an object whose creator is gone, so that only ONE of the producers that start at the same moment
+/// acts on it: the right to act is taken by a compare-and-swap of `state`, and the others wait until it is done. Then they
+/// use the winner's object like any second producer. A claimer that dies in between is not waited for longer than a second.
+fn take_over_stale(name: &str, cap_log2: u32) -> Option<()> {
+    for _ in 0..1000 {
+        let old = attach(name).ok()?;
+        let h = old.header();
+        let state = h.state.load(Acquire);
+        if state == ST_CLAIMED {
+            old.unmap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        }
+        let owner = h.pid;
+        if owner == std::process::id() || !pid_dead(owner) {
+            old.unmap();
+            return None;
+        }
+        if !claim(h, state, owner) {
+            old.unmap();
+            continue;
+        }
+        if h.next_ring.load(Acquire) == 0 && h.cap_log2 == cap_log2 && old.len >= total_len(cap_log2) {
+            // SAFETY: nobody produces into it (its creator is gone, no ring registered) and we hold the claim.
+            unsafe {
+                let hp = old.base as *mut Header;
+                (*hp).start_ticks = crate::clock::ticks();
+                (*hp).pid = std::process::id();
+                (*hp).meta_len.store(0, Release);
+                (*hp).state.store(ST_READY, Release);
+            }
+        } else {
+            unlink(name); // the state stays claimed: whoever still looks at this object waits and then sees the new one
+        }
+        old.unmap();
+        return Some(());
+    }
+    unlink(name);
+    None
+}
+
 /// Create the object (or reuse an uninitialised one) and write the header.
+///
+/// An object left by a process that is gone is not reused as is: if it never produced (no ring registered: a
+/// short-lived helper that shared the environment) this process takes it over (its pid, clock base and an empty meta
+/// area, so an attached collector keeps following it); if it holds a dead run's rings it is unlinked and made afresh.
 pub fn create(name: &str, cap_log2: u32) -> io::Result<Map> {
+    take_over_stale(name, cap_log2);
     let len = total_len(cap_log2);
     let fd = open_obj(name, true)?;
     // SAFETY: zeroed stat is a valid out struct.
@@ -156,9 +230,14 @@ pub fn create(name: &str, cap_log2: u32) -> io::Result<Map> {
     // SAFETY: fd valid.
     if st.st_size == 0 && unsafe { libc::ftruncate(fd, len as libc::off_t) } != 0 {
         let e = io::Error::last_os_error();
+        // SAFETY: fd and st valid.
+        if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_size as usize >= len {
+            // another producer sized it between our two calls
+        } else {
         // SAFETY: fd valid.
         unsafe { libc::close(fd) };
         return Err(e);
+        }
     }
     let base = map_fd(fd, len);
     // SAFETY: fd valid; the mapping keeps the object alive.
@@ -254,4 +333,35 @@ pub fn decode(rec: &[u8]) -> (u64, u32, u16, u16, u64, u64) {
     let w = |o: usize| u64::from_le_bytes(rec[o..o + 8].try_into().unwrap());
     let w1 = w(8);
     (w(0), w1 as u32, (w1 >> 32) as u16, (w1 >> 48) as u16, w(16), w(24))
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn one_of_many_takes_a_stale_object() {
+        for _ in 0..200 {
+            // SAFETY: all-zero bytes are a valid Header.
+            let mut h: Box<Header> = Box::new(unsafe { std::mem::zeroed() });
+            h.pid = 7;
+            h.state.store(ST_READY, Release);
+            let go = std::sync::Barrier::new(4);
+            let won: usize = std::thread::scope(|sc| {
+                let all: Vec<_> = (0..4).map(|_| sc.spawn(|| { go.wait(); claim(&h, ST_READY, 7) as usize })).collect();
+                all.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(won, 1);
+        }
+    }
+
+    #[test]
+    fn a_late_claim_leaves_the_new_owner_alone() {
+        // SAFETY: as above.
+        let mut h: Box<Header> = Box::new(unsafe { std::mem::zeroed() });
+        h.pid = 8; // taken over since the caller read pid 7
+        h.state.store(ST_READY, Release);
+        assert!(!claim(&h, ST_READY, 7));
+        assert_eq!(h.state.load(Acquire), ST_READY);
+    }
 }

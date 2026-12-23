@@ -4,6 +4,15 @@
 
 ### Added
 
+- runkit: a `timing` or `measured` job records every process of the project's folders that is no child of a job (`beside: PID command`), so that it cannot pass as a run alone.
+- runkit doctor --scripts: RK008, a wrapper (nice, env, nohup, timeout, lockf, runkit run) in front of `$*`/`$@` in an ssh command, where the remote shell lets everything after the first `;` run outside it.
+- ringtrace: producers that start at the same moment on one stale object no longer both take it over: the claim is a compare-and-swap of the header state, the others wait and then share the winner's object. Two that create a fresh object together no longer fail on its size.
+- `ringtrace-collect`: `--stale-secs` (an object left by a process that produced nothing is waited out and taken over),
+  `--flush-ms` (a live reader sees data), and SIGTERM/SIGINT finish the file.
+- `runkit-critpath stretches`: when few threads of a pool run, how much of that time is no core, a wake on its way, or no
+  work given.
+- dcap-replay: an end mark behind every commit and the kernel's GPU restarts over the run; a run that the GPU did not finish exits 4 with no
+  report. Heap entries and root pointers that name nothing in the capture are refused, or read as zeros with `--zero-unmapped`.
 - runkit: GPU restarts while a job ran, from the macOS kernel log: `gpu_restarts=N by=NAME` in the record, the end line and
   `runkit jobs`; a `measured`/`timing` job with any is VOID (exit 79), others get a warning.
 - runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
@@ -15,6 +24,9 @@
 
 ### Fixed
 
+- runkit `--drain-max`: standing aside is not endless. After `[jobs] drain_patience_s` (1200 s) the job holds the queue until
+  the running jobs end, says so in `runkit jobs`, and lets through only slot jobs that end before them.
+- dcap: `unmapped.root_pointers` counted the root pointers that WERE found; it is gone from the manifest.
 - runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
   long), and several jobs that run alone share one drain and run one after the other. It no longer closes the queue for a
   running job whose cap is longer than the limit when nothing shorter is known about it.

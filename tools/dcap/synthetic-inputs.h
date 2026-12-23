@@ -6,6 +6,7 @@
 //   --threads X,Y  --groups X,Y  --repeat K (dispatches per command buffer)  --serial (a barrier between them)
 //   --n N (rounds, A B C A B C; 0 = compare only)  --seed S  --texture WxH:rgba32f|rgba16f  --block B (B x B equal texels)
 //   --user-dwords D (random words at the head of the top-level buffer; a buffer address and the sampler table follow)
+//   --special P (one float in P, in the buffer and in the textures, is a NaN, +Inf, -Inf, -0 or a denormal; default 0 = none)
 //   --dump F (the reference's output bytes: textures in order, then the buffer)
 #pragma once
 #include <math.h>
@@ -13,14 +14,21 @@
 #define SY_NT 48
 #define SY_W 256
 typedef struct { uint64_t va, tex, meta; } sy_entry;
+static FILE *sy_out;   // the rows, printed at the end
 static uint32_t sy_rng;
 static uint32_t sy_next(void) { sy_rng ^= sy_rng << 13; sy_rng ^= sy_rng >> 17; sy_rng ^= sy_rng << 5; return sy_rng; }
 static int sy_cmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+static float sy_special(float f, int every)
+{
+    if (!every || sy_next() % (uint32_t)every) return f;
+    static const uint32_t v[] = {0x7fc00000u, 0x7f800000u, 0xff800000u, 0x80000000u, 0x00000400u, 0xffc00001u};
+    uint32_t u = v[sy_next() % 6]; memcpy(&f, &u, 4); return f;
+}
 static float sy_ch(const uint8_t *p, size_t j, int half) { return half ? (float)((const __fp16 *)p)[j] : ((const float *)p)[j]; }
 
 static int synthetic(int argc, char **argv)
 {
-    int tx = 8, ty = 4, gx = 1, gy = 1, K = 1, N = 20, seed = 1, serial = 0, bk = 1, ud = 8, w = SY_W, h = SY_W, half = 0, m = 0;
+    int tx = 8, ty = 4, gx = 1, gy = 1, K = 1, N = 20, seed = 1, serial = 0, bk = 1, ud = 8, w = SY_W, h = SY_W, half = 0, m = 0, special = 0;
     const char *dump = NULL; char *spec[32];
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : ""; char f[16] = ""; int ok = 1;
@@ -34,6 +42,7 @@ static int synthetic(int argc, char **argv)
         else if (!strcmp(a, "--block")) ok = (bk = atoi(v)) > 0;
         else if (!strcmp(a, "--user-dwords")) ok = sscanf(v, "%d", &ud) == 1 && ud >= 0 && ud <= 512 && ud % 2 == 0;
         else if (!strcmp(a, "--texture")) { ok = sscanf(v, "%dx%d:%15s", &w, &h, f) == 3 && w > 0 && h > 0 && (!strcmp(f, "rgba32f") || !strcmp(f, "rgba16f")); half = !strcmp(f, "rgba16f"); }
+        else if (!strcmp(a, "--special")) ok = sscanf(v, "%d", &special) == 1 && special >= 0;
         else if (!strcmp(a, "--dump")) dump = v;
         else ok = 0;
         if (!ok) { fprintf(stderr, "dcap-replay: error: bad argument %s %s\n", a, v); return 1; }
@@ -46,7 +55,7 @@ static int synthetic(int argc, char **argv)
                   sh = [dev newBufferWithLength:4096 * 24 options:0], top = [dev newBufferWithLength:4096 options:0];
     // Half of the words are small integers (indices, counts), half are floats in (0, 2): what constant blocks hold.
     uint32_t *b0 = malloc(BN); sy_rng = seed * 7919 + 1;
-    for (size_t i = 0; i < BN / 4; i++) { uint32_t r = sy_next(); if (r & 1) { float f = (r >> 8) / 8388608.0f + 1e-3f; memcpy(&b0[i], &f, 4); } else b0[i] = r >> 26; }
+    for (size_t i = 0; i < BN / 4; i++) { uint32_t r = sy_next(); if (r & 1) { float f = (r >> 8) / 8388608.0f + 1e-3f; f = sy_special(f, special); memcpy(&b0[i], &f, 4); } else b0[i] = r >> 26; }
     uint32_t *t = top.contents;
     for (int i = 0; i < ud; i++) t[i] = sy_next() & 63;
     ((uint64_t *)(t + ud))[0] = buf.gpuAddress; ((uint64_t *)(t + ud))[1] = sh.gpuAddress;
@@ -58,7 +67,7 @@ static int synthetic(int argc, char **argv)
     for (int i = 0; i < 4096; i++) se[i] = (sy_entry){smp.gpuResourceID._impl, 0, 0};
     // 256 x 256 noise per texture, repeated over the texture.
     float *noise = malloc((size_t)SY_W * SY_W * 16 * SY_NT); uint8_t *init = malloc(all), *o0 = malloc(all), *o1 = malloc(all); sy_rng = 12345;
-    for (size_t i = 0; i < (size_t)SY_W * SY_W * 4 * SY_NT; i++) noise[i] = (sy_next() >> 8) / 16777216.0f * ((i / (SY_W * SY_W * 4)) % 3 == 0 ? 4.0f : 1.0f);
+    for (size_t i = 0; i < (size_t)SY_W * SY_W * 4 * SY_NT; i++) noise[i] = (sy_next() >> 8) / 16777216.0f * ((i / (SY_W * SY_W * 4)) % 3 == 0 ? 4.0f : 1.0f), noise[i] = sy_special(noise[i], special);
     for (int i = 0; i < SY_NT; i++) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 4; c++) {
         float f = noise[((size_t)i * SY_W * SY_W + (size_t)((y / bk) % SY_W) * SY_W + (x / bk) % SY_W) * 4 + c]; uint8_t *p = init + i * TB + y * row + x * px;
         if (half) ((__fp16 *)p)[c] = f; else ((float *)p)[c] = f; }
@@ -118,7 +127,7 @@ static int synthetic(int argc, char **argv)
         for (size_t j = 0; j < BN; j++) bd += ob[j] != now[j];
         qsort(d, nd, 8, sy_cmp);
         if (tdiff || bd) rc = 2;
-        printf("out\t%-12s\ttexels_written=%zu\ttexels_differ=%zu\tbuffer_bytes_differ=%zu\twritten=%zu\tdiffer=%zu\tnan_or_inf_mismatch=%zu\trel_p50=%.2e\trel_p99=%.2e\trel_max=%.2e\trel_mean=%.2e\n",
+        fprintf(sy_out, "out\t%-12s\ttexels_written=%zu\ttexels_differ=%zu\tbuffer_bytes_differ=%zu\twritten=%zu\tdiffer=%zu\tnan_or_inf_mismatch=%zu\trel_p50=%.2e\trel_p99=%.2e\trel_max=%.2e\trel_mean=%.2e\n",
                nm[i], tw, tdiff, bd, wr, bad, nan, nd ? d[nd / 2] : 0, nd ? d[(size_t)(nd * .99)] : 0, mx, nd ? sum / nd : 0);
     }
     if (N) {
@@ -129,9 +138,9 @@ static int synthetic(int argc, char **argv)
         for (int i = 0; i < m; i++) {
             qsort(v[i], N, 8, sy_cmp); qsort(fb[i], N, 8, sy_cmp);
             if (!i) base = v[0][N / 2];
-            printf("time\tK=%d\tn=%d\t%-12s\tmedian_us=%.1f\tp10=%.1f\tp90=%.1f\tfeedback_us=%.1f\tratio=%.3f\n", K, N, nm[i], v[i][N / 2], v[i][N / 10], v[i][N * 9 / 10], fb[i][N / 2], v[i][N / 2] / base);
+            fprintf(sy_out, "time\tK=%d\tn=%d\t%-12s\tmedian_us=%.1f\tp10=%.1f\tp90=%.1f\tfeedback_us=%.1f\tratio=%.3f\n", K, N, nm[i], v[i][N / 2], v[i][N / 10], v[i][N * 9 / 10], fb[i][N / 2], v[i][N / 2] / base);
         }
     }
-    m4_proof(stdout);
+    m4_proof(sy_out);
     return rc;
 }

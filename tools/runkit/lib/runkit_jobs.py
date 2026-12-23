@@ -170,7 +170,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0,   # asides: the next drain is 2^asides longer
+        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark")),
@@ -415,6 +415,8 @@ class Admission(object):
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
                 continue
+            if r.get("holds") and j["slots"] and can_backfill(j, r):
+                continue
             if (r.get("fit") and not r.get("exclusive") and not j["fit"]) or self.not_asking(r):
                 continue            # it takes no lock of ours, or waits for its own memory
             if classify(r, reap=False)[0] == "queued":
@@ -422,7 +424,7 @@ class Admission(object):
                 break
         return self.pri_val
 
-    def queue_place(self):
+    def queue_place(self, holder=None):
         """A slot job's place among the waiting jobs of its class -> (place from 1, how many, id of the one before it).
         Tokens go in order of priority, then arrival. A waiter that died or stopped beating does not count. A job started
         from inside a running job of the class does not queue: the ones before it may be waiting for that very job."""
@@ -434,7 +436,8 @@ class Admission(object):
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
         same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
                 and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
-        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)), key=key)
+        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)
+                        and not (holder and not can_backfill(r, holder))), key=key)     # those wait behind the holder
         return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
 
     def _beaten(self):
@@ -527,8 +530,9 @@ class Admission(object):
 
     def stand_aside(self):
         """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside.
-        It never closes the queue while a running job may go on for longer than its limit. Its turn is sure: every drain
-        it gives up, and every time the jobs it waited for are replaced by new long ones, doubles the limit."""
+        It does not close the queue while a running job may go on for longer than its limit; every drain it gives up, and
+        every time the jobs it waited for are replaced by new long ones, doubles the limit. Standing aside is not for ever:
+        after patience_s() it holds the queue until the running jobs end, and only jobs that end before them still start."""
         j, t = self.job, now()
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside")]
@@ -550,6 +554,16 @@ class Admission(object):
         if alone:
             if a or j["held_since"]:
                 j.set(aside=None, held_since=None)
+            return ""
+        if not j["asking_since"]:
+            j.set(asking_since=t)
+        since = min(r.get("asking_since") or t for r in group)
+        if patience_s() and t - since >= patience_s():
+            if not j["holds"]:
+                rest = dict((r["id"], drain_rest(r, t)) for r in held)
+                j.set(holds=dict(since=t, waited=round(t - since), ids=sorted(rest),
+                                 until=t + max([v for v in rest.values() if v is not None] or [0])), aside=None,
+                      held_since=None)
             return ""
         n = max(r.get("asides") or 0 for r in group)
         if n != j["asides"]:
@@ -610,6 +624,10 @@ class Admission(object):
             if j["drain_max"] and not j["held_since"]:
                 j.set(held_since=now())
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX):
+                h = j["holds"]
+                if h:
+                    return ("holds the queue until the running jobs end (it stood aside for %d s, over the patience of "
+                            "%g s); only jobs that end before them still start" % (h["waited"], patience_s()))
                 return "the heavy lock is busy (slot jobs draining or another exclusive job running)"
             why = self._beaten()
             self._drop("gate")
@@ -617,15 +635,18 @@ class Admission(object):
         need = j["min_free_mb"]
         if need and free_mb() < need:
             return "free RAM below the gate (%d MB needed)" % need
+        holder = None
         if not self._flock("gate", self.gate, fcntl.LOCK_SH):
-            return "an exclusive job is waiting for the slots to drain"
+            holder = holder_of_queue()
+            if not (holder and can_backfill(j, holder)):
+                return "an exclusive job is waiting for the slots to drain"
         if not self._flock("heavy", self.lock, fcntl.LOCK_SH):
             self._drop("gate")
             return "an exclusive job is running"
         self._drop("gate")
         os.makedirs(self.slotdir, exist_ok=True)
         cls = re.sub(r"[^A-Za-z0-9_.-]", "_", j["class"])
-        place, queued, before = self.queue_place()
+        place, queued, before = self.queue_place(holder)
         if place == 1:
             for i in range(j["slots"]):
                 if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
@@ -707,6 +728,31 @@ def drain_rest(r, t):
     if not left and r.get("cap_s"):
         return max(0.0, r["started_at"] + r["cap_s"] - t)
     return left
+
+
+def patience_s():
+    """How long a job with --drain-max stands aside before it holds the queue whatever still runs. 0 = never."""
+    return float(conf("jobs", "drain_patience_s", 1200.0))
+
+
+def can_backfill(job, holder):
+    """May the queued slot job `job` start although `holder` holds the queue? Only when it ends before the longest job
+    that `holder` waits for: by its earlier runs, else by its wall cap, and only while one of those jobs still runs."""
+    h = holder.get("holds")
+    if not h or not any((read_rec(i) or {}).get("state") == "running" for i in h["ids"]):
+        return False
+    p = sched.profile(job["kind"], sched.machine()) or {}
+    need = p["seconds"] * 1.2 + 2 if p.get("n") and p.get("seconds") is not None else None
+    if job["cap_s"]:
+        need = min(need, job["cap_s"]) if need is not None else job["cap_s"]
+    return need is not None and now() + need <= h["until"]
+
+
+def holder_of_queue():
+    """The record of the waiting job that holds the queue after its patience ran out, or None."""
+    fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+    return next((r for r in all_recs() if r.get("holds") and r.get("state") == "queued"
+                 and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"), None)
 
 
 def outer_job():
@@ -1012,6 +1058,8 @@ def write_json_kv(path, job):
         for k in ("id", "outcome", "rc", "exit", "reason", "class"):
             v = job[k]
             f.write("%s=%s\n" % (k if k != "rc" else "job_rc", "" if v is None else v))
+        for x in job["beside"] or []:
+            f.write("beside=%s\n" % x)
         if "gpu_restarts" in job.d:
             n = job["gpu_restarts"]
             f.write("gpu_restarts=%s\ngpu_by=%s\n" % ("not known" if n is None else n, ",".join(job["gpu_by"])))
@@ -1111,6 +1159,8 @@ def _execute(job, foreground, pfx, adm, stop):
         kw = keep.kw
     seen = [job["out"]] if job["out"] else keep.files
     out_sig = output_signature(seen)            # before the start: a first line written at once counts as output
+    beside = Beside(job, pfx)
+    beside.look(time.time())
     try:
         p = subprocess.Popen(job["cmd"], env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
                              start_new_session=True, **kw)
@@ -1142,6 +1192,7 @@ def _execute(job, foreground, pfx, adm, stop):
         except subprocess.TimeoutExpired:
             pass
         t = time.time()
+        beside.look(t)
         low = watch.step(t)
         if low:
             verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
@@ -1206,6 +1257,8 @@ def _execute(job, foreground, pfx, adm, stop):
             job.set(kept=keep.record(True))
         return finish(job, verdict[0], verdict[1], verdict[2], sig=None)
     s = p.returncode
+    beside.next = 0.0
+    beside.look(time.time())
     watch.end(s == 0)
     if outf:
         outf.close()
@@ -1215,6 +1268,84 @@ def _execute(job, foreground, pfx, adm, stop):
     if s < 0:
         return finish(job, "signal", 128 - s, "job died of signal %d" % -s, sig=-s)
     return finish(job, "ok" if s == 0 else "failed", s, "", rc=s)
+
+
+# ------------------------------------------------------------------ who else runs beside a measurement
+BESIDE_CLASSES = ("timing", "measured")
+
+
+def beside_roots():
+    """The folders whose processes count as the project's: [jobs] beside_roots, else the memory watcher's roots."""
+    v = conf("jobs", "beside_roots", None)
+    if v is None:
+        v = conf("memwatch", "roots", [])
+    return runkit_memwatch.good_roots(v.split(":") if isinstance(v, str) else v)[0]
+
+
+def beside_scan(job, roots):
+    """-> ["PID command"] of the processes under `roots` that are no child of a job: not in the tree of a registered job,
+    not a job's waiter or anything that started one. Such a process runs beside the measurement and nobody admitted it."""
+    procs = runkit_memwatch.processes()
+    up, kids = {p.pid: p.ppid for p in procs}, {}
+    for p in procs:
+        kids.setdefault(p.ppid, []).append(p.pid)
+    ours = set(runkit_memwatch.protected_pids())
+
+    def down(pid):
+        todo = [pid]
+        while todo:
+            x = todo.pop()
+            if x > 1 and x not in ours:
+                ours.add(x)
+                todo.extend(kids.get(x, ()))
+
+    def above(pid):
+        seen = set()
+        while pid > 1 and pid not in seen:
+            seen.add(pid)
+            pid = up.get(pid, 0)
+        ours.update(seen)
+
+    for r in [job.d] + all_recs():
+        if r.get("state") == "finished":
+            continue
+        for key in ("waiter", "pid"):
+            if r.get(key) and sched.same_process(r[key], r.get(key + "_start")):
+                down(r[key])
+                above(r[key])
+    watcher = runkit_memwatch.read_state() or {}
+    if watcher.get("pid") and runkit_memwatch.running():
+        down(watcher["pid"])
+    found = [p for p in procs if p.pid not in ours and p.uid == os.getuid() and p.name() != "sleep" and
+             (runkit_memwatch.under(p.exe, roots) or runkit_memwatch.under(p.cwd, roots))]
+    out = []
+    for p in found[:20]:
+        try:
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(p.pid)], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            cmd = ""
+        out.append("%d %s" % (p.pid, " ".join(cmd.split())[:200] or p.name()))
+    return out
+
+
+class Beside(object):
+    """Looks before a measurement starts, every half minute while it runs and when it ends; what it saw stays in the
+    record (`beside`), so that such a run cannot pass as alone."""
+
+    def __init__(self, job, pfx):
+        self.job, self.pfx, self.seen, self.next = job, pfx, {}, 0.0
+        self.roots = beside_roots() if job["class"] in BESIDE_CLASSES else []
+
+    def look(self, t):
+        if not self.roots or t < self.next:
+            return
+        self.next = t + float(conf("jobs", "beside_poll", 30.0))
+        new = [x for x in beside_scan(self.job, self.roots) if x.split(" ", 1)[0] not in self.seen]
+        for x in new[:max(0, 20 - len(self.seen))]:
+            self.seen[x.split(" ", 1)[0]] = x
+            say(self.pfx, "job %s is not alone, beside: %s" % (self.job["id"], x))
+        if new:
+            self.job.set(beside=list(self.seen.values()))
 
 
 class Watch(object):
@@ -1448,7 +1579,9 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    may last. While a running job may go on for longer (the earlier runs of the same command; without
                    them, or past them, its wall cap) it does not close the queue and says which job it waits for. When S
                    passes it gives its place back. Each drain given up, and each time new long jobs took the slots,
-                   doubles S, so its turn comes. Several such jobs share one drain and run one after the other
+                   doubles S. Several such jobs share one drain and run one after the other. After
+                   [jobs] drain_patience_s (1200; 0 = never) of this it holds the queue until the running jobs end; only
+                   slot jobs that end before the longest of them (by earlier runs, else their cap) still start
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)

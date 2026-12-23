@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=560
+  DECLARED=573
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -575,12 +575,13 @@ if want slots; then
   grep -q '^2$' <(tr -d ' ' < "$T/conc.log"); ok "slots: two jobs really ran side by side" $?
   # exclusive waits for slots to drain
   : > "$T/ord"
-  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo s-start >> '"$T"'/ord; sleep 2; echo s-end >> '"$T"'/ord' 2>/dev/null ) &
+  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo s-start >> '"$T"'/ord; for i in $(seq 1 600); do [ -e '"$T"'/s-go ] && break; sleep 0.1; done; echo s-end >> '"$T"'/ord' 2>/dev/null ) &
   for i in $(seq 1 100); do grep -q s-start "$T/ord" && break; sleep 0.1; done   # the slot job is really running
   ( "$B/runkit-heavy" -- bash -c 'echo x-start >> '"$T"'/ord; sleep 1; echo x-end >> '"$T"'/ord' 2>/dev/null ) &
   for i in $(seq 1 100); do "$R" jobs | grep -q QUEUED && break; sleep 0.1; done   # the exclusive job is waiting for the slot to drain
   # heavy-wait must also see the slot job (same lock, shared)
   MPK_RUNKIT_HEAVY_WAIT_MAX=1 "$B/runkit-heavy-wait" 2>/dev/null; eq "heavy-wait gives up with 75 while a slot job runs" $? 75
+  touch "$T/s-go"   # only now may the slot job end: a fixed length is over too soon on a slow machine
   # a slot job started while the exclusive one is waiting/running does not start beside it
   ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo t-start >> '"$T"'/ord; echo t-end >> '"$T"'/ord' 2>/dev/null ) &
   wait
@@ -804,6 +805,27 @@ if want drain; then
   JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
   eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
   for j in $JM $JB $JH; do gone $j; done
+  # standing aside has an end: a queue that always has a new long job
+  seed longrefill 1800
+  longfed() { # longfed PATIENCE SECONDS: a measured job behind long jobs that keep coming -> its state after SECONDS at most
+    local f i M; rm -f "$W/stop" "$W/fed"
+    ( while [ ! -e "$W/stop" ]; do jid "$("$R" start --class check --slots 2 --kind longrefill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    sleep 2; M=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=$1 "$R" start --class measured --drain-max 1 -- true)"); "$R" wait --job "$M" --timeout $2 >/dev/null 2>&1
+    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
+  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 12)" queued
+  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 25)" finished
+  seed bg 40; seed quick 0.2; seed slow 100
+  JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- sleep 8)")
+  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)"); sleep 2.5
+  case $(jf "$JM" waiting) in "holds the queue until the running jobs end"*) w=says ;; *) w=$(jf "$JM" waiting) ;; esac
+  eq "drain: a job that holds the queue says so" "$w" says
+  case $("$R" jobs) in *"holds the queue until the running jobs end"*) true ;; *) false ;; esac; ok "drain: and runkit jobs shows it" $?
+  JL=$(jid "$("$R" start --class check --slots 3 --kind slow -- true)"); JU=$(jid "$("$R" start --class check --slots 3 --kind never-seen --timeout 0 -- true)"); sleep 0.5
+  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS" 5
+  eq "drain: meanwhile a job that ends before the running ones starts, though longer ones queued before it" "$(st "$JS") $(st "$JH") $(st "$JM")" "finished running queued"
+  eq "drain: a longer one and one of unknown length wait" "$(st "$JL") $(st "$JU")" "queued queued"
+  gone "$JM" 30; gone "$JL"; gone "$JU"
+  eq "drain: all run in the end" "$(st "$JM") $(st "$JL") $(st "$JU")" "finished finished finished"
   # and when the first stands aside, the others do too: none of them closes the queue in its place
   JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
   M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
@@ -830,6 +852,10 @@ if want lsof; then
   eq "lint: find / is RK006, also quoted and over ssh" "$("$B/runkit" doctor --scripts "$L/find.sh" | grep -c ' RK006 ')" 3
   eq "lint: lsof without -p or a time limit is RK007" "$("$B/runkit" doctor --scripts "$L/lsof.sh" | grep -c ' RK007 ')" 3
   "$B/runkit" doctor --scripts "$L/fine.sh" >/dev/null; ok "lint: bounded find and lsof, and words about them, pass" $?
+  printf '%s\n' 'ssh host \' '  "cd x; lockf -k /tmp/l nice -n 10 $*"' 'ssh host nohup "$@"' 'ssh "$H" "timeout 60 env A=1 ${@}"' 'ssh host "runkit run --cores 4 -- $*"' > "$L/remote.sh"  # runkit-lint: ok (test data)
+  printf '%s\n' 'ssh host "$*"' 'ssh host -- "$@"' "ssh host 'exec nice -n 10 \"\$@\"' _" 'ssh host "sh -c '\''exec nice \"\$@\"'\'' _ $q"' 'ssh host date; nice -n 10 "$@"' 'nice -n 10 "$@"' > "$L/remote-fine.sh"  # runkit-lint: ok (test data)
+  eq "lint: a wrapper in front of the arguments of a remote command is RK008" "$("$B/runkit" doctor --scripts "$L/remote.sh" | grep -c ' RK008 ')" 4
+  "$B/runkit" doctor --scripts "$L/remote-fine.sh" >/dev/null; ok "lint: arguments alone as the remote command, remote variables and local wrappers pass" $?
 fi
 
 if want fifo; then
@@ -1318,6 +1344,22 @@ if want keep; then
 fi
 
 # ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want beside; then
+  W=$T/beside; mkdir -p "$W/proj" "$W/other"; R=$B/runkit
+  export MPK_RUNKIT_HOME=$W/home MPK_RUNKIT_HEAVY_LOCK=$W/heavy.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_BESIDE_ROOTS=$W/proj
+  "$R" run --class measured --result "$W/alone.res" -- sh -c "cd '$W/proj' && perl -e 'sleep 2'" > "$W/alone.out" 2>&1
+  eq "beside: a measurement whose own children work in the project is alone" "$(cat "$W/alone.out" "$W/alone.res" | grep -c 'beside')" 0
+  ( cd "$W/proj" && exec perl -e 'sleep 60' ) & in=$!
+  ( cd "$W/other" && exec perl -e 'sleep 60' ) & out=$!
+  "$R" run --class measured --result "$W/r.res" -- true > "$W/r.out" 2>&1; rc=$?
+  eq "beside: a process of the project outside every job is named, in the output and in the result" "$rc $(grep -c "beside: $in perl" "$W/r.out") $(grep -c "^beside=$in perl" "$W/r.res")" "0 1 1"
+  eq "beside: one in another folder is not (the control)" "$(grep -c "beside: $out " "$W/r.out")" 0
+  "$R" run --class check --result "$W/c.res" -- true > "$W/c.out" 2>&1
+  eq "beside: a job that measures nothing does not look" "$(grep -c beside "$W/c.out" "$W/c.res" | grep -c ':0$')" 2
+  kill $in $out 2>/dev/null; wait $in $out 2>/dev/null
+  unset MPK_RUNKIT_JOBS_BESIDE_ROOTS MPK_RUNKIT_HOME MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HEAVY_POLL
+fi
+
 if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)

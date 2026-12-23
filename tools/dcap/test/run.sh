@@ -39,6 +39,15 @@ DCAP_TEST_BAD_HEAP=1 "$work/bin/dcap-synthetic" "$work/badheap" "$here/kernel.me
 rm_free "$work/metal3"; mkdir -p "$work/metal3"
 DCAP_TEST_METAL3=1 "$work/bin/dcap-synthetic" "$work/metal3" "$here/kernel.metal" >"$work/metal3.log" 2>&1 || true
 R="$work/bin/dcap-replay"
+# The kernel log is the whole machine's: these tests read made-up ones, so that another program's fault does not turn them red.
+log() { printf '#!/bin/sh\ncat <<X\n%s\nX\n' "$2" > "$work/log-$1"; chmod +x "$work/log-$1"; }
+head='Timestamp               Ty Process[PID:TID]'
+log clean "$head"
+log restart "$head
+2026-01-02 03:04:05.678 F  kernel[0:1] (IOGPUFamily) hardware_error_interrupt: GPURestartBegin stampIdx=1 type=1
+2026-01-02 03:04:05.700 Df kernel[0:1] (IOGPUFamily) Deny submissions/ignore app[somebody] with 3 GPURestarts in 60 submissions"
+log broken "log: cannot open the store"
+export DCAP_GPU_LOG_COMMAND="$work/log-clean"
 fail=0
 check() { if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (got $1 want $2)"; fail=1; fi; }
 check "$empty_rc/$([ -f "$work/empty/indirect-1/empty.txt" ] && echo e)/$([ -f "$work/empty/indirect-1/manifest.json" ] && echo m)$([ -f "$work/empty/indirect-2/manifest.json" ] && echo M)" "0/e/M" "empty indirect dispatch skipped, re-armed, next captured"
@@ -115,6 +124,32 @@ if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcru
 else
   echo "SKIP metallib checks: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain)"
 fi
+# A run that the GPU did not finish gives no result: a missing end mark, a restart in the kernel log, a log that cannot be read.
+red() { name=$1; shift; rm_free "$work/red.json"; env "$1" "$R" "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --json "$work/red.json" > "$work/red.out" 2> "$work/red.err"; check "$?/$(wc -c < "$work/red.out" | tr -d ' ')/$([ -e "$work/red.json" ] && echo json)" "4/0/" "$name: exit 4, no result"; }
+red "sound run made red by nothing but this: end mark of commit 1 missing" DCAP_TEST_NO_MARK=1
+commits=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['queue']['commits'])" "$work/time.json")
+red "end mark of a late commit missing" DCAP_TEST_NO_MARK=9
+red "a restart in the kernel log" DCAP_GPU_LOG_COMMAND="$work/log-restart"
+check "$(grep -c 'gpu_restarts=1 by=somebody' "$work/red.err")" 1 "the restart is counted and the blamed program named"
+red "a kernel log that cannot be read" DCAP_GPU_LOG_COMMAND="$work/log-broken"
+[ "$commits" -gt 9 ] && echo "PASS the late commit exists ($commits commits)" || { echo "FAIL only $commits commits"; fail=1; }
+env -u DCAP_GPU_LOG_COMMAND $R "$work/bundles/direct-2" > /dev/null 2> "$work/real.err"; rc=$?
+if grep -qE 'gpu_restarts=[0-9]' "$work/real.err"; then echo "PASS the real kernel log was read: $(sed -n 's/^ended.*	//p' "$work/real.err") (exit $rc)"; else echo "FAIL the real kernel log was not read"; fail=1; fi
+# A heap entry that names nothing in the capture: refused; with --zero-unmapped it runs and says so.
+cp -R "$work/bundles/direct-2" "$work/bundles/stale"
+python3 -I - "$work/bundles/stale" <<'PY'
+import json, struct, sys
+d = sys.argv[1]; m = json.load(open(d + "/manifest.json")); p = d + "/" + m["buffers"][m["dispatch"]["heap"]]["before"]
+b = bytearray(open(p, "rb").read()); n = struct.unpack_from("<Q", b, 16)[0]; at = 24 + 16 * n
+off, size = struct.unpack_from("<QQ", b, 24)
+k = next(k for k in range(size // 24 - 1, 0, -1) if not any(b[at + 24 * k:at + 24 * k + 24])) if off == 0 else sys.exit("the first span does not begin the heap")
+struct.pack_into("<QQ", b, at + 24 * k, 0x123456789000, 0xdf57f00d); open(p, "wb").write(b)
+PY
+rm_free "$work/stale.json"
+$R "$work/bundles/stale" --json "$work/stale.json" > /dev/null 2> "$work/stale.err"; check "$?/$([ -e "$work/stale.json" ] && echo json)" "3/" "unmapped heap entry: refused"
+$R "$work/bundles/stale" --zero-unmapped --json "$work/stale.json" > /dev/null 2>&1; check $? 0 "unmapped heap entry read as zeros: runs, same output (the program does not use it)"
+check "$(python3 -I -c "import json,sys; print('capture_unmapped' in json.load(open(sys.argv[1])))" "$work/stale.json")" True "the report still carries what the capture could not map"
+check "$(python3 -I -c "import json,sys; u=json.load(open(sys.argv[1]))['unmapped']; print(u['heap_f0'],u['heap_f1'],u['root'],u['read_as'])" "$work/stale.json")" "1 1 0 zeros" "the report says what was read as zeros"
 # Metal 4 only: the report names the queue, and every commit was answered by it.
 python3 -I -c "import json,sys; q=json.load(open(sys.argv[1]))['queue']; print(('PASS' if q['api']=='MTL4' and q['commits']==q['feedback']>0 else 'FAIL')+' Metal 4 queue used: %s'%q)" "$work/time.json"
 # --synthetic: the same program is equal, an injected wrong texel and buffer word are caught, the queue line is printed.
@@ -123,9 +158,15 @@ if xcrun metal -o "$work/syn.metallib" "$here/synthetic-inputs.metal" 2>/dev/nul
     $R --synthetic a="$work/syn.metallib" b="$work/syn.metallib" --groups 4,4 --repeat 3 --serial --n 4 --texture $tx > "$work/syn.txt"; check $? 0 "synthetic $tx: same program -> equal"
     check "$(grep -c '^queue	MTL4 ' "$work/syn.txt")/$(grep -c '^time' "$work/syn.txt")" 1/2 "synthetic $tx: queue line and two timed rows"
     check "$(sed -n 's/^out	b .*texels_written=\([0-9]*\).*/\1/p' "$work/syn.txt")" 512 "synthetic $tx: the program wrote its 512 texels"
+    $R --synthetic a="$work/syn.metallib" b="$work/syn.metallib" --groups 4,4 --n 0 --texture $tx --special 4 --dump "$work/special.bin" >/dev/null; check $? 0 "synthetic $tx: --special, same program -> equal"
+    $R --synthetic a="$work/syn.metallib" --groups 4,4 --n 0 --texture $tx --dump "$work/plain.bin" >/dev/null; cmp -s "$work/special.bin" "$work/plain.bin"; check $? 1 "synthetic $tx: --special changes the inputs"
     $R --synthetic a="$work/syn.metallib" b="$work/syn-wrong.metallib" --groups 4,4 --n 0 --texture $tx > "$work/syn-wrong.txt"; check $? 2 "synthetic $tx: injected wrong output -> exit 2"
     check "$(sed -n 's/^out	b .*texels_differ=\([0-9]*\)	buffer_bytes_differ=\([0-9]*\).*/\1 \2/p' "$work/syn-wrong.txt" | awk '{print $1, ($2>0)}')" "1 1" "synthetic $tx: exactly the wrong texel and its buffer word"
   done
+  # --special reaches a NaN test: a build that may assume "no NaN" differs with it, and only with it.
+  xcrun metal -fno-fast-math -DNANTEST=1 -o "$work/nan-keep.metallib" "$here/synthetic-inputs.metal" 2>/dev/null && xcrun metal -ffast-math -DNANTEST=1 -o "$work/nan-drop.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
+  $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 >/dev/null; check $? 0 "NaN test removed, plain inputs -> equal"
+  $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 --special 8 >/dev/null; check $? 2 "NaN test removed, --special inputs -> caught"
 else
   echo "SKIP synthetic checks: no Metal toolchain"
 fi
