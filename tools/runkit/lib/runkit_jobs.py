@@ -400,6 +400,16 @@ class Admission(object):
                 break
         return self.pri_val
 
+    def _beaten(self):
+        """The locks are taken: look once more, not from the cache. A job of higher priority queued a moment ago gets them."""
+        self.pri_at = 0
+        hp = self.higher_priority_waiter()
+        if not hp:
+            return ""
+        for n in ("slot", "heavy", "gate"):
+            self._drop(n)
+        return "job %s has a higher priority and is queued" % hp
+
     def _sched_lock(self, limit_s=5.0):
         """The one lock of the memory decisions. Waits a little, never for ever: a stopped holder must not stop the queue."""
         path = os.path.join(home(), "sched.lock")
@@ -519,8 +529,9 @@ class Admission(object):
                 j.set(held_since=now())
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX):
                 return "the heavy lock is busy (slot jobs draining or another exclusive job running)"
+            why = self._beaten()
             self._drop("gate")
-            return ""
+            return why
         need = j["min_free_mb"]
         if need and free_mb() < need:
             return "free RAM below the gate (%d MB needed)" % need
@@ -535,7 +546,7 @@ class Admission(object):
         for i in range(j["slots"]):
             if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
                 j.d["slot"] = i
-                return ""
+                return self._beaten()
         self._drop("heavy")
         return "all %d slots of class %s are in use" % (j["slots"], j["class"])
 
