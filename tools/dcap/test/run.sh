@@ -32,6 +32,9 @@ for mode in follow nofollow; do
   if [ $mode = follow ]; then DCAP_TEST_DATA_PTR=1 DCAP_FOLLOW_DATA=1 "$work/bin/dcap-synthetic" "$work/data-$mode" "$here/kernel.metal" >/dev/null 2>&1 || true
   else DCAP_TEST_DATA_PTR=1 "$work/bin/dcap-synthetic" "$work/data-$mode" "$here/kernel.metal" >/dev/null 2>&1 || true; fi
 done
+# A heap address that is not the start of its buffer: refused with failed.txt, never a wrong bundle.
+rm_free "$work/badheap"; mkdir -p "$work/badheap"
+DCAP_TEST_BAD_HEAP=1 "$work/bin/dcap-synthetic" "$work/badheap" "$here/kernel.metal" >/dev/null 2>&1 || true
 R="$work/bin/dcap-replay"
 fail=0
 check() { if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (got $1 want $2)"; fail=1; fi; }
@@ -44,6 +47,7 @@ nd() { python3 -I -c "import json,sys; print(sum(1 for b in json.load(open(sys.a
 check "$(nd "$work/data-follow")/$(nd "$work/data-nofollow")" "1/0" "data pointer: buffer captured with DCAP_FOLLOW_DATA (control: not without)"
 "$R" "$work/data-follow/direct-2" --relocate-data >/dev/null 2>&1 && echo "PASS data pointer: replay --relocate-data MATCH" || { echo "FAIL data pointer replay --relocate-data"; fail=1; }
 "$R" "$work/data-follow/direct-2" >/dev/null 2>&1 && { echo "FAIL control: replay without --relocate-data matched"; fail=1; } || echo "PASS control: without --relocate-data the replay differs"
+check "$(grep -c 'not the start' "$work/badheap/direct-2/failed.txt" 2>/dev/null)/$([ -f "$work/badheap/direct-2/manifest.json" ] && echo m)" "1/" "Metal 4: heap address inside a buffer is refused"
 check "$man_wait" 2 "exit while writing: both bundles finished (exit wait)"
 [ "$man_nowait" -lt 2 ] && echo "PASS control: without the exit wait $man_nowait/2 bundles finished" || echo "INFO control: without the wait the bundles still finished ($man_nowait/2; writes were fast)"
 set +e
