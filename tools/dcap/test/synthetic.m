@@ -124,7 +124,25 @@ int main(int argc, char **argv)
         h[7] = view.gpuResourceID._impl;                                          // [2] texture view
         h[10] = wtex.gpuResourceID._impl;                                         // [3] RW texture
         ((uint64_t *)sheap.contents)[0] = smp.gpuResourceID._impl;
-        struct { uint32_t k, pad; uint64_t in, table; } root = { 3, 0, in.gpuAddress, heap.gpuAddress };
+        struct { uint32_t k, pad; uint64_t in, table, fixed; } root = { 3, 0, in.gpuAddress, heap.gpuAddress, 0 };
+        // DCAP_TEST_STATIC=1: k = 9 reads two static samplers (point and wrap; linear and clamp) from a table 48 bytes into a buffer that only the root names.
+        // DCAP_TEST_STATIC=undescribed: the first is never handed to dcap_note_sampler.
+        id<MTLBuffer> fixedb = note([dev newBufferWithLength:1 << 14 options:MTLResourceStorageModeShared]);
+        const char *st = getenv("DCAP_TEST_STATIC");
+        if (st) {
+            root.k = 9; root.fixed = fixedb.gpuAddress + 48;
+            for (int i = 0; i < 2; i++) {
+                MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+                d.minFilter = d.magFilter = i ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest; d.mipFilter = i ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNearest;
+                d.sAddressMode = d.tAddressMode = d.rAddressMode = i ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+                d.lodMaxClamp = 12.0f; d.supportArgumentBuffers = YES;
+                static id<MTLSamplerState> made[2]; made[i] = [dev newSamplerStateWithDescriptor:d];
+                uint64_t f[13] = { i, i, 1 + i, i ? 0 : 2, i ? 0 : 2, i ? 0 : 2, 0, 0, 1, 0, 0x41400000, 0, 1 };
+                if (i || strcmp(st, "undescribed")) dcap_note_sampler(made[i].gpuResourceID._impl, f);
+                ((uint64_t *)fixedb.contents)[6 + 3 * i] = made[i].gpuResourceID._impl;
+            }
+            dcap_note_static_samplers(hA, 24, 2); dcap_note_static_samplers(hB, 24, 2);
+        }
         // DCAP_TEST_DATA_PTR=1: side's data holds a pointer to `extra` (no heap entry names it); k = 7 reads through it.
         id<MTLBuffer> extra = note([dev newBufferWithLength:1 << 16 options:MTLResourceStorageModeShared]);
         if (getenv("DCAP_TEST_DATA_PTR")) {
@@ -147,7 +165,7 @@ int main(int argc, char **argv)
         id<MTLBuffer> m1 = [dev newBufferWithBytes:&one length:4 options:MTLResourceStorageModeShared];
         id<MTLBuffer> m5 = [dev newBufferWithBytes:&five length:4 options:MTLResourceStorageModeShared];
         id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil];
-        for (id<MTLAllocation> a in @[in, side, out, heap, sheap, ind, tex, wtex, extra, rootb, m1, m5]) [rs addAllocation:a];
+        for (id<MTLAllocation> a in @[in, side, out, heap, sheap, ind, tex, wtex, extra, rootb, m1, m5, fixedb]) [rs addAllocation:a];
         [rs commit]; [rs requestResidency]; [q addResidencySet:rs];
         MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
         ad.maxBufferBindCount = 3; ad.maxTextureBindCount = 1; ad.initializeBindings = YES;

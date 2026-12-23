@@ -4,18 +4,25 @@
 //   dcap-replay BUNDLE --lib F.metallib [--entry E]   candidate from a compiled library (no --entry: the captured
 //                                            entry name if the library has it, else its only function)
 //       --msl and --lib repeat, one candidate each; --entry belongs to the candidate before it.
+//       --dxil F.dxil after a candidate: the container it was converted from, whose root signature names its static samplers (each program has its own
+//       list). Before any candidate: the captured program's container, for samplers that the bundle names but does not describe.
+//       --static-samplers OFFSET:COUNT | none   where the captured program's table is, for a bundle that does not say
 //   dcap-replay BUNDLE --time [--n 20] [--msl F]   GPU time of the dispatch (inputs restored before every run)
 //       One candidate: all reference runs, then all candidate runs. --interleave, or more than one candidate: one run
 //       of each in turn (A B A B), with the median of the per-round ratio to the reference.
+//       --dump DIR [--dump-only GLOB]   the written textures of the captured program (.ref) and of the candidates (.candN), all or those that fit
+//       --incomplete   run a bundle although files that its manifest names are gone
 //   dcap-replay BUNDLE --gfx10-oracle       not adapted (exit 3, says why)
 //   dcap-replay --synthetic ...              no bundle: compiled programs on made-up inputs (synthetic-inputs.h)
 // --json OUT writes the report as JSON too. Exit: 0 match/equal, 2 mismatch, 1 error, 3 unsupported.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <fnmatch.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "mtl4run.h"
+#include "static-samplers.h"
 
 static NSString *bundle;
 static NSDictionary *M;
@@ -52,6 +59,8 @@ typedef struct { id<MTLTexture> __strong t; NSDictionary *e; } rtex;
 static rtex *T; static long nT;
 static NSMutableDictionary<NSNumber *, NSNumber *> *ridmap;   // old resource id -> new
 static id<MTLBuffer> tlab;
+static id<MTLResidencySet> made_here;   // everything this file makes
+static NSMapTable *own_tlab;             // pipeline -> its own top-level arguments (static samplers of its own)
 static NSArray *groups;
 static MTLSize threads;
 static long relocated, unrelocated_heap;
@@ -86,6 +95,8 @@ static uint64_t reloc(uint64_t a, int *ok)
 typedef struct { uint32_t buf; uint64_t off, old, val; } dpatch;
 static dpatch *P; static uint64_t nP, capP;
 static int relocate_data_v;
+static NSString *dump_only;  // --dump-only GLOB: of --dump, the files whose name fits
+static int dump_wants(NSString *name) { return !dump_only || !fnmatch(dump_only.UTF8String, name.UTF8String, 0); }
 static NSString *dump_dir;   // --dump DIR: the reference's written texture subresources (raw, as captured), and each candidate's that differ from them (.candN)
 static void patch_apply(void)
 {
@@ -138,9 +149,26 @@ static void run_blit(id<MTLBuffer> staging, id<MTLTexture> t, void (^body)(id<MT
     m4_run(m4_resident(@[staging, t]), body);
 }
 
-// Uploads `which` (@"before" or @"after") data of root texture i.
+// Uploads go out many to a commit (a capture has 100,000 of them and more); with DCAP_LOG_COMMITS one by one, so that the log names each.
+typedef void (^upload)(id<MTL4ComputeCommandEncoder>);
+static NSMutableArray<upload> *up_do;
+static NSMutableArray *up_mem;
+static NSUInteger up_bytes;
+static char up_what[128];
+static void upload_flush(void)
+{
+    if (!up_do.count) return;
+    NSArray<upload> *todo = up_do;
+    if (todo.count > 1) snprintf(up_what, sizeof up_what, "%lu texture uploads", (unsigned long)todo.count);
+    m4_what = up_what;
+    m4_run(m4_resident(up_mem), ^(id<MTL4ComputeCommandEncoder> b) { for (upload u in todo) u(b); });
+    m4_what = "copy";
+    up_do = nil; up_mem = nil; up_bytes = 0;
+}
+// Puts `which` (@"before" or @"after") data of root texture i on the list; upload_flush() runs it.
 static void tex_upload(long i, NSString *which)
 {
+    static int single = -1; if (single < 0) single = getenv("DCAP_LOG_COMMITS") != NULL;
     NSDictionary *e = T[i].e;
     for (NSDictionary *s in e[@"subresources"]) {
         NSString *f = s[which];
@@ -148,19 +176,20 @@ static void tex_upload(long i, NSString *which)
         NSData *d = file(f);
         if (!d) continue;
         id<MTLBuffer> st = [dev newBufferWithBytes:d.bytes length:d.length options:MTLResourceStorageModeShared];
-        char what[128];
-        snprintf(what, sizeof what, "upload texture %ld format %lu type %lu level %s slice %s plane %s %sx%sx%s", i, (unsigned long)T[i].t.pixelFormat, (unsigned long)T[i].t.textureType,
+        if (!up_do) { up_do = [NSMutableArray new]; up_mem = [NSMutableArray new]; }
+        id<MTLTexture> t = T[i].t;
+        snprintf(up_what, sizeof up_what, "upload texture %ld format %lu type %lu level %s slice %s plane %s %sx%sx%s", i, (unsigned long)t.pixelFormat, (unsigned long)t.textureType,
                  [s[@"level"] description].UTF8String, [s[@"slice"] description].UTF8String, [s[@"plane"] description].UTF8String,
                  [s[@"w"] description].UTF8String, [s[@"h"] description].UTF8String, [s[@"d"] description].UTF8String);
-        m4_what = what;
-        run_blit(st, T[i].t, ^(id<MTL4ComputeCommandEncoder> b) {
+        [up_mem addObject:st]; [up_mem addObject:t]; up_bytes += d.length;
+        [up_do addObject:^(id<MTL4ComputeCommandEncoder> b) {
             [b copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:[s[@"bytes_per_row"] unsignedLongValue]
                 sourceBytesPerImage:[s[@"bytes_per_image"] unsignedLongValue]
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
-                toTexture:T[i].t destinationSlice:[s[@"slice"] unsignedLongValue] destinationLevel:[s[@"level"] unsignedLongValue]
-                destinationOrigin:MTLOriginMake(0, 0, 0) options:plane_opt(T[i].t.pixelFormat, [s[@"plane"] unsignedLongValue])];
-        });
-        m4_what = "copy";
+                toTexture:t destinationSlice:[s[@"slice"] unsignedLongValue] destinationLevel:[s[@"level"] unsignedLongValue]
+                destinationOrigin:MTLOriginMake(0, 0, 0) options:plane_opt(t.pixelFormat, [s[@"plane"] unsignedLongValue])];
+        }];
+        if (single || up_do.count >= 512 || up_bytes > (256u << 20)) upload_flush();
     }
 }
 
@@ -225,12 +254,154 @@ static void relocate_heaps(void)
     }
 }
 
+static id<MTLSamplerState> make_sampler(NSArray *f, NSString *name)
+{
+    MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
+    d.minFilter = [f[0] unsignedLongValue]; d.magFilter = [f[1] unsignedLongValue]; d.mipFilter = [f[2] unsignedLongValue];
+    d.sAddressMode = [f[3] unsignedLongValue]; d.tAddressMode = [f[4] unsignedLongValue]; d.rAddressMode = [f[5] unsignedLongValue];
+    d.compareFunction = [f[6] unsignedLongValue];
+    if ([f[7] unsignedLongValue]) { if (@available(macOS 26.0, *)) d.reductionMode = [f[7] unsignedLongValue]; }
+    d.maxAnisotropy = MAX(1u, [f[8] unsignedLongValue]);
+    uint32_t a = [f[9] unsignedIntValue], b = [f[10] unsignedIntValue]; float lo, hi; memcpy(&lo, &a, 4); memcpy(&hi, &b, 4);
+    d.lodMinClamp = lo; d.lodMaxClamp = hi;
+    d.borderColor = [f[11] unsignedLongValue]; d.normalizedCoordinates = [f[12] boolValue];
+    d.supportArgumentBuffers = YES;
+    id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:d];
+    if (!s) die("sampler %s could not be made", name);
+    [keep addObject:s];
+    return s;
+}
+
+// The captured program's static samplers. Their table lies behind a root pointer and not in a heap, and its ids are the captured process's: left
+// alone, every read through them uses whatever sampler has that number here, or none. Each entry gets this process's sampler; one that nothing
+// describes ends the replay.
+static NSString *ref_dxil, *static_arg;       // --dxil before a candidate, --static-samplers
+static long static_at = -1, static_n;
+static NSMutableDictionary *static_rep;
+static void not_faithful_in(NSString *what, NSArray<NSString *> *why)
+{
+    printf("NOT FAITHFUL\t%s: %s\n", what.UTF8String, [why componentsJoinedByString:@"; "].UTF8String);
+    fprintf(stderr, "NOT FAITHFUL\t%s: %s. Nothing was run.\n", what.UTF8String, [why componentsJoinedByString:@"; "].UTF8String);
+    exit(2);
+}
+static void not_faithful(NSArray<NSString *> *why) { not_faithful_in(@"static samplers", why); }
+
+// Files that the manifest names and the folder does not hold (a bundle made smaller by hand): an input without its data is unset memory, and an
+// output without its after state cannot be judged. Refused; --incomplete runs it all the same and says so in the report.
+static int incomplete_ok;
+static NSDictionary *incomplete_rep;
+static void incomplete(void)
+{
+    NSSet *have = [NSSet setWithArray:[[NSFileManager defaultManager] contentsOfDirectoryAtPath:bundle error:nil] ?: @[]];
+    long gone[2] = {0}, all[2] = {0}; unsigned long long bytes = 0; NSString *first = nil;
+    #define LOOK(w, name, n) do { NSString *f_ = (name); if ([f_ isKindOfClass:[NSString class]] && ![f_ isEqual:@"same"]) { all[w]++; if (![have containsObject:f_]) { gone[w]++; if (!(w)) bytes += (n); if (!first) first = f_; } } } while (0)
+    for (NSDictionary *b in M[@"buffers"]) { LOOK(0, b[@"before"], [b[@"length"] unsignedLongLongValue]); LOOK(1, b[@"after"], 0); }
+    for (NSDictionary *t in M[@"textures"]) {
+        if ([t[@"parent"] longValue] >= 0 || t[@"buffer"]) continue;
+        for (NSDictionary *s in t[@"subresources"]) { LOOK(0, s[@"before"], [s[@"bytes_per_image"] unsignedLongLongValue] * [s[@"d"] unsignedLongLongValue]); LOOK(1, s[@"after"], 0); }
+    }
+    #undef LOOK
+    if (!gone[0] && !gone[1]) return;
+    NSString *why = [NSString stringWithFormat:@"%ld of %ld inputs (%llu MiB) and %ld of %ld after states are named in the manifest and not in the folder, first %@", gone[0], all[0], bytes >> 20, gone[1], all[1], first];
+    if (!incomplete_ok) not_faithful_in(@"incomplete bundle", @[why, @"--incomplete runs it with those inputs unset"]);
+    incomplete_rep = @{ @"inputs_gone": @(gone[0]), @"inputs": @(all[0]), @"bytes_gone": @(bytes), @"after_gone": @(gone[1]) };
+    fprintf(stderr, "INCOMPLETE BUNDLE\t%s: neither a picture nor a time of this run is the frame's\n", why.UTF8String);
+}
+static NSArray *root_samplers(NSString *path, NSMutableArray *bias, long *at)
+{
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d) die("cannot read %s", path);
+    NSArray *a = dcap_root_samplers(d, bias, at);
+    if (!a) die("%s: no root signature in it", path);
+    return a;
+}
+static void static_samplers(NSData *top)
+{
+    NSDictionary *sm = M[@"samplers"], *said = M[@"dispatch"][@"static_samplers"];
+    static_rep = [NSMutableDictionary new];
+    int none = [static_arg isEqual:@"none"];
+    if (static_arg && !none && sscanf(static_arg.UTF8String, "%ld:%ld", &static_at, &static_n) != 2) die("--static-samplers %s: OFFSET:COUNT or none", static_arg);
+    if (!static_arg) {
+        if (said) { static_at = [said[@"root"] longValue]; static_n = [said[@"count"] longValue]; }
+        else if ([M[@"pipeline"][@"ir"] length]) dcap_static_layout(file(M[@"pipeline"][@"ir"]), &static_at, &static_n);
+    }
+    NSMutableArray<NSString *> *bad = [NSMutableArray new];
+    if (static_at < 0) {
+        // Nothing says where it is. A root pointer that leads to a captured sampler's id is likely one.
+        int reflected = [M[@"pipeline"][@"ir"] length] > 0;
+        if (!none && !reflected) for (NSUInteger o = 0; o + 8 <= top.length; o += 8) {
+            uint64_t v; memcpy(&v, (const uint8_t *)top.bytes + o, 8);
+            long i = find(v);
+            if (i < 0 || B[i].gpu + B[i].len - v < 24) continue;
+            const uint64_t *e = (const uint64_t *)((const uint8_t *)B[i].b.contents + (v - B[i].gpu));
+            if (e[0] && !e[1] && sm[[NSString stringWithFormat:@"0x%llx", e[0]]])
+                [bad addObject:[NSString stringWithFormat:@"root+%lu leads to 0x%llx, a captured sampler's id, and the bundle does not say whether it is a table of them (--static-samplers %lu:COUNT or none)", (unsigned long)o, e[0], (unsigned long)o]];
+        }
+        if (bad.count) not_faithful(bad);
+        fprintf(stderr, "static samplers\tthe captured program has none%s\n", none ? " (as told)" : reflected ? "" : " that the bundle tells of");
+        return;
+    }
+    NSMutableArray *bias = [NSMutableArray new]; long at = -1; NSArray *desc = nil;
+    NSString *own = M[@"pipeline"][@"dxil"];
+    if (ref_dxil) desc = root_samplers(ref_dxil, bias, &at);
+    else if (own.length && file(own)) desc = dcap_root_samplers(file(own), bias, &at);
+    if (desc.count && at != static_at) [bad addObject:[NSString stringWithFormat:@"the root signature puts them at root+%ld and the captured program at root+%ld", at, static_at]];
+    uint64_t v = 0;
+    if ((NSUInteger)static_at + 8 <= top.length) memcpy(&v, (const uint8_t *)top.bytes + static_at, 8);
+    long i = v ? find(v) : -1, known = 0, made = 0;
+    if (i < 0 || B[i].gpu + B[i].len - v < 24ull * (uint64_t)static_n) not_faithful(@[[NSString stringWithFormat:@"root+%ld=0x%llx leads to no captured table of %ld", static_at, v, static_n]]);
+    uint64_t off = v - B[i].gpu;
+    for (long k = 0; k < static_n; k++) {
+        uint64_t id_, at_ = off + 24 * (uint64_t)k, new_; memcpy(&id_, (uint8_t *)B[i].b.contents + at_, 8);
+        NSString *key = [NSString stringWithFormat:@"0x%llx", id_];
+        NSArray *f = sm[key], *w = k < (long)desc.count ? desc[(NSUInteger)k] : nil;
+        if (f && w && ![f isEqualToArray:w]) { [bad addObject:[NSString stringWithFormat:@"entry %ld (id %@): captured as %@ and in the root signature %@", k, key, [f componentsJoinedByString:@" "], [w componentsJoinedByString:@" "]]]; continue; }
+        if (f) { new_ = ridmap[@(id_)].unsignedLongLongValue; known++; }
+        else if (w) { new_ = make_sampler(w, key).gpuResourceID._impl; made++; }
+        else { [bad addObject:[NSString stringWithFormat:@"entry %ld (id %@) is described nowhere: not among the bundle's samplers%@", k, key, desc ? @", nor in the root signature" : @", and no root signature (--dxil)"]]; continue; }
+        if (nP == capP) { capP = capP ? capP * 2 : 4096; P = realloc(P, capP * sizeof *P); }
+        P[nP++] = (dpatch){ (uint32_t)i, at_, id_, new_ };
+        memcpy((uint8_t *)B[i].b.contents + at_, &new_, 8);
+        relocated++;
+    }
+    if (bad.count) not_faithful(bad);
+    [static_rep addEntriesFromDictionary:@{ @"root": @(static_at), @"count": @(static_n), @"from_capture": @(known), @"from_root_signature": @(made), @"checked_against_root_signature": @(desc ? known : 0) }];
+    fprintf(stderr, "static samplers\troot+%ld: %ld entries, %ld described by the capture (%ld checked against the root signature), %ld by the root signature alone\n",
+            static_at, static_n, known, desc ? known : 0, made);
+}
+
+// A candidate's own list, from its container: a table and top-level arguments of its own, for its runs only.
+static void candidate_samplers(id<MTLComputePipelineState> p, NSString *path, NSString *name)
+{
+    if (!path) {
+        if (static_at >= 0) fprintf(stderr, "static samplers\t%s: no --dxil, so it reads the captured program's %ld: right only if its own list is the same\n", name.UTF8String, static_n);
+        return;
+    }
+    NSMutableArray *bias = [NSMutableArray new]; long at = -1;
+    NSArray *desc = root_samplers(path, bias, &at);
+    if (!desc.count) { fprintf(stderr, "static samplers\t%s: none\n", name.UTF8String); return; }
+    if ((static_at >= 0 && at != static_at) || (NSUInteger)at + 8 > tlab.length)
+        not_faithful(@[[NSString stringWithFormat:@"%@ takes them at root+%ld, the capture has them at root+%ld in %lu bytes: other top-level arguments", name, at, static_at, (unsigned long)tlab.length]]);
+    id<MTLBuffer> t = [dev newBufferWithLength:24 * desc.count options:MTLResourceStorageModeShared];
+    for (NSUInteger k = 0; k < desc.count; k++) {
+        uint64_t *e = (uint64_t *)t.contents + 3 * k;
+        e[0] = make_sampler(desc[k], [NSString stringWithFormat:@"%@ %lu", name, (unsigned long)k]).gpuResourceID._impl; e[1] = 0; e[2] = [bias[k] unsignedLongLongValue];
+    }
+    id<MTLBuffer> top = [dev newBufferWithBytes:tlab.contents length:tlab.length options:MTLResourceStorageModeShared];
+    uint64_t a = t.gpuAddress; memcpy((uint8_t *)top.contents + at, &a, 8);
+    [made_here addAllocation:t]; [made_here addAllocation:top]; [made_here commit]; [made_here requestResidency];
+    [keep addObject:t];
+    [own_tlab setObject:top forKey:p];
+    fprintf(stderr, "static samplers\t%s: its own %lu\n", name.UTF8String, (unsigned long)desc.count);
+}
+
 static void load(void)
 {
     keep = [NSMutableArray new];
     NSData *mj = file(@"manifest.json");
     if (!mj) die("%s: no manifest.json (capture failed or not written yet)", bundle);
     M = [NSJSONSerialization JSONObjectWithData:mj options:0 error:nil];
+    incomplete();
     NSArray *bl = M[@"buffers"];
     nB = (long)bl.count;
     B = calloc((size_t)nB + 1, sizeof *B);
@@ -289,22 +460,10 @@ static void load(void)
             if (!T[i].t) die("texture %s could not be made", [NSString stringWithFormat:@"%ld %@", i, e]);
             ridmap[@(hex(e[@"rid"]))] = @(T[i].t.gpuResourceID._impl);
         }
+    upload_flush();
     NSDictionary *sm = M[@"samplers"];
     for (NSString *k in sm) {
-        NSArray *f = sm[k];
-        MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
-        d.minFilter = [f[0] unsignedLongValue]; d.magFilter = [f[1] unsignedLongValue]; d.mipFilter = [f[2] unsignedLongValue];
-        d.sAddressMode = [f[3] unsignedLongValue]; d.tAddressMode = [f[4] unsignedLongValue]; d.rAddressMode = [f[5] unsignedLongValue];
-        d.compareFunction = [f[6] unsignedLongValue];
-        if ([f[7] unsignedLongValue]) { if (@available(macOS 26.0, *)) d.reductionMode = [f[7] unsignedLongValue]; }
-        d.maxAnisotropy = MAX(1u, [f[8] unsignedLongValue]);
-        uint32_t a = [f[9] unsignedIntValue], b = [f[10] unsignedIntValue]; float lo, hi; memcpy(&lo, &a, 4); memcpy(&hi, &b, 4);
-        d.lodMinClamp = lo; d.lodMaxClamp = hi;
-        d.borderColor = [f[11] unsignedLongValue]; d.normalizedCoordinates = [f[12] boolValue];
-        d.supportArgumentBuffers = YES;
-        id<MTLSamplerState> s = [dev newSamplerStateWithDescriptor:d];
-        if (!s) die("sampler %s could not be made", k);
-        [keep addObject:s];
+        id<MTLSamplerState> s = make_sampler(sm[k], k);
         ridmap[@(hex(k))] = @(s.gpuResourceID._impl);
     }
     stale_ex = [NSMutableArray new];
@@ -335,6 +494,7 @@ static void load(void)
         fprintf(stderr, "dcap-replay: --relocate-data: %llu pointer words relocated\n", (unsigned long long)nP);
     }
     NSMutableData *tl8 = [file(M[@"dispatch"][@"tlab"]) mutableCopy] ?: [NSMutableData dataWithLength:16];
+    static_samplers(tl8);
     for (NSUInteger o = 0; o + 8 <= tl8.length; o += 8) {
         uint64_t v; memcpy(&v, (uint8_t *)tl8.mutableBytes + o, 8);
         int ok; uint64_t r = reloc(v, &ok);
@@ -376,7 +536,8 @@ static void load(void)
     [rs commit];
     [rs requestResidency];
     [queue addResidencySet:rs];
-    [keep addObject:rs];
+    made_here = rs;
+    own_tlab = [NSMapTable strongToStrongObjectsMapTable];
 }
 
 static id<MTLComputePipelineState> pipeline_from(NSString *path, NSString *entry, int is_ir)
@@ -444,7 +605,8 @@ static double run(id<MTLComputePipelineState> p)
     m4_what = "the dispatch";
     double us = m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) {
         long hi = [M[@"dispatch"][@"heap"] longValue], si = [M[@"dispatch"][@"sampler_heap"] longValue];
-        m4_bind(c, p, hi >= 0 ? B[hi].b.gpuAddress : 0, si >= 0 ? B[si].b.gpuAddress : 0, tlab.gpuAddress);
+        id<MTLBuffer> top = [own_tlab objectForKey:p] ?: tlab;
+        m4_bind(c, p, hi >= 0 ? B[hi].b.gpuAddress : 0, si >= 0 ? B[si].b.gpuAddress : 0, top.gpuAddress);
         int any = 0;
         for (int k = 0; k < times; k++) for (NSArray *g in groups) {
             MTLSize s = MTLSizeMake([g[0] unsignedLongValue], [g[1] unsignedLongValue], [g[2] unsignedLongValue]);
@@ -465,6 +627,7 @@ static void reset(void)
     buf_reset(0);
     for (long i = 0; i < nT; i++)
         if ([T[i].e[@"parent"] longValue] < 0 && !T[i].e[@"buffer"] && [T[i].e[@"writable"] boolValue]) tex_upload(i, @"before");
+    upload_flush();
 }
 
 // ---- comparison ----
@@ -509,6 +672,21 @@ static snap take(void)
         for (NSDictionary *sub in T[i].e[@"subresources"]) [s.tex addObject:@[@(i), sub, tex_read(i, sub)]];
     }
     return s;
+}
+// One number for what differs between two snapshots: where, and the bytes. Two candidates with the same number (and the same count) wrote the same.
+static NSString *differs_fnv(snap a, snap b)
+{
+    __block uint64_t h = 14695981039346656037ull;
+    void (^mix)(const uint8_t *, uint64_t) = ^(const uint8_t *p, uint64_t n) { for (uint64_t k = 0; k < n; k++) h = (h ^ p[k]) * 1099511628211ull; };
+    for (long i = 0; i < nB; i++) for (uint64_t o = 0; o < B[i].len; o += 4096) {
+        uint64_t n = MIN(4096, B[i].len - o), at[2] = { (uint64_t)i, o };
+        if (memcmp(a.buf[i] + o, b.buf[i] + o, n)) { mix((uint8_t *)at, 16); mix(a.buf[i] + o, n); }
+    }
+    for (NSUInteger k = 0; k < a.tex.count; k++) {
+        NSData *x = a.tex[k][2]; uint64_t at = k;
+        if (![x isEqual:b.tex[k][2]]) { mix((uint8_t *)&at, 8); mix(x.bytes, x.length); }
+    }
+    return [NSString stringWithFormat:@"%016llx", h];
 }
 static void drop(snap s) { for (long i = 0; i < nB; i++) free(s.buf[i]); free(s.buf); }
 
@@ -635,7 +813,7 @@ int main(int argc, char **argv)
             fclose(sy_out); fwrite(text, 1, len, stdout);
             return r;
         }
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave] [--steady MS]] [--zero-unmapped] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--dxil F] [--static-samplers OFFSET:COUNT | none] [--msl F | --lib F.metallib [--entry E] [--dxil F]]... [--time [--n N] [--repeat K] [--interleave] [--steady MS]] [--zero-unmapped] [--incomplete] [--dump DIR [--dump-only GLOB]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
         NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
@@ -648,13 +826,19 @@ int main(int argc, char **argv)
             } else if (!strcmp(argv[i], "--entry") && i + 1 < argc) {
                 NSString *e = [NSString stringWithUTF8String:argv[++i]];
                 if (variants.count) variants.lastObject[@"entry"] = e; else early_entry = e;
-            } else if (!strcmp(argv[i], "--interleave")) interleave = 1;
+            } else if (!strcmp(argv[i], "--dxil") && i + 1 < argc) {
+                NSString *x = [NSString stringWithUTF8String:argv[++i]];
+                if (variants.count) variants.lastObject[@"dxil"] = x; else ref_dxil = x;
+            } else if (!strcmp(argv[i], "--static-samplers") && i + 1 < argc) static_arg = [NSString stringWithUTF8String:argv[++i]];
+            else if (!strcmp(argv[i], "--interleave")) interleave = 1;
             else if (!strcmp(argv[i], "--json") && i + 1 < argc) json = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--time")) timing = 1;
             else if (!strcmp(argv[i], "--steady") && i + 1 < argc) steady = atof(argv[++i]);
             else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = MAX(1, atoi(argv[++i]));
             else if (!strcmp(argv[i], "--zero-unmapped")) zero_unmapped = 1;
+            else if (!strcmp(argv[i], "--incomplete")) incomplete_ok = 1;
+            else if (!strcmp(argv[i], "--dump-only") && i + 1 < argc) dump_only = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--relocate-data")) relocate_data_v = 1;
             else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--gfx10-oracle")) oracle = 1;
@@ -679,9 +863,13 @@ int main(int argc, char **argv)
         id<MTLComputePipelineState> ref = reference();
         NSMutableArray<id<MTLComputePipelineState>> *cands = [NSMutableArray new];
         if (early_entry && variants.count && !variants[0][@"entry"]) variants[0][@"entry"] = early_entry;
-        for (NSDictionary *v in variants)
+        for (NSDictionary *v in variants) {
             [cands addObject:[v[@"lib"] boolValue] ? pipeline_from_lib(v[@"path"], v[@"entry"])
                                                    : pipeline_from(v[@"path"], v[@"entry"], 0)];
+            candidate_samplers(cands.lastObject, v[@"dxil"], [v[@"path"] lastPathComponent]);
+        }
+        if (static_rep.count) rep[@"static_samplers"] = static_rep;
+        if (incomplete_rep) rep[@"incomplete"] = incomplete_rep;
         int rc = 0, eq;
         // 1. reference vs captured outputs.
         run(ref);
@@ -690,9 +878,9 @@ int main(int argc, char **argv)
             [[NSFileManager defaultManager] createDirectoryAtPath:dump_dir withIntermediateDirectories:YES attributes:nil error:nil];
             for (NSArray *t in r1.tex) {
                 NSDictionary *sub = t[1]; NSData *bef = file(sub[@"before"]);
-                if (bef && [bef isEqualToData:t[2]]) continue;
-                [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.ref",
-                                   t[0], sub[@"level"], sub[@"slice"], sub[@"plane"]]] atomically:NO];
+                NSString *name = [NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.ref", t[0], sub[@"level"], sub[@"slice"], sub[@"plane"]];
+                if ((bef && [bef isEqualToData:t[2]]) || !dump_wants(name)) continue;
+                [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:name] atomically:NO];
             }
         }
         rep[@"match"] = compare(r1, NULL, &eq);
@@ -713,11 +901,12 @@ int main(int argc, char **argv)
             int ceq;
             NSMutableDictionary *r = [compare(c, &r1, &ceq) mutableCopy];
             if (!ceq) rc = 2;
+            r[@"differs_fnv"] = ceq ? @"" : differs_fnv(c, r1);
             if (dump_dir) for (NSUInteger q = 0; q < c.tex.count; q++) {   // what differs from the captured program's
                 NSArray *t = c.tex[q]; NSDictionary *sub = t[1];
                 if ([t[2] isEqual:r1.tex[q][2]]) continue;
-                [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.cand%lu",
-                                   t[0], sub[@"level"], sub[@"slice"], sub[@"plane"], (unsigned long)k + 1]] atomically:NO];
+                NSString *name = [NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.cand%lu", t[0], sub[@"level"], sub[@"slice"], sub[@"plane"], (unsigned long)k + 1];
+                if (dump_wants(name)) [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:name] atomically:NO];
             }
             drop(c);
             if (k == 0) rep[@"candidate"] = [r copy];

@@ -20,7 +20,7 @@ number `present` on. Bundle: `<out>/<label>-<n>/`.
   left out); after the dispatch, the 4 KiB pages that changed
 - every texture a heap entry names (views: their parent, all levels, slices and planes; texture buffers: their buffer);
   after the dispatch, writable textures' subresources that changed
-- samplers named by either heap (their descriptor fields, from `dcap_note_sampler`)
+- samplers named by either heap or by the program's table of static samplers (their descriptor fields, from `dcap_note_sampler`)
 - the program: the converter's output file (`pipeline.ir`, VMIR: magic, entry, reflection, metallib) or MSL source
   (`pipeline.metal`), and the DXIL
 - indirect dispatches: the argument records the encoder read (groups resolved in the manifest)
@@ -42,8 +42,20 @@ captured program. `--repeat K` times K overlapping copies of the dispatch in one
 to time alone); outputs are still compared after a single one. `--steady MS` starts every timed run
 behind MS ms of plain arithmetic in the same command buffer, outside the timestamps, and puts the inputs back once instead of before
 every run: after a pause the GPU's clock is low, and a dispatch of 0.3 ms measures the ramp. The report has every sample (`us`).
-`candidates` in the report has one comparison per candidate (`candidate` stays the first).
+`candidates` in the report has one comparison per candidate (`candidate` stays the first); two candidates with the same `differs_fnv` wrote the same.
 Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
+
+## Static samplers, and what is refused
+
+A program's static samplers lie in a table of their own behind a word of the top-level arguments. The converter's reflection (`pipeline.ir`) says where;
+other backends call `dcap_note_static_samplers(handle, offset, count)`, and for an older bundle there is `--static-samplers OFFSET:COUNT` (or `none`).
+The replayer gives each entry a sampler of its own process. What the bundle does not describe is made from the root signature in the program's DXIL
+(`pipeline.dxil`, or `--dxil F` before any candidate), and what both describe must agree. Each program has its own list: give `--dxil F` after a candidate too,
+else it reads the captured program's, and a line says so.
+
+`NOT FAITHFUL ...`, exit 2 and nothing run: an entry that nothing describes, a disagreement, a table elsewhere, or files that the manifest names and the
+folder does not hold (`--incomplete` runs those with unset inputs; good for a check of the tool, not for a picture or a time).
+`--dump DIR --dump-only GLOB` writes only the textures that fit, such as `'tex-12-*'`.
 
 ## Metal 4 only
 

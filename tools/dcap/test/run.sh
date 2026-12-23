@@ -97,6 +97,35 @@ PY
 $R "$work/bundles/tampered" >/dev/null; check $? 2 "tampered input -> MISMATCH (positive control)"
 $R "$work/bundles/direct-2" --time --n 20 --msl "$here/kernel.metal" --entry main0 --json "$work/time.json" >/dev/null; check $? 0 "timing n=20"
 $R "$work/bundles/direct-2" --gfx10-oracle >/dev/null; check $? 3 "gfx10 oracle says unsupported"
+$R "$work/bundles/direct-2" --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/kernel.metal" --entry main0 --msl "$here/kernel.metal" --entry post --json "$work/fnv.json" >/dev/null 2>&1
+check "$(python3 -I -c "import json,sys; f=[c['differs_fnv'] for c in json.load(open(sys.argv[1]))['candidates']]; print(f[0]!='' and f[0]==f[1], f[2]=='', f[3] not in f[:3])" "$work/fnv.json")" "True True True" "differs_fnv: the same for the same output, empty for the reference's, another for another"
+# --dump-only: only what fits is written. A file gone from the folder: refused, and with --incomplete said in the report.
+mkdir -p "$work/dump-all" "$work/dump-one"; D2="$work/bundles/direct-2"; C2="--msl $here/candidate-ulp.metal --entry cand"
+$R "$D2" $C2 --dump "$work/dump-all" >/dev/null 2>&1; one=$(ls "$work/dump-all" | grep '\.ref$' | head -1)
+$R "$D2" $C2 --dump "$work/dump-one" --dump-only "${one%.ref}.cand*" >/dev/null 2>&1; check "$([ -n "$one" ] && echo y)/$(ls "$work/dump-one")" "y/${one%.ref}.cand1" "--dump-only writes the files that fit and no other"
+rm_free "$work/gone"; cp -R "$D2" "$work/gone"; g=$(python3 -I -c "import json,sys; m=json.load(open(sys.argv[1])); print(next(s['before'] for t in m['textures'] for s in t.get('subresources') or [] if s.get('before')))" "$D2/manifest.json"); mv "$work/gone/$g" "$work/gone-file"
+$R "$work/gone" >/dev/null 2>"$work/gone.err"; check "$?/$(grep -c "^NOT FAITHFUL.*1 of .*first $g" "$work/gone.err")" 2/1 "a texture's data gone from the bundle -> NOT FAITHFUL"
+$R "$work/gone" --incomplete --json "$work/gone.json" >/dev/null 2>"$work/gone.err"; check "$(grep -c '^INCOMPLETE BUNDLE' "$work/gone.err")/$(grep -c '"inputs_gone" : 1' "$work/gone.json")" 1/1 "--incomplete runs it and says so"
+# Static samplers: their table is behind a root pointer. Two of them, neither in a heap; the output changes with either.
+for how in 1 undescribed; do rm_free "$work/static-$how"; mkdir -p "$work/static-$how"; DCAP_TEST_STATIC=$how "$work/bin/dcap-synthetic" "$work/static-$how" "$here/kernel.metal" >/dev/null 2>"$work/static-$how.log"; done
+S="$work/static-1/direct-2"; U="$work/static-undescribed/direct-2"; K="--msl $here/kernel.metal --entry main0"
+mk() { python3 -I "$here/make-rts0.py" "$@"; }
+mk "$work/rs-good.dxil" 2 2 0,1,1,1 21,3,3,3; mk "$work/rs-bad.dxil" 2 2 0,1,1,1 21,1,1,1; mk "$work/rs-swap.dxil" 2 2 21,3,3,3 0,1,1,1; mk "$work/rs-moved.dxil" 2 3 0,1,1,1 21,3,3,3
+$R "$S" --json "$work/static.json" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c 'root+24: 2 entries, 2 described by the capture (0 checked' "$work/static.err")" 0/1 "static samplers: captured and replayed -> MATCH"
+$R "$S" --dxil "$work/rs-good.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '2 described by the capture (2 checked' "$work/static.err")" 0/1 "static samplers: the root signature says the same as the capture"
+$R "$S" --dxil "$work/rs-bad.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*entry 1' "$work/static.err")" 2/1 "static samplers: another root signature than the captured one -> NOT FAITHFUL"
+check "$(grep -c '1 of 2 static samplers are not described' "$work/static-undescribed.log")" 2 "static samplers: the capture says that one was never described"
+$R "$U" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*entry 0.*described nowhere' "$work/static.err")" 2/1 "static samplers: one left out -> NOT FAITHFUL, exit 2"
+$R "$U" --dxil "$work/rs-good.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '1 described by the capture (1 checked against the root signature), 1 by the root signature alone' "$work/static.err")" 0/1 "static samplers: the one left out made from the root signature -> MATCH"
+$R "$S" $K --dxil "$work/rs-good.dxil" >/dev/null 2>&1; check $? 0 "static samplers: a candidate with its own list, the same -> EQUAL"
+$R "$S" $K --dxil "$work/rs-swap.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c 'kernel.metal: its own 2' "$work/static.err")" 2/1 "static samplers: a candidate with another list -> not EQUAL"
+$R "$S" $K --dxil "$work/rs-swap.dxil" $K >/dev/null 2>"$work/static.err"; check "$(grep -c 'no --dxil' "$work/static.err")" 1 "static samplers: a candidate without a list is named"
+$R "$S" $K --dxil "$work/rs-moved.dxil" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*other top-level arguments' "$work/static.err")" 2/1 "static samplers: a candidate that takes them elsewhere -> NOT FAITHFUL"
+# A bundle that does not say where they are (captured before 23 Dec 2026, no converter reflection).
+rm_free "$work/static-old"; cp -R "$S" "$work/static-old"
+python3 -I -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); del m['dispatch']['static_samplers']; json.dump(m,open(p,'w'))" "$work/static-old/manifest.json"
+$R "$work/static-old" >/dev/null 2>"$work/static.err"; check "$?/$(grep -c '^NOT FAITHFUL.*root+24 leads to' "$work/static.err")" 2/1 "static samplers: a table that nobody told of -> NOT FAITHFUL"
+$R "$work/static-old" --static-samplers 24:2 >/dev/null 2>&1; check $? 0 "static samplers: told on the command line -> MATCH"
 # Several variants timed in turn.
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --msl "$here/candidate-ulp.metal" --entry cand --time --n 4 --json "$work/inter.json" >/dev/null; check $? 2 "two candidates: not EQUAL if one differs"
 python3 -I - "$work" <<'PY'
