@@ -439,7 +439,6 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
             if (f1) {
                 id<MTLTexture> t = [tex_known objectForKey:@(f1)];
                 if (t) dcap_add_tex(j, tindex, bindex, t);
-                else if (smp_known[@(f1)]) j.samplers[@(f1)] = smp_known[@(f1)];
                 else { un_f1++; if (un_ex.count < 8) [un_ex addObject:[NSString stringWithFormat:@"heap[%llu].f1=0x%llx", k, f1]]; }
             }
         }

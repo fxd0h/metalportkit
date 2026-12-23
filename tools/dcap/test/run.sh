@@ -99,6 +99,9 @@ $R "$work/bundles/direct-2" --time --n 20 --msl "$here/kernel.metal" --entry mai
 $R "$work/bundles/direct-2" --gfx10-oracle >/dev/null; check $? 3 "gfx10 oracle says unsupported"
 $R "$work/bundles/direct-2" --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/candidate-ulp.metal" --entry cand --msl "$here/kernel.metal" --entry main0 --msl "$here/kernel.metal" --entry post --json "$work/fnv.json" >/dev/null 2>&1
 check "$(python3 -I -c "import json,sys; f=[c['differs_fnv'] for c in json.load(open(sys.argv[1]))['candidates']]; print(f[0]!='' and f[0]==f[1], f[2]=='', f[3] not in f[:3])" "$work/fnv.json")" "True True True" "differs_fnv: the same for the same output, empty for the reference's, another for another"
+# Textures and samplers are numbered apart: the same number for one of each is two things.
+rm_free "$work/same-id"; cp -R "$work/bundles/direct-2" "$work/same-id"; python3 -I "$here/same-id.py" "$work/same-id" >"$work/same-id.txt" 2>&1
+$R "$work/same-id" >/dev/null 2>&1; check "$?/$(grep -c 'now, as a sampler is' "$work/same-id.txt")" 0/1 "a texture and a sampler with the same id -> each its own, MATCH"
 # --dump-only: only what fits is written. A file gone from the folder: refused, and with --incomplete said in the report.
 mkdir -p "$work/dump-all" "$work/dump-one"; D2="$work/bundles/direct-2"; C2="--msl $here/candidate-ulp.metal --entry cand"
 $R "$D2" $C2 --dump "$work/dump-all" >/dev/null 2>&1; one=$(ls "$work/dump-all" | grep '\.ref$' | head -1)

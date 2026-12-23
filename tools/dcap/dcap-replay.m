@@ -57,7 +57,8 @@ typedef struct { uint64_t gpu, len; id<MTLBuffer> __strong b; span *before; uint
 static rbuf *B; static long nB;
 typedef struct { id<MTLTexture> __strong t; NSDictionary *e; } rtex;
 static rtex *T; static long nT;
-static NSMutableDictionary<NSNumber *, NSNumber *> *ridmap;   // old resource id -> new
+// Old resource id -> new. Textures and samplers are numbered apart and both from small numbers: one map for the two gives textures the ids of samplers.
+static NSMutableDictionary<NSNumber *, NSNumber *> *ridmap, *smpmap;
 static id<MTLBuffer> tlab;
 static id<MTLResidencySet> made_here;   // everything this file makes
 static NSMapTable *own_tlab;             // pipeline -> its own top-level arguments (static samplers of its own)
@@ -241,7 +242,7 @@ static void relocate_heaps(void)
             for (int f = 0; f < 2; f++) {
                 uint64_t v = e[3 * k + f];
                 if (!v) continue;
-                NSNumber *m = ridmap[@(v)];
+                NSNumber *m = f ? ridmap[@(v)] : smpmap[@(v)];   // f0 of either heap: an address or a sampler; f1: a texture
                 if (m) { e[3 * k + f] = m.unsignedLongLongValue; relocated++; continue; }
                 NSString *at = [NSString stringWithFormat:@"%@[%llu].f%d", key, k, f];
                 if (f == 0) {
@@ -356,7 +357,7 @@ static void static_samplers(NSData *top)
         NSString *key = [NSString stringWithFormat:@"0x%llx", id_];
         NSArray *f = sm[key], *w = k < (long)desc.count ? desc[(NSUInteger)k] : nil;
         if (f && w && ![f isEqualToArray:w]) { [bad addObject:[NSString stringWithFormat:@"entry %ld (id %@): captured as %@ and in the root signature %@", k, key, [f componentsJoinedByString:@" "], [w componentsJoinedByString:@" "]]]; continue; }
-        if (f) { new_ = ridmap[@(id_)].unsignedLongLongValue; known++; }
+        if (f) { new_ = smpmap[@(id_)].unsignedLongLongValue; known++; }
         else if (w) { new_ = make_sampler(w, key).gpuResourceID._impl; made++; }
         else { [bad addObject:[NSString stringWithFormat:@"entry %ld (id %@) is described nowhere: not among the bundle's samplers%@", k, key, desc ? @", nor in the root signature" : @", and no root signature (--dxil)"]]; continue; }
         if (nP == capP) { capP = capP ? capP * 2 : 4096; P = realloc(P, capP * sizeof *P); }
@@ -416,7 +417,7 @@ static void load(void)
         for (uint64_t s = 0; s < B[i].na; s++) for (uint64_t o = B[i].after[s].off; o < B[i].after[s].off + B[i].after[s].len; o += 4096) B[i].dirty[o / 4096] = 1;
     }
     buf_reset(1);
-    ridmap = [NSMutableDictionary new];
+    ridmap = [NSMutableDictionary new]; smpmap = [NSMutableDictionary new];
     NSArray *tl = M[@"textures"];
     nT = (long)tl.count;
     T = calloc((size_t)nT + 1, sizeof *T);
@@ -464,7 +465,7 @@ static void load(void)
     NSDictionary *sm = M[@"samplers"];
     for (NSString *k in sm) {
         id<MTLSamplerState> s = make_sampler(sm[k], k);
-        ridmap[@(hex(k))] = @(s.gpuResourceID._impl);
+        smpmap[@(hex(k))] = @(s.gpuResourceID._impl);
     }
     stale_ex = [NSMutableArray new];
     zero_page = [dev newBufferWithLength:1 << 24 options:MTLResourceStorageModeShared];
