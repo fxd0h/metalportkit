@@ -24,7 +24,7 @@ MAX_WAIT = 50            # seconds one call may wait for a job (clients give up 
 INSTRUCTIONS = """metalportkit: run and follow jobs on this Mac, and judge measurements. One tool per question; use these instead of ssh, ps, pgrep, sleep loops, nohup or your own compare scripts.
 JOBS
 - start a build, test, script or measurement: run_job (returns a job id at once), then check_job with that id for the result and its output
-- what runs, what waits and why: list_jobs. May I take a timing now: is_machine_quiet. Is program X up: is_program_running. Will N GB fit: does_memory_fit
+- what runs, what waits and why: list_jobs. May I take a timing now: is_machine_quiet. Is program X up: is_program_running. Will N GB fit: does_memory_fit. Is memory watched: is_memory_guarded
 BEFORE A RUN
 - is this binary/cache current: is_build_fresh. May these settings go together: check_switches. Is my A/B plan valid: check_experiment
 JUDGE A CHANGE

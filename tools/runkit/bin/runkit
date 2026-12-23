@@ -15,6 +15,7 @@
   runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
   runkit run    [options] -- CMD...   the same in the foreground: returns with the exit code of CMD
   runkit memwatch start|stop|status|run                            one watcher per machine: protects it however a job was started
+  runkit memwatch status [--json]                                  is it watching, and what did it stop last
   runkit running --name N [--args RE] [--json]   is program N running? by argv[0] basename, never by command text
 Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
 import os, subprocess, sys

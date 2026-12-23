@@ -27,7 +27,7 @@ threshold, format or logic of its own.
 | what is already known; record a finding | `find_fact`, `add_fact` | `revfacts` |
 | anything else | `find_command` | `metalportkit commands` |
 
-A tool whose command is not in the checkout is not listed (`is_memory_guarded` waits for `runkit memwatch status --json`).
+A tool whose command is not in the checkout is not listed.
 
 ## What a result looks like
 

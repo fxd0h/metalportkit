@@ -114,6 +114,17 @@ class T(unittest.TestCase):
             self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact"), x["name"])
             self.assertEqual(an["destructiveHint"], x["name"] == "run_job")
 
+    @unittest.skipUnless(sys.platform == "darwin", "the memory watcher needs macOS")
+    def test_memory_guard_answers_without_a_watcher(self):
+        home = self.p("no-watcher-home")
+        os.makedirs(home, exist_ok=True)
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=home))
+        try:
+            r = self.says(s.call("is_memory_guarded"), "No", "no watcher is running")
+            self.assertIn("runkit memwatch start", r["next"])
+        finally:
+            s.close()
+
     def test_missing_command_hides_its_tool(self):
         root = self.p("half-checkout")
         shutil.copytree(os.path.join(REPO, "tools"), os.path.join(root, "tools"), ignore=shutil.ignore_patterns("target", "scratch", "runkit-hazards", "node_modules"))

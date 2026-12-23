@@ -225,6 +225,28 @@ class Lifecycle(Base):
         self.assertIn("WARN memwatch: no watcher is running, and this machine has wired-heavy work (wired 21000 MB", out)
 
 
+    def test_status_json_and_new_jobs_wait_at_the_high_mark(self):
+        r = self.runkit("memwatch", "status", "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(W.json.loads(r.stdout)["running"])
+        write(self.mem, HIGH)
+        watcher = self.watcher()
+        state = os.path.join(self.home, "memwatch", "state.json")
+        self.until("high", lambda: '"level": "high"' in read(state), 30)
+        x = W.json.loads(self.runkit("memwatch", "status", "--json").stdout)
+        self.assertEqual((x["running"], x["level"], x["pid"]), (True, "high", watcher.pid))
+        mark = os.path.join(self.d, "ran")
+        env = {"MPK_RUNKIT_HEAVY_POLL": "0.2", "MPK_RUNKIT_HEAVY_LOCK": os.path.join(self.d, "heavy.lock")}
+        r = self.runkit("start", "--", "touch", mark, **env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("state=queued", r.stdout)
+        self.assertIn("memory watcher reports level=high", r.stdout)
+        time.sleep(1.0)
+        self.assertFalse(os.path.exists(mark))
+        write(self.mem, OK)
+        self.until("the job ran", lambda: os.path.exists(mark), 60)
+
+
 class Choice(unittest.TestCase):
     """Which process may be stopped: pure, with made-up processes."""
 

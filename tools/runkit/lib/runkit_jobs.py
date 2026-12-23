@@ -34,6 +34,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
 import runkit_mem as mem  # noqa: E402
+import runkit_memwatch
 import runkit_sched as sched  # noqa: E402
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
@@ -454,6 +455,10 @@ class Admission(object):
     def try_admit(self):
         """-> '' when admitted (locks held), else why it has to wait."""
         j = self.job
+        why = runkit_memwatch.hold()
+        if why:
+            self._drop("gate")      # held back for memory: do not keep others behind a gate this job cannot pass
+            return why
         if j["fit"]:
             return self._try_fit()
         hp = self.higher_priority_waiter()

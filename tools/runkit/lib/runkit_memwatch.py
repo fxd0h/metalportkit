@@ -5,7 +5,7 @@ started by plain ssh can wire a machine to the point where the kernel watchdog p
 
 What it does, every memguard poll_ms (250), with the floors of runkit_mem (the same test runkit-guard uses):
   high mark   unwired headroom below max(high_gb, high_pct of RAM): a warning, and `level: high` in the state file
-              (job admission reads it and holds new jobs).
+              (runkit's job admission reads it and new jobs wait).
   floor       runkit_mem.runtime_low() twice in a row: stop the biggest process that is OURS (SIGTERM, SIGKILL after
               grace_s), then sample again. The time from floor to stop is measured and logged.
 OURS = the same user, and the executable path or the working directory under a prefix of [memwatch] roots. There is no
@@ -39,9 +39,10 @@ NOT_BY_CWD = ("/System/", "/Applications/")
 DEVELOPER_DIRS = ("/Contents/Developer/",)       # tools inside an IDE bundle are not the application
 
 USAGE = """runkit memwatch start | stop | status | run      (also: --status)
+  runkit memwatch status [--json]
   start   start the watcher in the background (one per machine) and wait for its first heartbeat
   stop    stop it
-  status  running or not, level, roots, last stop. Exit 0 running | 1 not running
+  status  running or not, level, roots, last stop. Exit 0 running | 1 not running. --json: one object
   run     run it in the foreground
 Settings and what it may stop: see lib/runkit_memwatch.py. Exit 4: not macOS.
 """
@@ -389,9 +390,24 @@ def stop():
     return 0
 
 
-def status():
+def hold():
+    """-> why a new job has to wait for the watcher, or '': a live watcher says the machine is above its high mark."""
+    s = read_state()
+    if not s or s.get("level") == "ok" or s.get("stopped") or time.time() - s.get("heartbeat", 0) > STALE_S or not running():
+        return ""
+    return "the memory watcher reports level=%s (wired %d MB of %d MB)" % (s["level"], s.get("wired_mb", 0), s.get("memsize_mb", 0))
+
+
+def status(as_json=False):
     ok, line = health()
     s = read_state() or {}
+    if as_json:
+        print(json.dumps({"format": "runkit-memwatch-status", "version": 1, "running": ok, "line": line,
+                          "level": s.get("level") if ok else None, "pid": s.get("pid") if ok else None,
+                          "roots": s.get("roots", []) if ok else settings()["roots"],
+                          "heartbeat_age_s": round(time.time() - s["heartbeat"], 1) if s.get("heartbeat") else None,
+                          "last_stop": s.get("last_stop"), "last_alert": s.get("last_alert")}))
+        return 0 if ok else 1
     print("RUNKIT-MEMWATCH " + line)
     if s.get("last_stop"):
         x = s["last_stop"]
@@ -402,7 +418,8 @@ def status():
 
 
 def main(argv):
-    cmd = argv[0] if len(argv) == 1 else ""
+    as_json = argv[1:] == ["--json"] and argv[0] in ("status", "--status")
+    cmd = argv[0] if len(argv) == 1 or as_json else ""
     if cmd in ("-h", "--help"):
         sys.stdout.write(USAGE)
         return 0
@@ -412,7 +429,8 @@ def main(argv):
     if sys.platform != "darwin":
         sys.stderr.write("runkit memwatch: needs macOS\n")
         return 4
-    return {"start": start, "stop": stop, "status": status, "--status": status, "run": lambda: Watcher().run()}[cmd]()
+    show = lambda: status(as_json)
+    return {"start": start, "stop": stop, "status": show, "--status": show, "run": lambda: Watcher().run()}[cmd]()
 
 
 if __name__ == "__main__":
