@@ -1,7 +1,8 @@
 #!/bin/bash
 # runkit selftest: exercises every tool against synthetic data. No network, no global state: everything lives in
-# $MPK_RUNKIT_TEST_DIR (default scratch/selftest-<pid> inside this repo, git-ignored). Takes about 40 s (it waits for timeouts).
-# Usage: test/selftest.sh [name-filter]
+# $MPK_RUNKIT_TEST_DIR (default scratch/selftest-<pid> inside this repo, git-ignored). It waits for timeouts; a full run
+# starts its blocks side by side and takes about a minute.
+# Usage: test/selftest.sh [name-filter]      (a filter runs the matching blocks one after another)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
 T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
@@ -9,7 +10,31 @@ pass=0; fail=0; only=${1:-}
 ok() { # ok NAME CONDITION-EXIT-STATUS
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
 }
-want() { [ -z "$only" ] || [[ $1 == *$only* ]]; }
+PART=${MPK_RUNKIT_SELFTEST_PART:-}     # set by the parallel run below: exactly this block
+want() { if [ -n "$PART" ]; then [ "$1" = "$PART" ]; else [ -z "$only" ] || [[ $1 == *$only* ]]; fi; }
+SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-idle"
+
+# ---------------------------------------------------------------- a full run: every block is a process of its own, several at a time
+# Each part has its own work directory and state. MPK_RUNKIT_SELFTEST_JOBS: how many at once (default: half the cores, 3 to 10).
+if [ -z "$only$PART" ]; then
+  parts="$(sed -n 's/^if want \([a-z0-9]*\); then.*/\1/p' "$0") lint $SCHED_PARTS"; t0=$(date +%s)
+  nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
+  # the longest first, so that none is left alone at the end
+  first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in *" $p "*) ;; *) echo $p;; esac; done)"
+  printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
+  for p in $parts; do
+    grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"
+    l=$(tail -1 "$T/part-$p.txt")
+    case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
+  done
+  # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
+  DECLARED=453
+  if [ $((pass + fail)) -ne $DECLARED ]; then
+    echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
+  fi
+  echo "runkit selftest: $pass passed, $fail failed in $(( $(date +%s) - t0 )) s, $nj parts at a time (work dir $T, times in parts.txt)"
+  [ "$fail" = 0 ]; exit
+fi
 eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
 
 # ---------------------------------------------------------------- heavy: process-group timeout
@@ -310,8 +335,14 @@ if want switch; then
   eq "switches: inventory exit 1 when anything is off" $rc 1
   "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
   # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
-  py=$(command -v python3); out=$(MPK_TEST_DIR=$T "$py" "$ROOT/test/test_experiment.py" 2>&1); rc=$?
-  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | head -1))" $rc 0
+  # in three processes at a time: the end-to-end runs, the application lock, everything else
+  py=$(command -v python3); X=$ROOT/test/test_experiment.py; mkdir -p "$T/x1" "$T/x2" "$T/x3"
+  rest=$(sed -n 's/^class \([A-Za-z]*\)(unittest.TestCase).*/\1/p' "$X" | grep -v -x -e EndToEnd -e App)
+  ( MPK_TEST_DIR=$T/x1 "$py" "$X" EndToEnd > "$T/x1.txt" 2>&1; echo $? > "$T/x1.rc" ) &
+  ( MPK_TEST_DIR=$T/x2 "$py" "$X" App > "$T/x2.txt" 2>&1; echo $? > "$T/x2.rc" ) &
+  MPK_TEST_DIR=$T/x3 "$py" "$X" $rest > "$T/x3.txt" 2>&1; echo $? > "$T/x3.rc"; wait
+  out=$(cat "$T/x1.txt" "$T/x2.txt" "$T/x3.txt"; echo "Ran $(cat "$T"/x?.txt | awk '/^Ran /{n+=$2} END{print n+0}') tests"); rc=$(sort -n "$T"/x?.rc | tail -1)
+  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | tail -1))" $rc 0
   [ $rc = 0 ] || echo "$out" | tail -20
   unset MPK_RUNKIT_SWITCHES_LEDGER MPK_RUNKIT_SWITCHES_PREFIX
 fi
@@ -421,6 +452,7 @@ if want jobs || want wait || want slots || want idle || want queue || want cap |
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
+  export MPK_RUNKIT_JOBS_DEFAULT_CLASS=heavy      # these blocks test the exclusive lock; the default (auto) has the sched blocks
   R=$B/runkit
   jf() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]+"/jobs/"+sys.argv[2]+".json")).get(sys.argv[3]); print("" if v is None else v)' "$MPK_RUNKIT_HOME" "$1" "$2"; }
   jid() { sed -n 's/^JOB \([^ ]*\) .*/\1/p' <<<"$1"; }
@@ -881,13 +913,18 @@ if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
 fi
 
-# Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=388
-if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
-  echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
-fi
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
 if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?; fi
+
+# ---------------------------------------------------------------- sched: admission by memory (its own parts; each scenario also runs with a seeded fault)
+for sp in $SCHED_PARTS; do
+  if want "$sp"; then
+    MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_sched.py" $( [ "$sp" = sched-plan ] && echo plan || echo "live ${sp#sched-}" ) > "$T/$sp.txt" 2>&1; rc=$?
+    grep -E '^(ok  |FAIL) ' "$T/$sp.txt"
+    n=$(grep -c '^ok  ' "$T/$sp.txt"); f=$(grep -c '^FAIL' "$T/$sp.txt"); pass=$((pass + n)); fail=$((fail + f))
+    [ $rc = 0 ] || [ "$f" -gt 0 ] || { echo "FAIL $sp ended with $rc: $(tail -1 "$T/$sp.txt")"; fail=$((fail + 1)); }
+  fi
+done
 
 echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
 [ "$fail" = 0 ]

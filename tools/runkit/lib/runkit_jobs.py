@@ -18,15 +18,23 @@ a measured run to end. A slot job (`--slots N`) takes the same lock SHARED plus 
 run side by side and none starts beside an exclusive job. A gate lock held by a waiting exclusive job keeps new slot
 jobs out, so slot jobs cannot starve it. Slot jobs also wait for `min_free_mb` of available memory.
 
+Admission by memory (runkit_sched.py). The classes `timing`, `gpu` and `cpu` have no slots: each job reserves what its
+kind needed before (peak memory, wired memory, cores) and starts when the machine keeps its floors with every reservation
+counted. The decision is taken under one lock, $MPK_RUNKIT_HOME/sched.lock, and the reservation is written in the job's
+record before the lock is let go. `timing` runs alone. They hold the heavy lock too (timing exclusively, the others
+shared), so jobs of the older classes and these respect each other. Every such job runs under the wired guard (exit 76).
+
 Exit codes of the wrapper (a job's own status is in `rc`, never mixed up with these):
   job's own rc 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 killed as idle | 70 lost
-  (wait only) | 128+N died of signal N.
+  (wait only) | 76 stopped by the wired guard | 128+N died of signal N.
 """
 import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
 
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
+import runkit_mem as mem  # noqa: E402
+import runkit_sched as sched  # noqa: E402
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
 EX_LOST, EX_IDLE, EX_BUSY, EX_REFUSED, EX_CAP = 70, 71, 75, 78, 124
@@ -121,9 +129,13 @@ class Job(object):
 
 def make_record(a):
     """a: dict of parsed options -> a fresh queued record (not yet owned by any process)."""
-    cls = a.get("cls") or ("check" if a.get("slots") else "heavy")
+    cls = a.get("cls") or ("check" if a.get("slots") else a.get("default_class") or "heavy")
+    fit = cls in sched.CLASSES and not a.get("slots")
+    if cls == "timing" and a.get("slots"):
+        sys.stderr.write("--class timing runs alone: it cannot take --slots. Fix: leave --slots out\n")
+        sys.exit(EX_USAGE)
     if cls == "measured" and a.get("slots"):
-        sys.stderr.write("--class measured is exclusive: it cannot take --slots\n")
+        sys.stderr.write("--class measured is exclusive: it cannot take --slots. Fix: leave --slots out\n")
         sys.exit(EX_USAGE)
     cap = a.get("timeout")
     if cap is None:
@@ -133,7 +145,9 @@ def make_record(a):
             cap = conf("heavy", "timeout", 3600)
     return {
         "id": a.get("id") or new_id(), "name": a.get("name") or "", "cmd": a["cmd"], "cwd": os.getcwd(),
-        "class": cls, "slots": a.get("slots") or 0, "exclusive": not a.get("slots"), "cap_s": cap,
+        "class": cls, "slots": a.get("slots") or 0, "exclusive": cls == "timing" if fit else not a.get("slots"), "cap_s": cap,
+        "fit": fit, "kind": a.get("kind") or a.get("name") or sched.kind_of(a["cmd"]), "need_mb": a.get("need_mb"),
+        "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
         "priority": a.get("priority") or 0, "relaunch_of": a.get("relaunch_of") or "",
         "idle_min": a["idle_min"] if a.get("idle_min") is not None else conf("jobs", "idle_min", 20.0),
         "kill_idle": bool(a.get("kill_idle")),
@@ -143,6 +157,7 @@ def make_record(a):
         "out": a.get("out") or "", "result": a.get("result") or "", "state": "queued", "outcome": "", "reason": "",
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
+        "waiting_for": [], "expected_start": None, "fix": "",
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
     }
 
@@ -350,7 +365,7 @@ class Admission(object):
         never count as a measured run, whatever they contain (a `check` job run with --bench is still a check)."""
         out = set()
         for r in all_recs():
-            if r["id"] == self.job["id"] or r.get("state") != "running" or r.get("class") == "measured":
+            if r["id"] == self.job["id"] or r.get("state") != "running" or r.get("class") in ("measured", "timing"):
                 continue
             if r.get("pid"):
                 out |= tree_of(rows, r["pid"])
@@ -374,9 +389,73 @@ class Admission(object):
                 break
         return self.pri_val
 
+    def _sched_lock(self, limit_s=5.0):
+        """The one lock of the memory decisions. Waits a little, never for ever: a stopped holder must not stop the queue."""
+        path = os.path.join(home(), "sched.lock")
+        fd, end = self._open(path), time.time() + limit_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.ftruncate(fd, 0)
+                os.write(fd, b"%d\n" % os.getpid())
+                return fd, ""
+            except OSError:
+                if time.time() > end:
+                    pid = os.pread(fd, 32, 0).decode("ascii", "replace").strip()
+                    os.close(fd)
+                    return None, "the scheduler lock has been busy for %ds (holder pid %s)" % (limit_s, pid or "?")
+            time.sleep(0.01)
+
+    def _try_fit(self):
+        """Admission by memory: decide under the lock, write the reservation, take the heavy lock in the right mode."""
+        j = self.job
+        why = self.measured_run()
+        if why:
+            return why
+        if not j["asking"]:
+            j.set(asking=True)
+        fd, why = self._sched_lock()
+        if fd is None:
+            return why
+        try:
+            st = sched.settings()
+            waiting, running, w = decision_state(st)
+            why = sched.plan(waiting, running, w, st, now()).get(j["id"], "its record is not readable")
+            timing = j["class"] == "timing"
+            if why:
+                # a timing job that waits closes the gate to jobs of the older classes; the plan holds back the others
+                if timing and running and why.startswith("timing runs alone"):
+                    j.d["gate"] = self._flock("gate", self.gate, fcntl.LOCK_EX)
+                else:
+                    self._drop("gate")
+                    j.d["gate"] = False
+                return why
+            if not self._flock("gate", self.gate, fcntl.LOCK_EX if timing else fcntl.LOCK_SH):
+                if timing or not any(r.get("gate") and r["id"] != j["id"] for r in live_fit()[0]):
+                    q = sorted((r for r in all_recs() if r.get("state") == "queued" and r.get("exclusive") and
+                                r["id"] != j["id"]), key=lambda r: r["queued_at"])
+                    return sched.Why("an exclusive job closes the queue%s" % (
+                        ": %s (%s) since %s" % (q[0]["id"], what_is(q[0]), sched.at(q[0]["queued_at"])) if q else ""),
+                        [q[0]["id"]] if q else [])
+            if not self._flock("heavy", self.lock, fcntl.LOCK_EX if timing else fcntl.LOCK_SH):
+                self._drop("gate")
+                h = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and
+                     (timing or r.get("exclusive"))]
+                return sched.Why("the heavy lock is held by %s" % (", ".join("%s (class %s, %s) since %s" % (
+                    r["id"], r.get("class"), what_is(r), sched.at(r["started_at"])) for r in h[:3]) or "a process outside the registry"), [r["id"] for r in h])
+            self._drop("gate")
+            me = [sched.shrink_guess(q, w, st) for q in waiting if q["id"] == j["id"]][0]
+            j.set(admitted_at=now(), gate=False, reserve=dict((k, me[k]) for k in (
+                "mem", "wired", "cores", "basis", "uses_gpu", "expect_s")))
+            return ""
+        finally:
+            os.close(fd)
+
     def try_admit(self):
         """-> '' when admitted (locks held), else why it has to wait."""
         j = self.job
+        if j["fit"]:
+            return self._try_fit()
         hp = self.higher_priority_waiter()
         if hp:
             self._drop("gate")      # a waiting exclusive job holds the gate: let the higher-priority job take it
@@ -410,6 +489,73 @@ class Admission(object):
         return "all %d slots of class %s are in use" % (j["slots"], j["class"])
 
 
+# ------------------------------------------------------------------ admission by memory: what the plan is made from
+def live_fit():
+    """-> (waiting records, holding records) of the jobs admitted by memory. Read from the processes, not from the state:
+    a job whose supervisor died holds its reservation only while its own process still runs."""
+    waiting, holding = [], []
+    for r in all_recs():
+        if not r.get("fit") or r.get("state") == "finished":
+            continue
+        up = r.get("state") != "lost" and sched.same_process(r.get("waiter"), r.get("waiter_start"))
+        if r.get("admitted_at"):
+            if up or sched.same_process(r.get("pid"), r.get("pid_start")):
+                holding.append(r)
+        elif up and r.get("asking") and now() - (r.get("heartbeat") or 0) < max(6 * float(conf("jobs", "heartbeat", 5.0)), 30):
+            waiting.append(r)
+    return waiting, holding
+
+
+def as_running(r, table):
+    """The plan's view of an admitted job, with the memory its tree holds now."""
+    v = r["reserve"]
+    tr = sched.tree(table, r["pid"]) if r.get("pid") else set()
+    fk = mem._fake().get("use_" + re.sub(r"\W", "_", r["kind"]))
+    real = sum(u["mem"] for u in (sched.usage(p) for p in tr) if u) if fk is None else fk * mem.MIB
+    return dict(v, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
+                started=r.get("started_at") or r["admitted_at"], real=real, tree=tr)
+
+
+def decision_state(st, note_base=True):
+    """-> (waiting, running, world) for sched.plan(). note_base: with no job running, note what the others use."""
+    waiting, holding = live_fit()
+    table = sched.procs()
+    running = [as_running(r, table) for r in holding]
+    snap = dict(mem.snapshot(), ncpu=sched.ncpu())
+    ours = set().union(*[r["tree"] for r in running]) if running else set()
+    fk = mem._fake()
+    foreign = fk["foreign_mb"] * mem.MIB if "foreign_mb" in fk else sched.foreign_bytes(table, ours)
+    bp, base = os.path.join(home(), "sched-base.json"), None
+    if running:
+        try:
+            with open(bp) as f:
+                base = json.load(f)
+        except (OSError, ValueError):
+            pass
+    elif note_base:
+        write_json(bp, dict(wired=snap["wired"], gpu=snap["gpu_inuse"], foreign=foreign, at=now()))
+    mach = sched.machine(snap)
+    todo = [dict(sched.needs(r["class"], sched.profile(r["kind"], mach), snap["memsize"], snap["ncpu"], r.get("need_mb"),
+                             r.get("need_wired_mb"), r.get("need_cores"), st),
+                 id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"])
+            for r in waiting]
+    return todo, running, sched.world(snap, running, base, foreign)
+
+
+def outer_job():
+    """The registered job this command runs inside (its process is one of our ancestors), or None. Such a command must not
+    queue: the job around it would wait for itself."""
+    r = read_rec(os.environ.get("MPK_RUNKIT_JOB_ID", "")) if os.environ.get("MPK_RUNKIT_JOB_ID") else None
+    if not r or r.get("state") != "running" or not r.get("pid"):
+        return None
+    table, p = sched.procs(), os.getpid()
+    while p in table and p > 1:
+        if p == r["pid"]:
+            return r
+        p = table[p][0]
+    return None
+
+
 # ------------------------------------------------------------------ the queue report (reported, never killed)
 # A job that holds the lock or a slot longer than hold_min while others have waited wait_min behind it. CPU use is not
 # the question (the idle watchdog counts it as activity): one thread at full speed holds a slot just as well. The limits
@@ -439,7 +585,8 @@ def queue_report(records, t, hold_s, wait_s):
             continue
         # behind this job: everything when it or a queued job is exclusive (a queued exclusive job closes the gate to
         # every job that comes after it), else the jobs of its class
-        behind = [q for q in queued if exclusive or h.get("exclusive") or q.get("class") == h.get("class")]
+        behind = [q for q in queued if exclusive or h.get("exclusive") or q.get("class") == h.get("class")
+                  or (q.get("fit") and h.get("fit"))]
         waiting = sorted((q for q in behind if t - q["queued_at"] >= wait_s), key=lambda q: q["queued_at"])
         if not waiting:
             continue
@@ -564,7 +711,7 @@ def execute(job, foreground, pfx=""):
     def beater():
         while not hb_stop.wait(hb):
             job.beat()
-    job.set(waiter=os.getpid(), heartbeat=now())
+    job.set(waiter=os.getpid(), waiter_start=sched.start_of(os.getpid()), heartbeat=now())
     threading.Thread(target=beater, daemon=True).start()
     adm = Admission(job)
     try:
@@ -585,15 +732,28 @@ def _execute(job, foreground, pfx, adm, stop):
     poll = min(0.5, float(conf("heavy", "poll", 10)))
     t0, last = time.time(), None
     said, look = {}, 0.0
+    key = lambda s: re.sub(r"[\d.:]+", "#", s or "")       # a new number in the same reason is not a new reason
+    if job["fit"]:
+        poll = min(sched.settings()["poll"], float(conf("heavy", "poll", 10)))
+    outer = outer_job() if foreground and job["fit"] else None
+    if outer:
+        say(pfx, "inside job %s: runs within its reservation, without queueing%s" % (
+            outer["id"], "; it does NOT run alone, so its timings are not valid"
+            if job["class"] == "timing" and outer.get("class") not in ("timing", "measured") else ""))
+        job.set(fit=False, exclusive=False, inside=outer["id"])
     while True:
         if stop["sig"]:
             return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
-        why = adm.try_admit()
+        why = "" if outer else adm.try_admit()
         if not job["ready"] or why != (last or ""):
-            job.set(ready=True, waiting=why)
+            job.set(ready=True, waiting=str(why), waiting_for=getattr(why, "ids", []), expected_start=getattr(why, "start", None),
+                    fix=getattr(why, "fix", ""))
+        if getattr(why, "never", False):
+            say(pfx, "job %s refused: %s. Fix: %s" % (job["id"], why, why.fix))
+            return finish(job, "refused", EX_REFUSED, str(why))
         if not why:
             break
-        if why != last:
+        if key(why) != key(last):
             say(pfx, "job %s waiting (%s) before: %s" % (job["id"], why, " ".join(job["cmd"])))
             last = why
         if time.time() >= look:
@@ -604,12 +764,17 @@ def _execute(job, foreground, pfx, adm, stop):
                 for x in due(mine, said, now(), again_s):
                     say(pfx, "job %s waiting: %s" % (job["id"], report_line(x)))
         if time.time() - t0 >= job["wait_max"]:
-            say(pfx, "waited %ds, giving up" % job["wait_max"])
+            say(pfx, "waited %ds, giving up. Fix: `runkit jobs relaunch %s`, or --wait-max S to wait longer" % (job["wait_max"], job["id"]))
             return finish(job, "gave-up", EX_BUSY, "waited %ds: %s" % (job["wait_max"], why))
         time.sleep(poll)
     # ---- run
     # MPK_RUNKIT_HEAVY_HELD: the heavy lock this job holds, so nested tools do not read their own lock as "another heavy job".
     env = dict(os.environ, MPK_RUNKIT_JOB_ID=job["id"], MPK_RUNKIT_HEAVY_HELD=lock_path())
+    if job["reserve"]:      # what the job may use: a build passes it on as its number of parallel jobs
+        env.update(MPK_RUNKIT_CORES=str(max(1, int(round(job["reserve"]["cores"])))),
+                   MPK_RUNKIT_MEM_MB=str(job["reserve"]["mem"] // mem.MIB))
+    light = lambda: mem.snapshot(gpu=False)
+    wired0 = light()["wired"]
     kw = {}
     outf = None
     if job["out"]:
@@ -624,7 +789,8 @@ def _execute(job, foreground, pfx, adm, stop):
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
     pgid = p.pid
     seen = output_targets(job)
-    job.set(state="running", pid=p.pid, pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
+    watch = Watch(job, p.pid, wired0, light, pfx)
+    job.set(state="running", pid=p.pid, pid_start=sched.start_of(p.pid), pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
     grace = float(os.environ.get("MPK_RUNKIT_HEAVY_GRACE", "5"))
     cap = job["cap_s"]
     idle_s = (job["idle_min"] or 0) * 60.0
@@ -632,6 +798,7 @@ def _execute(job, foreground, pfx, adm, stop):
     t_run, nxt = time.time(), time.time() + idle_poll
     prev_cpu, prev_t, prev_out, active_t = None, None, None, time.time()
     verdict = None      # (outcome, exit, reason)
+    act = sched.Activity() if idle_s else None
     out_sig, out_nxt = output_signature(seen), time.time()
     while p.poll() is None:
         try:
@@ -639,6 +806,11 @@ def _execute(job, foreground, pfx, adm, stop):
         except subprocess.TimeoutExpired:
             pass
         t = time.time()
+        low = watch.step(t)
+        if low:
+            verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
+            grace = min(grace, 2.0)
+            break
         if stop["sig"]:
             verdict = ("stopped", 128 + stop["sig"], "runkit received signal %d; the job group was terminated" % stop["sig"])
             break
@@ -657,18 +829,19 @@ def _execute(job, foreground, pfx, adm, stop):
             rows = ps_rows()
             tr = tree_of(rows, p.pid)
             cpu = sum(r[3] for r in rows if r[0] in tr)
+            other = act.look(p.pid)
             osz = os.path.getsize(job["out"]) if job["out"] and os.path.exists(job["out"]) else None
             if prev_cpu is None:
                 active_t = t
             else:
                 dcpu, dt = cpu - prev_cpu, max(t - prev_t, 1e-6)
-                if dcpu < 0 or dcpu / dt >= 0.02 or (osz is not None and prev_out is not None and osz != prev_out):
+                if other or dcpu < 0 or dcpu / dt >= 0.02 or (osz is not None and prev_out is not None and osz != prev_out):
                     active_t = t
             prev_cpu, prev_t, prev_out = cpu, t, osz
             quiet = t - active_t
             if quiet >= idle_s:
                 if not job["idle"]:
-                    msg = "idle: ~0%% CPU in the whole tree and no output growth for %.1f min" % (quiet / 60.0)
+                    msg = "idle: ~0%% CPU in the whole tree, no GPU work, no new child process and no output growth for %.1f min" % (quiet / 60.0)
                     job.set(idle={"since": active_t, "msg": msg}, idle_events=(job["idle_events"] or 0) + 1)
                     say(pfx, "job %s %s%s" % (job["id"], msg, "; killing (--kill-idle)" if job["kill_idle"] else
                                               " (reported only; --kill-idle to kill)"))
@@ -688,16 +861,100 @@ def _execute(job, foreground, pfx, adm, stop):
                 job.set(idle=None)
     if verdict:
         kill_group(pgid, p, grace)
+        watch.end(False)
         say(pfx, verdict[2])
         if outf:
             outf.close()
         return finish(job, verdict[0], verdict[1], verdict[2], sig=None)
     s = p.returncode
+    watch.end(s == 0)
     if outf:
         outf.close()
     if s < 0:
         return finish(job, "signal", 128 - s, "job died of signal %d" % -s, sig=-s)
     return finish(job, "ok" if s == 0 else "failed", s, "", rc=s)
+
+
+class Watch(object):
+    """Beside a running job: its meter (every job), the wired guard and the reservation check (jobs admitted by memory)."""
+
+    def __init__(self, job, pid, wired0, light, pfx):
+        self.job, self.light, self.pfx = job, light, pfx
+        self.meter = sched.Meter(pid, job["kind"], wired0)
+        self.st = mem.settings()
+        self.next_sample = self.next_guard = 0.0
+        self.low, self.low_since, self.told = 0, None, False
+        self.mach = sched.machine()
+
+    def others_gpu(self):
+        for r in all_recs():
+            if r["id"] != self.job["id"] and r.get("state") == "running" and r["id"] != self.job["inside"] and (
+                    (r.get("use") or {}).get("gpu") or r.get("class") == "gpu"):
+                return True
+        return False
+
+    def step(self, t):
+        """-> '' or why this job must stop now."""
+        if t >= self.next_guard:
+            self.next_guard = t + self.st["poll_ms"] / 1000.0
+            snap = self.light()
+            if t >= self.next_sample:
+                young = t - self.meter.t0 < 2
+                self.next_sample = t + (0.2 if young else 1.0)
+                self.meter.sample(snap["wired"], self.meter.gpu > 0 and self.others_gpu())
+                m = self.meter
+                with self.job.mu:        # written with the next heartbeat
+                    self.job.d["use"] = dict(mem=m.now_mem, peak=m.peak, cores=round(m.cores[-1], 2) if m.cores else None,
+                                             gpu=m.gpu > 0)
+                if m.n == 1:
+                    self.job.beat()
+                self.over()
+            if self.job["fit"]:
+                return self.guard(snap, t)
+        return ""
+
+    def over(self):
+        v = self.job["reserve"]
+        if not self.job["fit"] or not v or self.meter.peak <= v["mem"]:
+            return
+        had, now_b = v["mem"], int(self.meter.peak * 1.1)
+        self.job.set(reserve=dict(v, mem=now_b, wired=max(v["wired"], now_b if v["uses_gpu"] else 0)),
+                     over={"reserved": self.job["over"]["reserved"] if self.job["over"] else had, "peak": self.meter.peak})
+        if not self.told:
+            self.told = True
+            say(self.pfx, "job %s uses %d MB, more than the %d MB reserved for `%s`: reservation raised, profile updated" % (
+                self.job["id"], self.meter.peak // mem.MIB, had // mem.MIB, self.job["kind"]))
+        sched.record(self.job["kind"], self.mach, self.meter.run_record(self.job["id"], False, False))
+
+    def guard(self, snap, t):
+        """Several jobs see the same low memory. One stops at a time, in sched.stop_order(); the next one only when the
+        machine is still low after the first had time to end."""
+        why = mem.runtime_low(snap, self.st)
+        self.low = self.low + 1 if why else 0
+        if self.low < 2:
+            self.low_since = None
+            return ""
+        self.low_since = self.low_since or t
+        table = sched.procs()
+        ids = sched.stop_order([as_running(r, table) for r in live_fit()[1]])
+        rank = ids.index(self.job["id"]) if self.job["id"] in ids else 0
+        if any(r.get("outcome") == "wired-guard" and now() - r["finished_at"] < 3.0 for r in all_recs()):
+            self.low_since = t              # one has just been stopped: give its memory time to come back
+            return ""
+        if t - self.low_since >= rank * 4.0:
+            return why
+        return ""
+
+    def end(self, full):
+        if not self.meter.n:
+            return              # it ended before it could be measured: nothing is known, nothing is recorded
+        settled = self.meter.settle(lambda: self.light()["wired"])
+        run = self.meter.run_record(self.job["id"], full, settled)
+        self.job.set(measured=run)
+        try:
+            sched.record(self.job["kind"], self.mach, run, sched.settings()["history"])
+        except OSError as e:
+            say(self.pfx, "the profile of `%s` could not be written: %s" % (self.job["kind"], e))
 
 
 # ------------------------------------------------------------------ classification (jobs / wait)
@@ -745,13 +1002,21 @@ def lose(rec, why):
     write_json(rec_path(rec["id"]), rec)
 
 
+_done = {}      # a finished record never changes: read it once per process, however long the registry
+
+
 def all_recs():
     out = []
     for fn in sorted(os.listdir(jobs_dir())):
         if fn.endswith(".json") and not fn.endswith(".env.json"):
+            if fn in _done:
+                out.append(_done[fn])
+                continue
             try:
                 with open(os.path.join(jobs_dir(), fn)) as f:
                     out.append(json.load(f))
+                if out[-1].get("state") == "finished":
+                    _done[fn] = out[-1]
             except (OSError, ValueError):
                 pass
     return out
@@ -764,7 +1029,8 @@ def parse_run_opts(argv, usage):
     flags = {"--timeout": ("timeout", int), "--wait-max": ("wait_max", int), "--slots": ("slots", int),
              "--class": ("cls", str), "--min-free-mb": ("min_free_mb", int), "--idle-min": ("idle_min", float),
              "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
-             "--start-timeout": ("start_timeout", float)}
+             "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
+             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float)}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -772,13 +1038,13 @@ def parse_run_opts(argv, usage):
             break
         if x in flags:
             if i + 1 >= len(argv):
-                sys.stderr.write("missing value for %s\n" % x)
+                sys.stderr.write("missing value for %s. Fix: %s VALUE, before `-- COMMAND`\n" % (x, x))
                 sys.exit(EX_USAGE)
             k, ty = flags[x]
             try:
                 a[k] = ty(argv[i + 1])
             except ValueError:
-                sys.stderr.write("bad value for %s: %s\n" % (x, argv[i + 1]))
+                sys.stderr.write("bad value for %s: %s. Fix: give a number, for example %s 4\n" % (x, argv[i + 1], x))
                 sys.exit(EX_USAGE)
             i += 2
         elif x == "--kill-idle":
@@ -790,14 +1056,20 @@ def parse_run_opts(argv, usage):
         elif x in ("-h", "--help"):
             sys.stdout.write(usage)
             sys.exit(0)
+        elif x.startswith("-"):
+            import difflib
+            near = difflib.get_close_matches(x, list(flags) + ["--kill-idle", "--json", "--help"], 1, 0.5)
+            sys.stderr.write("unknown option %s. Fix: %s\n" % (x, "use " + near[0] if near else "-h lists the options; the command comes after `--`"))
+            sys.exit(EX_USAGE)
         else:
             a["cmd"] = argv[i:]
             break
     if not a["cmd"]:
+        sys.stderr.write("no command given. Fix: runkit start -- COMMAND...\n")
         sys.stderr.write(usage)
         sys.exit(EX_USAGE)
     if a.get("slots") is not None and a["slots"] < 1:
-        sys.stderr.write("--slots needs N >= 1\n")
+        sys.stderr.write("--slots needs N >= 1. Fix: --slots 1, or leave it out\n")
         sys.exit(EX_USAGE)
     return a
 
@@ -808,6 +1080,13 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --class C        job class: picks the default cap and names the slot pool. Standard classes: measured (exclusive,
                    everything else on the host waits; only this class counts as a measured run), check, build, io.
                    Other names (test, ...) are allowed. A command line containing --bench does not make a job measured.
+                   Admission by memory, no slots: auto (the default of runkit start and runkit run), gpu, cpu: start as soon as what this kind of job needs fits beside the
+                   jobs that run; timing: runs alone and waits for quiet. Correctness tests that use the GPU are `gpu`.
+  --kind K         names the profile (peak memory, wired memory, cores, seconds) this job reads and updates; default
+                   --name, else the program and its sub-command. `runkit jobs --profiles` lists them
+  --need-mb M      gpu/cpu/timing: peak memory, used until the kind has been measured once (--need-wired-mb: its wired part)
+  --cores C        gpu/cpu/timing: cores it will use at most (say it for a build that gets -j C). The job finds its share in
+                   MPK_RUNKIT_CORES and MPK_RUNKIT_MEM_MB
   --priority P     integer, default 0: when the machine frees up, the highest priority queued job starts first
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
@@ -817,10 +1096,14 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
   --result FILE    write id, outcome, job_rc, exit, reason as key=value lines when done
 Exit: the job's own status 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 idle kill |
-128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
+76 stopped by the wired guard | 128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
 """
 START_USAGE = """runkit start [options] [--] COMMAND...
-  Start COMMAND in the background as a registered job. Returns only when the job is running or queued behind a LIVE
+  Start COMMAND in the background as a registered job. The normal case needs no option: `runkit start -- COMMAND`. What a
+  kind of job needs (memory, wired memory, cores, time) comes from its earlier runs; an unknown one gets a careful share.
+  Only a measurement must say so: --class timing (it runs alone).
+  The first line is the answer: `STARTED <id> ...` or `WAITING <id> since T: for what; expected start T`, and `Fix: ...`
+  when something can be corrected. Returns only when the job is running or queued behind a LIVE
   waiter, and prints that state: `JOB <id> state=running pid=N ...` or `JOB <id> state=queued waiter=N waiting=...`.
   Options: those of runkit-heavy, plus --name NAME, --start-timeout S (default 30), --json.
   Exit: 0 started/queued | 6 could not start (the job is recorded as lost) | 7 refused by pre_hook | 2 usage.
@@ -840,8 +1123,14 @@ def save_env(jid):
         json.dump(dict(os.environ), f, sort_keys=True)
 
 
-def cmd_heavy(argv, pfx):
+def default_class():
+    """The class of a `runkit start` or `runkit run` that names none ([jobs] default_class). `heavy` = exclusive."""
+    return conf("jobs", "default_class", "auto")
+
+
+def cmd_heavy(argv, pfx, cls=None):
     a = parse_run_opts(argv, HEAVY_USAGE)
+    a["default_class"] = cls
     job = Job(make_record(a))
     job._save()
     save_env(job["id"])
@@ -858,6 +1147,7 @@ def cmd_supervise(jid):
 
 def cmd_start(argv):
     a = parse_run_opts(argv, START_USAGE)
+    a["default_class"] = default_class()
     return start_job(a)
 
 
@@ -896,7 +1186,7 @@ def start_job(a):
             pass
         lose(r, "the supervisor did not report ready within %ds" % a.get("start_timeout", 30))
         st, note = "lost", "supervisor never became ready"
-    show(r, st, note, a.get("json"))
+    show(r, st, note, a.get("json"), first=True)
     if st == "lost":
         return 6
     if st == "finished" and r.get("outcome") == "refused":
@@ -904,11 +1194,48 @@ def start_job(a):
     return 0
 
 
-def show(r, st, note, as_json=False):
+def fix_of(r, st):
+    """The exact next step for a job that waits, was refused, stopped or lost; '' when there is nothing to correct."""
+    if r.get("fix"):
+        return r["fix"]
+    again = "runkit jobs relaunch %s" % r["id"]
+    if st == "lost":
+        return again
+    return {"gave-up": again + " (or start it with --wait-max S to wait longer)",
+            "cap": "start it with --timeout S above %s (0 = no limit)" % r.get("cap_s"),
+            "idle-killed": "if it was working, start it with a larger --idle-min M, or without --kill-idle",
+            "wired-guard": again + " (it reserves the peak it showed, so it waits until that fits)",
+            "exec-failed": "check the path or PATH of `%s` in %s" % (r["cmd"][0], r["cwd"]),
+            "refused": "the message of the pre-hook says what to change; then: " + again}.get(r.get("outcome"), "")
+
+
+def answer(r, st, note):
+    """One line that says it all: started, or waiting for what, since when and until when; and what to correct."""
+    me = "%s (%s)" % (r["id"], r.get("kind") or what_is(r))
+    v, when, fix = r.get("reserve") or {}, lambda t: sched.at(t) if t else "unknown", fix_of(r, st)
+    if st == "running":
+        s = "STARTED %s at %s, expected end %s" % (
+            me, when(r["started_at"]), when(r["started_at"] + v["expect_s"]) if v.get("expect_s") is not None else "unknown (no complete run of this kind yet)")
+    elif st == "queued":
+        s = "WAITING %s since %s: %s; expected start %s" % (me, when(r["queued_at"]), note, when(r.get("expected_start")))
+    elif st == "lost":
+        s = "LOST %s: %s" % (me, note)
+    elif r["outcome"] in ("ok", "failed", "signal"):
+        s = "FINISHED %s: %s, exit %s" % (me, r["outcome"], r["exit"])
+    else:
+        s = "%s %s: %s" % ("REFUSED" if r["outcome"] == "refused" else "STOPPED", me, r["reason"])
+    return s + (". Fix: " + fix if fix else "")
+
+
+def show(r, st, note, as_json=False, first=False):
+    """first: print the answer line before the JOB line. The JSON has the same content: answer, waiting_for, queued_at,
+    expected_start, fix (as fields) and the whole record."""
     if as_json:
-        d = dict(r, state=st, note=note, format="runkit-job", version=1)
+        d = dict(r, state=st, note=note, format="runkit-job", version=1, answer=answer(r, st, note), fix=fix_of(r, st))
         print(json.dumps(d, sort_keys=True))
         return
+    if first:
+        print(answer(r, st, note))
     bits = ["JOB %s state=%s" % (r["id"], st)]
     if st == "running":
         bits.append("pid=%s" % r["pid"])
@@ -937,7 +1264,7 @@ WAIT_USAGE = """runkit wait --pid N | --done FILE | --job ID [--timeout S] [--po
                Looks every [jobs] watch_every seconds (default 60; --poll S overrides). Stops nothing.
   --timeout S  give up after S seconds (default: wait forever)
 Exit: 0 done (job: finished with its own rc 0) | 1 job finished with a non-zero rc | 70 job LOST | 71 job killed as
-idle | 124 job killed by its wall cap | 75 --timeout expired, still waiting | 3 no such job | 2 usage.
+idle | 76 job stopped by the wired guard | 124 job killed by its wall cap | 75 --timeout expired, still waiting | 3 no such job | 2 usage.
 Other job outcomes (refused 78, gave up 75, signal 128+N) are returned as that code; `rc=` in the line is the job's own.
 """
 
@@ -1045,6 +1372,7 @@ def wait_exit(r, st):
 # ------------------------------------------------------------------ jobs
 JOBS_USAGE = """runkit jobs relaunch ID    (see `runkit jobs relaunch -h`)
 runkit jobs [--all] [--json] [--job ID] [--ack-lost] [--prune DAYS]
+runkit jobs --profiles [--json]        what each kind of job needs on this machine, from its last runs
 runkit jobs --report [--json]          only the queue report, one line (or JSON object) per holder; reads, changes nothing
 runkit jobs --watch [--every S]        print each report as it appears, again only after [jobs] again_min; ends on Ctrl-C
   Queue report: a job that has held the lock or a slot for [jobs] hold_min (default 6; 0 = off) while a job behind it has
@@ -1112,7 +1440,9 @@ def cmd_relaunch(argv):
     os.chdir(r["cwd"])
     a = {"cmd": list(r["cmd"]), "cls": r["class"], "slots": r["slots"] or None, "timeout": r["cap_s"],
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
-         "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid}
+         "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
+         "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
+         "need_cores": r.get("need_cores")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0
@@ -1129,11 +1459,54 @@ def cmd_relaunch(argv):
     return start_job(a)
 
 
+def mb(b):
+    return "?" if b is None else "%d" % (b // mem.MIB)
+
+
+def share_text(r):
+    """` | reserved ... now ...` of a running job."""
+    v, u = r.get("reserve"), r.get("use") or {}
+    if not v:
+        return ""
+    return " | reserved mem=%sMB wired=%sMB cores=%g (%s); now mem=%sMB peak=%sMB cores=%s%s%s" % (
+        mb(v["mem"]), mb(v["wired"]), v["cores"], v["basis"], mb(u.get("mem")), mb(u.get("peak")),
+        "?" if u.get("cores") is None else u["cores"],
+        "" if v["expect_s"] is None else "; expected end %s" % sched.at(r["started_at"] + v["expect_s"]),
+        "; ABOVE ITS RESERVATION of %sMB" % mb(r["over"]["reserved"]) if r.get("over") else "")
+
+
+def room_line():
+    if not any(live_fit()):
+        return ""
+    st = sched.settings()
+    _, running, w = decision_state(st, note_base=False)
+    r = sched.room(w, running, st)
+    return "ROOM mem=%sMB wired=%sMB gpu=%sMB cores=%.1f after %d reservation(s); other programs: wired=%sMB, GPU limit %sMB" % (
+        mb(r["memory"]), mb(r["wired"]), mb(r["gpu"]), r["cores"], len(running), mb(w["wired"]), mb(w["gpu_limit"]))
+
+
+def show_profiles(as_json):
+    d = os.path.join(home(), "profiles")
+    for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not fn.endswith(".json"):
+            continue
+        with open(os.path.join(d, fn)) as f:
+            p = json.load(f)
+        if as_json:
+            print(json.dumps(p, sort_keys=True))
+            continue
+        q = lambda x, u="": "?" if x is None else "%s%s" % (x, u)
+        print("PROFILE %-30s n=%d peak=%s wired=%s (%s) cores=%s seconds=%s%s machine=%s" % (
+            p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
+            q(p["seconds"]), " gpu" if p["gpu"] else "", p["machine"]))
+    return 0
+
+
 def cmd_jobs(argv):
     if argv and argv[0] == "relaunch":
         return cmd_relaunch(argv[1:])
     allj, as_json, one, ack, prune = False, False, None, False, None
-    report, watch, every = False, False, None
+    report, watch, every, profiles = False, False, None, False
     i = 0
     while i < len(argv):
         x = argv[i]
@@ -1141,6 +1514,8 @@ def cmd_jobs(argv):
             report = True
         elif x == "--watch":
             watch = True
+        elif x == "--profiles":
+            profiles = True
         elif x == "--every" and i + 1 < len(argv):
             every = float(argv[i + 1])
             i += 1
@@ -1163,6 +1538,8 @@ def cmd_jobs(argv):
             sys.stderr.write(JOBS_USAGE)
             return EX_USAGE
         i += 1
+    if profiles:
+        return show_profiles(as_json)
     if watch:
         _, _, again_s, every_s = limits()
         said = {}
@@ -1210,9 +1587,13 @@ def cmd_jobs(argv):
         age = int(t - (r.get("started_at") or r["queued_at"]))
         if st == "running":
             extra = "pid=%s age=%ds heartbeat=%ds ago%s" % (r["pid"], age, int(t - r["heartbeat"]),
-                                                          " IDLE" if r.get("idle") else "")
+                                                          " IDLE" if r.get("idle") else "") + share_text(r)
         elif st == "queued":
             extra = "waiter=%s waiting %ds: %s" % (r.get("waiter"), age, note)
+            if r.get("fit"):
+                extra += "; expected start %s" % (sched.at(r["expected_start"]) if r.get("expected_start") else "unknown")
+            if r.get("fix"):
+                extra += ". Fix: " + r["fix"]
         elif st == "lost":
             extra = note
         else:
@@ -1226,6 +1607,9 @@ def cmd_jobs(argv):
         if not one:
             for x in current_report():
                 print(report_line(x))
+            line = room_line()
+            if line:
+                print(line)
         print("JOBS queued=%d running=%d lost=%d finished=%d idle=%d" % (cnt["queued"], cnt["running"], cnt["lost"],
                                                                          cnt["finished"], cnt["idle"]))
     return 1 if unacked and not ack else 0

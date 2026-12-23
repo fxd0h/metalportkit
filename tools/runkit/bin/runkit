@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """runkit: job handling that cannot silently fail.
 
-  runkit start  [options] -- CMD...   run CMD in the background as a registered job (returns once running or queued)
+  runkit start  -- CMD...             run CMD in the background when it fits beside the other jobs. No option is needed: memory,
+                                      cores and time come from earlier runs. First line: STARTED or WAITING (for what, since
+                                      when, expected start); --json has the same. Measurements: --class timing
   runkit wait   --pid N | --done FILE | --job ID [--timeout S]     the only way to wait (never `pgrep -f` in a loop)
   runkit jobs   [--all] [--json] [--ack-lost]                      queued / running / lost / finished
   runkit jobs relaunch ID                                          run a job again from its RECORDED command, cwd and env
   runkit build  ...   DEPRECATED: forwards to `labfarm build` (routing + verified artefacts)
   runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
-  runkit run    [options] -- CMD...   same as runkit-heavy (foreground, registered)
+  runkit run    [options] -- CMD...   the same in the foreground: returns with the exit code of CMD
   runkit running --name N [--args RE]   is program N running? by argv[0] basename, never by command text
 Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
 import os, subprocess, sys
@@ -106,7 +108,7 @@ def main(argv):
     if c == "running":
         return J.cmd_running(rest)
     if c == "run":
-        return J.cmd_heavy(rest, "runkit: ")
+        return J.cmd_heavy(rest, "runkit: ", J.default_class())
     sys.stderr.write("runkit: unknown command %s\n%s\n" % (c, __doc__))
     return 2
 
