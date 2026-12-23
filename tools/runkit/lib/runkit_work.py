@@ -6,8 +6,8 @@ import argparse, json, math, os, re, shlex, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_config, mpk_exit  # noqa: E402
 
-ACCEPT, TIME, REJECT, NODATA = "ACCEPT", "TIME-DECIDES", "REJECT", "NOT-ENOUGH-DATA"
-EXIT = {ACCEPT: mpk_exit.OK, REJECT: mpk_exit.NEGATIVE, TIME: 3, NODATA: 3}
+ACCEPT, POTENTIAL, TIME, REJECT, NODATA = "ACCEPT", "POTENTIAL", "TIME-DECIDES", "REJECT", "NOT-ENOUGH-DATA"
+EXIT = {ACCEPT: mpk_exit.OK, REJECT: mpk_exit.NEGATIVE, POTENTIAL: 3, TIME: 3, NODATA: 3}
 
 # kind: (parent total, sort, names a producer may use after normalise()). Sorts: `op` = executed, so it is multiplied by loop
 # counts and calls; `event` = the same, but not part of the instruction total; `state` = held per thread: never multiplied.
@@ -28,6 +28,11 @@ KINDS = {
     "sleep": (None, "event", "sleep|sleeps"), "wake": (None, "event", "wake|wakes"), "spin": (None, "event", "spin|spins"),
     "copy_bytes": (None, "event", "copy bytes|copied bytes|bytes copied"), "alloc": (None, "event", "alloc|allocs|allocations"),
     "dispatch": (None, "event", "dispatch|dispatches|draw|draws"),
+    # Added by the register allocator. No parent: whether a producer's total holds them is not known, so they can also be in `not itemised`.
+    "spill_store": (None, "op", "spill store|spill stores"), "spill_reload": (None, "op", "spill reload|spill reloads|reload|reloads"),
+    "register_copy": (None, "op", "register copy|register copies"),
+    # A second function that runs before the program (once per dispatch, not per thread) and that the instruction total leaves out.
+    "constant_phase": (None, "event", "constant phase|preamble"),
     "registers": (None, "state", "register|registers|temporary register|temporary registers"),
     "registers_uniform": (None, "state", "uniform register|uniform registers"),
     "registers_preamble": (None, "state", "constant calculation temporary register"),
@@ -54,6 +59,30 @@ def _number(s):
     if not math.isfinite(v):
         raise ValueError("not a finite number: %s" % s)
     return v
+
+
+def origin(text):
+    """What made the program that was counted: ("build" | "experiment", words) from a line `# produced-by: build:WHAT`, else None."""
+    m = re.search(r"(?m)^#\s*produced-by:\s*(\S.*)$", text)
+    return parse_origin(m[1]) if m else None
+
+
+def parse_origin(s):
+    kind, sep, what = s.partition(":")
+    if kind.strip() not in ("build", "experiment") or not what.strip():
+        raise ValueError("origin must be `build:BUILD AND SWITCH` or `experiment:WHAT MADE IT`, got %r" % s)
+    return kind.strip(), what.strip()
+
+
+def left_out(regions, given=()):
+    """Phases of the program that the counts leave out: named by the producer (`# leaves-out: X`), or seen by their traces."""
+    out = set(given)
+    for d in regions.values():
+        n = {normalise(k): v for k, v in d.items()}
+        trace = n.get("constant calculation phase present", 0) or max(n.get(x, 0) for x in ("constant calculation temporary register", "registers preamble"))
+        if trace > 0 and not {"constant phase", "preamble"} & set(n):
+            out.add("constant phase")
+    return out
 
 
 def parse_counts(text, where="counts"):
@@ -169,11 +198,11 @@ def change(before, after, alias, loops, calls):
     out.sort(key=lambda z: (-abs(z["change"]) / max(z["before"], z["after"], 1), z["kind"]))
     total = [sum(d.get(TOTAL, 0) * loops.get(r, (1, 1))[i] * (calls[i] if calls else 1) for r, d in s.items()) for i, s in enumerate((b, a))]
     return {"rows": out, "total": None if no_total else total, "only_total": only_total, "problems": problems,
-            "one_side": sorted(k.lstrip("?") for k in one_side), "no_weight": noweight, "ignored": sorted(ib | ia),
+            "one_side": sorted(k.lstrip("?") for k in one_side), "no_weight": noweight, "left_out": sorted(left_out(before) | left_out(after)), "ignored": sorted(ib | ia),
             "unknown": sorted(k[1:] for k in ub | ua)}
 
 
-def judge(ch, equal, complete=None):
+def judge(ch, equal, complete=None, made=None):
     """(verdict, reason, missing keys). The order matters: a wrong output ends it; bad input proves nothing; then the kinds."""
     moved = [r for r in ch["rows"] if abs(r["change"]) > 1e-9 * max(1, r["before"])]
     up, down = [r for r in moved if r["change"] > 0], [r for r in moved if r["change"] < 0]
@@ -183,18 +212,25 @@ def judge(ch, equal, complete=None):
     miss = [k for k in ("problems", "one_side", "no_weight", "only_total") if ch[k]]
     if miss:
         return NODATA, "the counts cannot be compared", miss
-    whole = ch["total"] is not None or complete
+    hole = ([] if ch["total"] is not None or complete else ["total"]) + (["phases"] if ch["left_out"] else [])
     proof = [] if equal else ["output"]
     if up and (kdown or not kup or len(down) > len(kdown)):
         return TIME, "some kinds fall and others rise" if down else "only kinds the reader does not know rise", proof
     if up:
-        return (REJECT, "work only rises", []) if whole else (NODATA, "work rises, but without a total a fall can be hidden", ["total"])
+        return (REJECT, "work only rises", []) if not hole else (NODATA, "work rises, but a fall can be hidden in what was not counted", hole)
     if not down:
         return NODATA, "no counted kind changes: these counts do not see what the fix changes", ["same"]
     if not kdown:
         return NODATA, "the only falls are in kinds the reader does not know", ["unknown"] + proof
-    miss = ([] if whole else ["total"]) + proof
-    return (NODATA, "less work by the counts given", miss) if miss else (ACCEPT, "less work: some kinds fall, none rises, output equal", [])
+    spill = [r for r in ch["rows"] if r["kind"] == "spill_bytes" and (r["before"] or r["after"])]
+    if spill and "spill_reload" not in {r["kind"] for r in ch["rows"]}:
+        hole.append("reloads")                                    # the bytes can fall while the reloads rise
+    miss = hole + proof + ([] if made else ["origin"])
+    if miss:
+        return NODATA, "less work by the counts given", miss
+    if made[0] != "build":
+        return POTENTIAL, "less work, but in a program that an experiment made: no switch or build gives it yet", ["real"]
+    return ACCEPT, "less work: some kinds fall, none rises, output equal", []
 
 
 def read_compare(path):
@@ -303,21 +339,26 @@ def commands(ch, again, proof):
         "one_side": ("%s in both files" % ", ".join(ch["one_side"]), "count both sides with the same producer, then: %s" % again),
         "problems": ("counts that add up: %s" % "; ".join(ch["problems"]), "correct the totals or the overlapping kinds, then: %s" % again),
         "only_total": ("counts by kind (a total alone proves nothing)", "add a line per kind (`runkit-verdict work --kinds` lists them), then: %s" % again),
+        "phases": ("the instructions of what the total leaves out: %s" % ", ".join(ch["left_out"]), "add the line `%s<TAB>N` to both files, then: %s" % ((ch["left_out"] or ["constant phase"])[0], again)),
+        "reloads": ("spill reloads: the program spills, and the bytes can fall while the reloads rise", "add the lines `spill store<TAB>N` and `spill reload<TAB>N` to both files, then: %s" % again),
+        "origin": ("what made the program of AFTER", "%s --from 'build:BUILD AND SWITCH' (or --from 'experiment:WHAT MADE IT')" % again),
+        "real": ("the same counts from a build with its switch on", "count the programs of that build, then: %s, with --from 'build:BUILD AND SWITCH'" % again),
         "unknown": ("what the unknown kinds are", "%s %s" % (again, " ".join("--kind '%s=KIND'" % r["kind"] for r in ch["rows"] if not r["known"] and r["change"]))),
         "same": ("a count of what the fix is meant to cut", "add that kind to both files (`runkit-verdict work --kinds` lists them), then: %s" % again),
     }
 
 
-def evaluate(before, after, again="runkit-verdict work BEFORE AFTER", equal=None, proof=None, context=None, loops=None, alias=None, complete=None, thread=None, note=None):
+def evaluate(before, after, again="runkit-verdict work BEFORE AFTER", equal=None, proof=None, context=None, loops=None, alias=None, complete=None, thread=None, note=None, made=None):
     c, loops = dict(context or {}), loops or {}
     calls = (c["calls"], c.get("calls_after", c["calls"])) if "calls" in c else None
     ch = change(before, after, alias or {}, loops, calls)
-    verdict, why, miss = judge(ch, equal, complete)
+    verdict, why, miss = judge(ch, equal, complete, made)
     up = [r for r in ch["rows"] if r["change"] > 0]
     down = [r for r in ch["rows"] if r["change"] < 0]
     where, absent = place(c, ch, thread, note)
     if not calls:
         absent.insert(0, "executions per frame: not given, the counts are for one execution (--calls N or BEFORE:AFTER)")
+    absent.append("one program only: a change to a compiler or an engine touches others too (give two folders)")
     static = not loops
     if static:
         absent.insert(0, "loop counts: not given, so an instruction in a loop counts once; the verdict holds if nothing moved into or out of a loop and no loop was unrolled")
@@ -325,14 +366,14 @@ def evaluate(before, after, again="runkit-verdict work BEFORE AFTER", equal=None
     cmd = commands(ch, again, proof)
     res = {"verdict": verdict, "why": why, "basis": "static" if static else "weighted", "side": side,
            "output": {"equal": equal, "proof": proof}, "per": "frame" if calls else "execution", "total": ch["total"], "complete": complete,
-           "kinds": ch["rows"], "unknown": ch["unknown"], "ignored": ch["ignored"], "place": where, "not_given": absent,
+           "kinds": ch["rows"], "unknown": ch["unknown"], "left_out": ch["left_out"], "origin": {"kind": made[0], "what": made[1]} if made else None, "ignored": ch["ignored"], "place": where, "not_given": absent,
            "missing": [{"what": cmd[m][0], "command": cmd[m][1]} for m in miss], "timing": how_to_time(up, c, side) if verdict == TIME else None,
            "upper_bound_ms": None}
     if c.get("share_ms") is not None:
         res["upper_bound_ms"] = {"ms": c["share_ms"], "shows_today": c.get("critical") is not False, "source": c.get("source") or "not named"}
     names = lambda rs: ",".join((r["kind"] if r["known"] else "UNKNOWN:" + r["kind"]).replace(" ", "_") for r in rs) or "none"
-    res["line"] = "WORK verdict=%s basis=%s falls=%s rises=%s output=%s" % (
-        verdict, res["basis"], names(down), names(up), {True: "equal", False: "differs", None: "not-proven"}[equal])
+    res["line"] = "WORK verdict=%s basis=%s from=%s falls=%s rises=%s output=%s" % (
+        verdict, res["basis"], made[0] if made else "not-named", names(down), names(up), {True: "equal", False: "differs", None: "not-proven"}[equal])
     return res
 
 
@@ -348,6 +389,9 @@ def page(r):
         L.append("  unchanged: " + ", ".join(same))
     if r["total"]:
         L.append("  total instructions %s -> %s (never judged by the total)" % tuple(map(g, r["total"])))
+    if r["left_out"]:
+        L.append("  NOT in these counts: " + ", ".join(r["left_out"]))
+    L.append("  AFTER was made by: " + ("%(kind)s: %(what)s" % r["origin"] if r["origin"] else "not named"))
     if r["ignored"]:
         L.append("  left out, not work or counted inside another kind: %d names (in --json)" % len(r["ignored"]))
     L += ["", "2. the place"] + ["  " + x for x in r["place"]] + ["  " + x for x in r["not_given"]]
@@ -365,6 +409,74 @@ def page(r):
     return "\n".join(L)
 
 
+def read_weights(path):
+    with open(path) as f:
+        return {k: _number(v) for k, v in (ln.rstrip("\n").split("\t")[:2] for ln in f if ln.strip() and not ln.startswith("#"))}
+
+
+def evaluate_set(res, lone, weights):
+    """Many programs under one change: how many change, how many get worse, each kind over the set, and which ones are clean."""
+    stem = lambda n: n.rsplit(".", 1)[0]
+    moved = {n: [k for k in r["kinds"] if k["change"]] for n, r in res.items()}
+    changed = [n for n in res if moved[n]]
+    worse = [n for n in changed if any(k["change"] > 0 for k in moved[n])]
+    clean = [n for n in changed if n not in worse]
+    w = lambda n: weights.get(stem(n), weights.get(n, 0)) if weights else 1
+    kinds = {}
+    for n, r in res.items():
+        for k in r["kinds"]:
+            x = kinds.setdefault(k["kind"], {"kind": k["kind"], "known": k["known"], "before": 0, "after": 0, "falls_in": 0, "rises_in": 0})
+            x["before"] += k["before"] * w(n)
+            x["after"] += k["after"] * w(n)
+            x["falls_in"] += k["change"] < 0
+            x["rises_in"] += k["change"] > 0
+    rows = sorted((k for k in kinds.values() if k["falls_in"] or k["rises_in"]), key=lambda k: -abs(k["after"] - k["before"]) / max(k["before"], k["after"], 1e-9))
+    for k in rows:
+        k["pct"] = round(100 * (k["after"] - k["before"]) / k["before"], 2) if k["before"] else None
+    each = {n: res[n]["verdict"] for n in changed}
+    v = set(each.values())
+    if lone:
+        verdict, why = NODATA, "%d names are in one folder only" % len(lone)
+    elif not changed:
+        verdict, why = NODATA, "no program changes: the change does nothing here, or both folders hold the same programs"
+    elif len(v) == 1:
+        verdict, why = v.pop(), "every program that changes has this verdict"
+    elif REJECT in v or TIME in v:
+        verdict, why = TIME, "some programs have kinds that rise: choose per program, or time those"
+    else:
+        verdict, why = NODATA, "not every changed program can be judged"
+    missing = {}
+    for n in changed:
+        for m in res[n]["missing"]:
+            missing.setdefault(m["what"], m["command"])
+    if lone:
+        missing = {"both sides of %s" % ", ".join(lone[:5]): "count the same programs into both folders, then run the same command again"}
+    made = sorted({"%(kind)s: %(what)s" % r["origin"] if r["origin"] else "not named" for r in res.values()})
+    sw = lambda ns: round(sum(w(n) for n in ns), 4)
+    out = {"verdict": verdict, "why": why, "programs": len(res), "changed": len(changed), "clean": clean, "worse": worse, "verdicts": each, "origin": made,
+           "kinds": rows, "left_out": sorted({x for r in res.values() for x in r["left_out"]}), "only_in_one": lone,
+           "missing": [{"what": a, "command": b} for a, b in missing.items()],
+           "weight": {"all": sw(res), "changed": sw(changed), "clean": sw(clean), "worse": sw(worse), "without": [n for n in res if stem(n) not in weights and n not in weights]} if weights else None}
+    out["line"] = "WORK-SET verdict=%s programs=%d changed=%d clean=%d worse=%d from=%s" % (
+        verdict, len(res), len(changed), len(clean), len(worse), ",".join(sorted({m.split(":")[0].replace(" ", "-") for m in made})))
+    return out
+
+
+def page_set(r):
+    L = [r["line"], "why: " + r["why"], "AFTER was made by: " + "; ".join(r["origin"]), "",
+         "each kind over the set (%s): rises in / falls in how many programs" % ("weighted" if r["weight"] else "plain sum")]
+    for k in r["kinds"]:
+        L.append("  %-24s %9s   up in %d, down in %d%s" % (k["kind"], "new" if k["pct"] is None else "%+.2f %%" % k["pct"], k["rises_in"], k["falls_in"], "" if k["known"] else "  UNKNOWN"))
+    if r["left_out"]:
+        L.append("  NOT in these counts: " + ", ".join(r["left_out"]))
+    if r["weight"]:
+        L.append("weight: all %(all)g, changed %(changed)g, clean %(clean)g, worse %(worse)g" % r["weight"] + ("; no weight for %d programs" % len(r["weight"]["without"]) if r["weight"]["without"] else ""))
+    for t in ("clean", "worse"):
+        L.append("%s: %s" % (t, ", ".join(r[t][:12]) + (" and %d more (--json)" % (len(r[t]) - 12) if len(r[t]) > 12 else "") or "none"))
+    L += ["missing: %s\n    %s" % (m["what"], m["command"]) for m in r["missing"]]
+    return "\n".join(L)
+
+
 def pair(s):
     a, _, b = s.partition(":")
     a = _number(a)
@@ -378,11 +490,13 @@ HELP = """Say what a fix is worth from counted work, before any timing.
 
   runkit-verdict work BEFORE AFTER                              finds the kinds by itself
   runkit-verdict work BEFORE AFTER --equal 'PROOF' [--json]     with the proof that the output is equal
+  runkit-verdict work BEFORE_DIR AFTER_DIR [--weights TSV]      a set: files paired by name; how many change, how many get worse
   runkit-verdict work --kinds                                   the kinds and the names it knows
 
 BEFORE, AFTER: counts of one program or one call, from any producer: lines `kind<TAB>number` or `region<TAB>kind<TAB>number`, `kind=number`,
 a `"name" = number;` dump, or JSON. Include the total (`instructions`): what no kind explains is then shown as `not itemised`, UNKNOWN.
-Verdict: ACCEPT (some kind falls, none rises, output equal) exit 0 | REJECT (output differs, or work only rises) exit 1 |
+What made AFTER must be named (`# produced-by: build:...` in the file, or --from). Phases that the counts leave out are listed.
+Verdict: ACCEPT (some kind falls, none rises, output equal, from a build) exit 0 | POTENTIAL (the same, from an experiment) exit 3 | REJECT (output differs, or work only rises) exit 1 |
 TIME-DECIDES (kinds rise and fall) exit 3 | NOT-ENOUGH-DATA (names the missing input and the command) exit 3. Usage or bad file: exit 2.
 A frame file is TOML: keys calls, calls_after, threads, fps, share_ms, source, critical (true/false), behind, beside (list; [] = alone),
 batch, wait_before, wait_after, noise_pct, least_pct, and a table [loops] with region = N or "BEFORE:AFTER"."""
@@ -396,6 +510,8 @@ def cmd_work(argv):
     e.add_argument("--equal", metavar="PROOF", help="the output is equal, and how that was shown")
     e.add_argument("--differs", metavar="PROOF", help="the output differs, and how that was shown")
     e.add_argument("--compare", metavar="JSON", help="the output of `runkit-compare digest --json`")
+    p.add_argument("--from", dest="made", metavar="KIND:WHAT", help="what made AFTER: build:BUILD AND SWITCH, or experiment:WHAT (at most POTENTIAL)")
+    p.add_argument("--weights", metavar="TSV", help="a set only: name<TAB>weight, for example measured ms a frame")
     p.add_argument("--frame", metavar="TOML", help="where the work runs (optional)")
     p.add_argument("--loops", action="append", default=[], metavar="REGION=N[:M]", help="executions of a region per call, before[:after]")
     p.add_argument("--calls", metavar="N[:M]", help="calls per frame, before[:after]")
@@ -413,10 +529,30 @@ def cmd_work(argv):
     if (o.waste or o.thread_counts) and not o.link:
         p.error("--waste and --thread-counts need --link NAME")
     try:
-        texts = []
-        for f in (o.before, o.after):
-            with open(f, errors="replace") as h:
-                texts.append(parse_counts(h.read(), f))
+        if os.path.isdir(o.before) != os.path.isdir(o.after):
+            raise ValueError("give two files or two folders")
+        flag = parse_origin(o.made) if o.made else None
+        whole_set = os.path.isdir(o.before)
+        if o.weights and not whole_set:
+            raise ValueError("--weights is for a set (two folders)")
+        pairs, lone = {}, []
+        if whole_set:
+            n = [{x for x in os.listdir(d) if not x.startswith(".") and os.path.isfile(os.path.join(d, x))} for d in (o.before, o.after)]
+            lone = sorted(n[0] ^ n[1])
+            if not n[0] & n[1]:
+                raise ValueError("no file name is in both folders")
+            names = {x: (os.path.join(o.before, x), os.path.join(o.after, x)) for x in sorted(n[0] & n[1])}
+        else:
+            names = {o.after: (o.before, o.after)}
+        for x, fs in names.items():
+            t, made = [], None
+            for f in fs:
+                with open(f, errors="replace") as h:
+                    t.append(h.read())
+            made = origin(t[1])
+            if flag and made and flag[0] != made[0]:
+                raise ValueError("%s says it was made by %s, --from says %s" % (fs[1], made[0], flag[0]))
+            pairs[x] = (parse_counts(t[0], fs[0]), parse_counts(t[1], fs[1]), flag or made)
         ctx, loops, thread, note = {}, {}, None, None
         if o.waste:
             ctx, note = read_waste(o.waste, o.link)
@@ -438,7 +574,7 @@ def cmd_work(argv):
             if not sep:
                 raise ValueError("--loops wants REGION=N, got %s" % s)
             loops[r] = pair(n)
-        stray = set(loops) - set(texts[0]) - set(texts[1])
+        stray = set(loops) - {r for x in pairs.values() for d in x[:2] for r in d}
         if stray:
             raise ValueError("loop count for a region that is in neither file: %s" % ", ".join(sorted(stray)))
         if o.calls:
@@ -454,9 +590,14 @@ def cmd_work(argv):
         if o.thread_counts:
             thread = read_thread(o.thread_counts, o.link)
         equal, proof = (True, o.equal) if o.equal else (False, o.differs) if o.differs else read_compare(o.compare) if o.compare else (None, None)
-        r = evaluate(*texts, again="runkit-verdict work " + shlex.join(x for x in argv if x != "--json"), equal=equal, proof=proof, context=ctx, loops=loops, alias=alias, complete=o.complete, thread=thread, note=note)
+        again = "runkit-verdict work " + shlex.join(x for x in argv if x != "--json")
+        one = lambda x: evaluate(x[0], x[1], again=again, equal=equal, proof=proof, context=ctx, loops=loops, alias=alias, complete=o.complete, thread=thread, note=note, made=x[2])
+        if whole_set:
+            r = evaluate_set({n: one(x) for n, x in pairs.items()}, lone, read_weights(o.weights) if o.weights else None)
+        else:
+            r = one(next(iter(pairs.values())))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as x:
         sys.stderr.write("runkit-verdict work: %s\n" % (x if not isinstance(x, KeyError) else "a field is missing in an input file: %s" % x))
         return mpk_exit.USAGE
-    print(json.dumps(r, indent=1) if o.json else page(r))
+    print(json.dumps(r, indent=1) if o.json else page_set(r) if whole_set else page(r))
     return EXIT[r["verdict"]]

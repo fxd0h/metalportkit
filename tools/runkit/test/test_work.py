@@ -3,7 +3,8 @@
 import json, os, subprocess, sys, tempfile, unittest
 HERE = os.path.dirname(os.path.realpath(__file__)); BIN = os.path.join(HERE, "..", "bin", "runkit-verdict")
 
-BASE = {"instructions": 1000, "fp32": 500, "device loads": 100, "branches": 50, "temporary registers": 90, "spilled bytes": 64}
+BASE = {"instructions": 1000, "fp32": 500, "device loads": 100, "branches": 50, "temporary registers": 90, "spilled bytes": 64,
+        "spill stores": 8, "spill reloads": 12}
 
 
 def tsv(d, **change):
@@ -25,7 +26,8 @@ class Work(unittest.TestCase):
         return subprocess.run([sys.executable, BIN, "work", *a], capture_output=True, text=True)
 
     def judge(self, before, after, *a):
-        r = self.run_(self.w("b", before), self.w("a", after), "--json", *a)
+        made = () if "--from" in a or "produced-by" in after else ("--from", "build:b1, SWITCH=1")
+        r = self.run_(self.w("b", before), self.w("a", after), "--json", *made, *a)
         self.assertEqual(r.stderr, "")
         j = json.loads(r.stdout)
         self.assertEqual(r.returncode, {"ACCEPT": 0, "REJECT": 1}.get(j["verdict"], 3))
@@ -153,6 +155,7 @@ class Work(unittest.TestCase):
 
     def test_text_starts_with_the_line_and_json_has_it(self):
         x = (self.w("b", tsv(BASE)), self.w("a", tsv(BASE, spilled_bytes=0, branches=51, instructions=1001)))
+        self.assertIn("from=not-named", self.run_(*x).stdout.splitlines()[0])
         self.assertEqual(self.run_(*x).stdout.splitlines()[0], json.loads(self.run_(*x, "--json").stdout)["line"])
 
     def test_bad_files(self):
@@ -162,9 +165,64 @@ class Work(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (2, ""), s)
         self.assertEqual(self.run_(ok, os.path.join(self.d, "none")).returncode, 2)
 
+    def test_seeded_experiment_is_never_accepted(self):
+        """The counts fall, but the program came from a rewrite that no build makes."""
+        a = tsv(BASE, instructions=980, device_loads=80)
+        j = self.judge(tsv(BASE), "# produced-by: experiment: rewritten by hand\n" + a, "--equal", "x")
+        self.assertEqual((j["verdict"], j["origin"]["kind"]), ("POTENTIAL", "experiment"))
+        self.assertEqual(self.judge(tsv(BASE), "# produced-by: build: b1, SWITCH=1\n" + a, "--equal", "x")["verdict"], "ACCEPT")
+        r = self.run_(self.w("b", tsv(BASE)), self.w("a", a), "--equal", "x", "--json")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["verdict"]), (3, "NOT-ENOUGH-DATA"))
+        self.assertIn("--from", json.loads(r.stdout)["missing"][0]["command"])
+        self.assertEqual(self.run_(self.w("b", tsv(BASE)), self.w("a", "# produced-by: experiment: x\n" + a), "--from", "build:y").returncode, 2)
+
+    def test_seeded_reloads_rise_while_bytes_fall(self):
+        a = {"instructions": 980, "device_loads": 80, "spilled_bytes": 32}
+        j = self.judge(tsv(BASE), tsv(BASE, spill_reloads=13, **a), "--equal", "x")
+        self.assertEqual((j["verdict"], j["timing"]["rises"]), ("TIME-DECIDES", ["spill_reload"]))
+        b = {k: v for k, v in BASE.items() if k not in ("spill stores", "spill reloads")}
+        j = self.judge(tsv(b), tsv(b, **a), "--equal", "x")       # not counted: named, not taken as zero
+        self.assertEqual(j["verdict"], "NOT-ENOUGH-DATA")
+        self.assertIn("spill reload<TAB>N", j["missing"][0]["command"])
+
+    def test_seeded_phase_left_out(self):
+        """The total falls because work moved to a phase that the total does not hold."""
+        b = {**BASE, "constant calculation phase present": 1}
+        a = {"instructions": 980, "device_loads": 80}
+        j = self.judge(tsv(b), tsv(b, **a), "--equal", "x")
+        self.assertEqual((j["verdict"], j["left_out"]), ("NOT-ENOUGH-DATA", ["constant phase"]))
+        self.assertIn("constant phase<TAB>N", j["missing"][0]["command"])
+        b["constant phase"] = 500
+        self.assertEqual(self.judge(tsv(b), tsv(b, constant_phase=700, **a), "--equal", "x")["timing"]["rises"], ["constant_phase"])
+        self.assertEqual(self.judge(tsv(b), tsv(b, **a), "--equal", "x")["verdict"], "ACCEPT")
+
+    def test_set(self):
+        """One program gains, one gets worse, two do not change: the set is not accepted because of the one that gains."""
+        good, bad = tsv(BASE, instructions=980, device_loads=80), tsv(BASE, instructions=985, device_loads=80, branches=55)
+        def folders(name, after):
+            d = [os.path.join(self.d, name + x) for x in "ba"]
+            for p, files in zip(d, (dict.fromkeys(after, tsv(BASE)), after)):
+                os.makedirs(p)
+                for n, t in files.items():
+                    self.w(os.path.join(p, n + ".txt"), t)
+            return d
+        opt = ("--equal", "x", "--from", "build:b1", "--json")
+        w = self.w("w", "p1\t2\np2\t3\np3\t5\n")
+        r = self.run_(*folders("s1", {"p1": good, "p2": bad, "p3": tsv(BASE), "p4": tsv(BASE)}), *opt, "--weights", w)
+        j = json.loads(r.stdout)
+        self.assertEqual((r.returncode, j["verdict"], j["programs"], j["changed"], j["clean"], j["worse"]), (3, "TIME-DECIDES", 4, 2, ["p1.txt"], ["p2.txt"]))
+        self.assertEqual((j["weight"]["clean"], j["weight"]["without"]), (2, ["p4.txt"]))
+        k = {x["kind"]: x for x in j["kinds"]}
+        self.assertEqual((k["load_device"]["falls_in"], k["branch"]["rises_in"]), (2, 1))
+        self.assertEqual(json.loads(self.run_(*folders("s2", {"p1": good, "p3": tsv(BASE)}), *opt).stdout)["verdict"], "ACCEPT")
+        self.assertEqual(json.loads(self.run_(*folders("s3", {"p3": tsv(BASE)}), *opt).stdout)["verdict"], "NOT-ENOUGH-DATA")
+        d = folders("s4", {"p1": good}); self.w(os.path.join(d[1], "p9.txt"), good)
+        self.assertEqual(json.loads(self.run_(*d, *opt).stdout)["only_in_one"], ["p9.txt"])
+        self.assertIn("up in 1", self.run_(*folders("s5", {"p2": bad})).stdout)
+
     def test_every_missing_input_has_a_command(self):
         j = self.judge("load\t5\n", "load\t4\n")
-        self.assertEqual(len(j["missing"]), 2)
+        self.assertEqual(len(j["missing"]), 2)                  # the total and the output; the helper names the build
         self.assertTrue(all("runkit-verdict work" in m["command"] for m in j["missing"]))
 
 
