@@ -1,7 +1,12 @@
 // dcap-replay: runs a dcap bundle (dcap.h) again on Metal.
 //   dcap-replay BUNDLE                       match: the captured pipeline on the captured inputs == the captured outputs
 //   dcap-replay BUNDLE --msl F [--entry E]   candidate: F's kernel vs the captured pipeline, bit-exact or ulp per channel
+//   dcap-replay BUNDLE --lib F.metallib [--entry E]   candidate from a compiled library (no --entry: the captured
+//                                            entry name if the library has it, else its only function)
+//       --msl and --lib repeat, one candidate each; --entry belongs to the candidate before it.
 //   dcap-replay BUNDLE --time [--n 20] [--msl F]   GPU time of the dispatch (inputs restored before every run)
+//       One candidate: all reference runs, then all candidate runs. --interleave, or more than one candidate: one run
+//       of each in turn (A B A B), with the median of the per-round ratio to the reference.
 //   dcap-replay BUNDLE --gfx10-oracle       not adapted (exit 3, says why)
 // --json OUT writes the report as JSON too. Exit: 0 match/equal, 2 mismatch, 1 error, 3 unsupported.
 #import <Foundation/Foundation.h>
@@ -364,6 +369,24 @@ static id<MTLComputePipelineState> pipeline_from(NSString *path, NSString *entry
     return p;
 }
 
+static id<MTLComputePipelineState> pipeline_from_lib(NSString *path, NSString *entry)
+{
+    NSError *e = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithURL:[NSURL fileURLWithPath:path] error:&e];
+    if (!lib) die("library: %s", e.localizedDescription);
+    if (!entry.length) {
+        NSString *captured = M[@"pipeline"][@"entry"];
+        if (captured.length && [lib.functionNames containsObject:captured]) entry = captured;
+        else if (lib.functionNames.count == 1) entry = lib.functionNames[0];
+        else die("give --entry: the library holds %s", [lib.functionNames componentsJoinedByString:@", "]);
+    }
+    id<MTLFunction> f = [lib newFunctionWithName:entry];
+    if (!f) die("no function %s", entry);
+    id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:f error:&e];
+    if (!p) die("pipeline: %s", e.localizedDescription);
+    return p;
+}
+
 static id<MTLComputePipelineState> reference(void)
 {
     NSDictionary *p = M[@"pipeline"];
@@ -558,13 +581,19 @@ static double median(NSMutableArray<NSNumber *> *v, double q)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F [--entry E]] [--time [--n N]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--interleave]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
-        NSString *msl = nil, *entry = nil, *json = nil;
-        int timing = 0, n = 20, oracle = 0;
+        NSString *early_entry = nil, *json = nil;
+        NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
+        int timing = 0, n = 20, oracle = 0, interleave = 0;
         for (int i = 2; i < argc; i++) {
-            if (!strcmp(argv[i], "--msl") && i + 1 < argc) msl = [NSString stringWithUTF8String:argv[++i]];
-            else if (!strcmp(argv[i], "--entry") && i + 1 < argc) entry = [NSString stringWithUTF8String:argv[++i]];
+            if ((!strcmp(argv[i], "--msl") || !strcmp(argv[i], "--lib")) && i + 1 < argc) {
+                NSNumber *is_lib = @(!strcmp(argv[i], "--lib"));
+                [variants addObject:[@{ @"path": [NSString stringWithUTF8String:argv[++i]], @"lib": is_lib } mutableCopy]];
+            } else if (!strcmp(argv[i], "--entry") && i + 1 < argc) {
+                NSString *e = [NSString stringWithUTF8String:argv[++i]];
+                if (variants.count) variants.lastObject[@"entry"] = e; else early_entry = e;
+            } else if (!strcmp(argv[i], "--interleave")) interleave = 1;
             else if (!strcmp(argv[i], "--json") && i + 1 < argc) json = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--time")) timing = 1;
@@ -589,7 +618,11 @@ int main(int argc, char **argv)
                                        @"relocated_words": @(relocated), @"heap_f0_not_relocated": @(unrelocated_heap),
                                        @"capture_unmapped": M[@"unmapped"] ?: @{} } mutableCopy];
         id<MTLComputePipelineState> ref = reference();
-        id<MTLComputePipelineState> cand = msl ? pipeline_from(msl, entry, 0) : nil;
+        NSMutableArray<id<MTLComputePipelineState>> *cands = [NSMutableArray new];
+        if (early_entry && variants.count && !variants[0][@"entry"]) variants[0][@"entry"] = early_entry;
+        for (NSDictionary *v in variants)
+            [cands addObject:[v[@"lib"] boolValue] ? pipeline_from_lib(v[@"path"], v[@"entry"])
+                                                   : pipeline_from(v[@"path"], v[@"entry"], 0)];
         int rc = 0, eq;
         // 1. reference vs captured outputs.
         run(ref);
@@ -613,29 +646,63 @@ int main(int argc, char **argv)
         snap r2 = take();
         int det; rep[@"deterministic"] = @([compare(r2, &r1, &det)[@"equal"] boolValue]);
         drop(r2);
-        // 2. candidate vs reference.
-        if (cand) {
-            reset(); run(cand);
+        // 2. each candidate vs reference.
+        NSMutableArray *judged = [NSMutableArray new];
+        for (NSUInteger k = 0; k < cands.count; k++) {
+            reset(); run(cands[k]);
             snap c = take();
             int ceq;
-            rep[@"candidate"] = compare(c, &r1, &ceq);
+            NSMutableDictionary *r = [compare(c, &r1, &ceq) mutableCopy];
             if (!ceq) rc = 2;
             drop(c);
+            if (k == 0) rep[@"candidate"] = [r copy];
+            r[@"file"] = [variants[k][@"path"] lastPathComponent];
+            [judged addObject:r];
         }
+        if (cands.count > 1) rep[@"candidates"] = judged;
         drop(r1);
-        // 3. timing.
+        // 3. timing. Names: reference, candidate, candidate2, ...
         if (timing) {
+            NSMutableArray<NSString *> *names = [NSMutableArray arrayWithObject:@"reference"];
+            NSMutableArray<id<MTLComputePipelineState>> *ps = [NSMutableArray arrayWithObject:ref];
+            for (NSUInteger k = 0; k < cands.count; k++) {
+                [names addObject:k ? [NSString stringWithFormat:@"candidate%lu", (unsigned long)(k + 1)] : @"candidate"];
+                [ps addObject:cands[k]];
+            }
+            int mixed = interleave || cands.count > 1;
+            NSMutableArray<NSMutableArray<NSNumber *> *> *us = [NSMutableArray new];
+            for (NSUInteger w = 0; w < ps.count; w++) [us addObject:[NSMutableArray new]];
+            NSMutableArray<NSString *> *order = [NSMutableArray new];   // the timed runs as they happened
+            // One block per variant, or all variants in turn; two warm-up rounds either way.
+            NSUInteger blocks = mixed ? 1 : ps.count;
+            for (NSUInteger bl = 0; bl < blocks; bl++)
+                for (int k = 0; k < n + 2; k++)
+                    for (NSUInteger w = mixed ? 0 : bl; w < (mixed ? ps.count : bl + 1); w++) {
+                        reset();
+                        double t = run(ps[w]);
+                        if (k < 2) continue;
+                        [us[w] addObject:@(t)];
+                        [order addObject:names[w]];
+                    }
+            // ratios first: median() sorts its argument, which would break the pairing by round
+            NSMutableArray<NSNumber *> *ratio = [NSMutableArray new];
+            for (NSUInteger w = 0; w < ps.count; w++) {
+                NSMutableArray<NSNumber *> *per = [NSMutableArray new];
+                for (NSUInteger k = 0; k < us[w].count; k++)
+                    [per addObject:@(us[0][k].doubleValue > 0 ? us[w][k].doubleValue / us[0][k].doubleValue : 0)];
+                [ratio addObject:@(median(per, 0.5))];
+            }
             NSMutableDictionary *tm = [NSMutableDictionary new];
-            NSArray *which = cand ? @[@"reference", @"candidate"] : @[@"reference"];
-            for (NSString *w in which) {
-                id<MTLComputePipelineState> p = [w isEqual:@"reference"] ? ref : cand;
-                NSMutableArray *v = [NSMutableArray new];
-                for (int k = 0; k < n + 2; k++) { reset(); double us = run(p); if (k >= 2) [v addObject:@(us)]; }
-                tm[w] = @{ @"n": @(n), @"median_us": @(median(v, 0.5)), @"p10_us": @(median(v, 0.1)), @"p90_us": @(median(v, 0.9)) };
+            for (NSUInteger w = 0; w < ps.count; w++) {
+                NSMutableArray *v = [us[w] mutableCopy];
+                NSMutableDictionary *row = [@{ @"n": @(n), @"median_us": @(median(v, 0.5)), @"p10_us": @(median(v, 0.1)), @"p90_us": @(median(v, 0.9)) } mutableCopy];
+                if (mixed && w) row[@"ratio_to_reference"] = ratio[w];
+                tm[names[w]] = row;
             }
             rep[@"time"] = tm;
+            if (mixed) rep[@"time_order"] = [order subarrayWithRange:NSMakeRange(0, MIN(order.count, 2 * ps.count))];
         }
-        rep[@"result"] = rc == 0 ? (cand ? @"EQUAL" : eq ? @"MATCH" : @"MATCH-WRITES") : @"MISMATCH";
+        rep[@"result"] = rc == 0 ? (cands.count ? @"EQUAL" : eq ? @"MATCH" : @"MATCH-WRITES") : @"MISMATCH";
         NSData *out = [NSJSONSerialization dataWithJSONObject:rep options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
         fwrite(out.bytes, 1, out.length, stdout); printf("\n");
         if (json) [out writeToFile:json atomically:YES];

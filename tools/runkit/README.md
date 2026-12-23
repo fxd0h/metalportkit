@@ -34,12 +34,12 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 | `runkit-stall-watch` | Terminate a job whose output directory has had no file change for N seconds. |
 | `runkit-contention` | Sample the machine while a command runs and say CLEAN or CONTENDED, naming the neighbour. |
 | `runkit-switches` | The switch registry (`runkit.switches 2`: off values, cache class, live flag, effect counters, depends, conflicts, overrides, consequences, forbidden combinations) and its checks (`lint`, `arm`, `gate`, `paths`); the version-1 ledger with conflict rules (`check`); a scan of the source for names used but not listed, or listed but never read (`inventory`). |
-| `runkit-app` | Is the application running (`running`: by process name and pid file, never by command-line text, so a waiter whose command line holds the run command is not the application), and `lock -- COMMAND`: one application at a time, first come first served, never beside a copy started outside the lock, optional quiet-machine wait. The same check is used by the experiment lock and runner, `runkit-heavy` (`busy_exe`) and `runkit-timing` (`busy_exe`). |
+| `runkit-app` | Is the application running (`running`: by process name and pid file, never by command-line text, so a waiter whose command line holds the run command is not the application), and `lock -- COMMAND`: one application at a time, first come first served, never beside a copy started outside the lock, optional quiet-machine wait. The quiet wait (also the one of `runkit-experiment`, which keeps it in `run.json`) reports the power source and mode and the processes stuck exiting (state `?E`) on a `MACHINE` line; it reports them and refuses nothing. The same check is used by the experiment lock and runner, `runkit-heavy` (`busy_exe`) and `runkit-timing` (`busy_exe`). |
 | `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. |
 | `runkit-compare` | Compare N >= 2 runs of the unchanged program and one of the changed one; only differences larger than the run-to-run noise count. |
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. Rules add phases (anchor events: frames count from the anchor, so runs that load at different paces line up), per-frame alignment with a frame slack, counts compared as rates with a tolerance (per bucket or per phase, per key, and for objects made by counted events), and normalised values (fence values as steps). `--phase P` names only one phase's divergences. `--selftest`. |
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. `--selftest`. |
-| `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). Test: `test/test_gpucap.sh` (small Metal fixture). |
+| `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). |
 | `runkit-speed-gate` | Compare per-pass timings of a candidate against a reference; a pass regresses only if it moves past a floor in ms, a floor in percent and the reference's own spread. |
 | `runkit-memfit` | Pre-flight for a job that will wire memory (GPU no-copy buffers, residency sets): does N MB more fit under the system's and the GPU's limits with a safety floor? Exit 75 when not. `runkit-guard --wired-guard` is the runtime half: samples wired/available memory every 250 ms and stops the job (exit 76) before the kernel watchdog panics the machine. Why: wired memory cannot be paged out, swap and compressor do not help (a 24 GB Mac panicked at 22.5 GB wired with 900 free pages). Settings `MPK_RUNKIT_MEMGUARD_*`, see `lib/runkit_mem.py`. |
 
@@ -223,6 +223,20 @@ and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
 
+Verdict guards (both off unless the adapter sets them):
+
+- `"work": {"field": "draws", "max_diff_pct": 5, "action": "void"}`: a per-frame work counter from the samples. Its median
+  over the metric window (ABAB) or block (in-run) is compared between the arms, inside one label. Medians further apart than
+  `max_diff_pct` of the base mean the arms did different work: the comparison is VOID and `verdict.json` holds no number for
+  it. `"action": "warn"` only reports it (for a switch that is meant to change the count). A unit without the counter is
+  "not checkable", also VOID. A large spread between the units of one arm is a warning. The field must be a per-frame
+  value: a running total grows with the length of the run.
+- `"gpu_errors": {"log": "REGEX", "field": "NAME"}` (one or both): a run with a matching log line, or a sample where the
+  counter is above 0, is dropped (VOID) with the count and the first one. The other runs are judged, if `min_n` still holds.
+
+Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
+`judge` on a directory recorded without `work` cannot check it and says so.
+
 One source of truth for the env: `runkit-experiment env --adapter A --arms T [--env-file E] [--binary B] <arm>|--all
 --out DIR` writes `DIR/<arm>.env`, byte for byte the file that arm launches with (the engine's own writer is used by
 launch, preflight, prebake and this command; `{env_file}` in every adapter argv is that file). Any external tool reads it.
@@ -288,6 +302,24 @@ runkit doctor --scripts ~/work/scripts                  # lint your scripts for 
 
 `runkit wait` is the only way to wait: do not write `while pgrep -f ...; do sleep; done` (the lint says so).
 
+**Queue report.** One job can stop a queue while looking healthy: a single thread at full CPU is never idle. So the queue reports
+a job that has held the lock or a slot for `hold_min` while a job behind it has waited `wait_min`: minutes held, cores really used
+(CPU time over 1 s), last output, class, who waits and for how long, and the queued exclusive job when one closes the queue to
+everything after it.
+
+```sh
+runkit jobs                     # the lines appear above the JOBS summary
+runkit jobs --report [--json]   # only them (for scripts); reads, changes nothing
+runkit jobs --watch             # each report as it appears, again only after again_min
+runkit wait --report            # ends at the first report: wakes up a script or an agent
+```
+
+`[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s).
+Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `runkit.status` has it
+in `queue_report`. Last output is seen in the `--out` file or in stdout/stderr when they are files; through a terminal or a pipe it
+is "not visible". It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
+another machine run it there (`runkit-ssh HOST runkit jobs --report`).
+
 **Return codes.** A job's own status and the tool's are never mixed up: `wait --job` prints
 `JOB id state=finished outcome=failed rc=75 exit=75`; `rc` is what the job returned, empty when it never ran or was killed.
 Exit of `wait`: 0 the job finished with rc 0; 1 it finished with another rc; 70 lost; 71 killed as idle; 124 killed by its wall cap;
@@ -342,7 +374,7 @@ Only the pieces that stand alone are included, and the self-test is the evidence
 
 ## Tests
 
-`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, cap, lint, config, gate, build) checks every tool with synthetic data and a
+`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, queue, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
 throw-away git repository; every fail-closed path of the gate has a seeded failure that must refuse. The number of checks is the selftest's
 last line (`runkit selftest: N passed, 0 failed`); CI prints it, no document repeats it.
 It waits for real timeouts, so it takes about a minute. `tools/test-install-dash.sh` runs the installer's prompt and a dry run under dash with no terminal. It leaves its work directory under `scratch/`.
@@ -359,6 +391,6 @@ kills the holder's whole process tree (then runs `--on-kill`, e.g. a remote `pki
 minutes (progress = CPU time of the tree, growth of a `--progress` file, or `runkit-lock beat`) or holds the lock longer
 than M minutes (exit 124). `runkit-lock watchdog --dir D` does the same for every holder record in D from outside (run
 it every 2 minutes, see `launchd/`), also reaps the orphans of a dead wrapper, and `AppLock` and the idle kill of
-`runkit-heavy` use the same records and alert format (`LOCK-ALERT` lines to `--alert` files / `RUNKIT_LOCK_ALERTS`).
+`runkit-heavy` use the same records and alert format (`LOCK-ALERT` lines to `--alert` files / `MPK_RUNKIT_LOCK_ALERTS`).
 `runkit-lock wait` is a wait loop with a deadline that matches process NAMES, never command lines. `runkit-ssh` is ssh
 with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard deadline. Tests: `test/test_lock.sh`.

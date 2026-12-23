@@ -32,8 +32,13 @@ Not captured: acceleration structures, MSAA and memoryless textures, formats out
 ## Replay
 
     tools/dcap/build.sh OUT && OUT/dcap-replay BUNDLE [--msl F --entry E] [--time --n 20] [--json R.json]
+    OUT/dcap-replay BUNDLE --lib a.metallib --lib b.metallib --entry main0 --time --n 20     # A = captured, B, C
 
 Exit 0 MATCH/EQUAL, 2 mismatch, 1 error, 3 unsupported (`--gfx10-oracle`: a bundle holds Metal-side state only).
+A candidate is MSL source (`--msl`) or a compiled library (`--lib`); without `--entry`, a library gives the function named like
+the captured one, or its only function. Both options repeat. With more than one candidate, or with `--interleave`, the timing runs
+one of each in turn (A B C A B C...), so that a clock change lands on every variant, and reports the median per-round ratio to the
+captured program. `candidates` in the report has one comparison per candidate (`candidate` stays the first).
 Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
 
 ## Test

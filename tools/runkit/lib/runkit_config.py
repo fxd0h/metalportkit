@@ -14,6 +14,7 @@ import os, sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_config as _c  # noqa: E402
+from mpk_config import env  # noqa: E402,F401  (used by the tools)
 
 COMP = "runkit"
 

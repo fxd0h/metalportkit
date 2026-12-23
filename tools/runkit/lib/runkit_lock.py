@@ -7,7 +7,7 @@
         killed (whole process tree, then --on-kill for remote legs) when it makes NO PROGRESS for --stall-min minutes
         or holds the lock longer than --max-hold-min (exit 124). Progress = the tree used >= --cpu-min CPU seconds
         (default 2) since the last progress, or a file matching --progress changed (size/mtime), or the holder touched
-        $RUNKIT_LOCK_BEAT (`runkit-lock beat`, for a wait that is legitimate for an outside reason, e.g. a live game).
+        $MPK_RUNKIT_LOCK_BEAT (`runkit-lock beat`, for a wait that is legitimate for an outside reason, e.g. a live game).
         A job that keeps working is never killed by the stall rule.
   watchdog [--dir D]... [--legacy PATH:KIND[:STALL_MIN[:MAX_MIN]]]... [--alert FILE]... [--dry-run]
         One pass (run it every 2 min from launchd): for every PATH.holder in the dirs (and legacy lockf/flock
@@ -16,13 +16,19 @@
   wait  --deadline S (--pid P | --file F | --gone-name NAME | --lock PATH) [--poll S]
         A wait loop with a deadline (exit 75). --gone-name matches the process NAME exactly (never the command line,
         so a waiter cannot match itself). --lock waits until the lock is free (reaping a stuck holder meanwhile).
-  beat  touch $RUNKIT_LOCK_BEAT (progress signal for the enclosing `run`)
+  beat  touch $MPK_RUNKIT_LOCK_BEAT (progress signal for the enclosing `run`)
   timeout SECS -- COMMAND...   run in its own session, kill the whole group at the deadline (exit 124)
   ssh   [--timeout S] [ssh args...]   ssh with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard
-        deadline (default 900 s; env RUNKIT_SSH_TIMEOUT), so a dropped link ends the call
+        deadline (default 900 s; env MPK_RUNKIT_SSH_TIMEOUT), so a dropped link ends the call
   status [--dir D]... [--lock P]... [--clean]   list holders; every lock file FREE/HELD (flock test) and its stale record
 No project names in here: project locks, kinds and alert files are passed in by the caller."""
 import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, sys, time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+try:
+    from mpk_config import env as setting    # MPK_* names, and the names from before the prefix
+except ImportError:               # this file copied alone to another machine
+    setting = os.environ.get
 
 KINDS = {  # kind -> (stall minutes, max hold minutes; 0 = none)
     "play": (5, 0), "heavy": (15, 150), "prebake": (10, 360), "probuild": (15, 90),
@@ -128,10 +134,10 @@ def kill_tree(root, pgid, grace=5.0):
 
 # ----------------------------------------------------------------------------------------------- holder records
 def side(lock, ext):
-    """Where the sidecar file of `lock` lives: next to it, or in $RUNKIT_LOCK_META_DIR (a directory the watchdog can read even
+    """Where the sidecar file of `lock` lives: next to it, or in $MPK_RUNKIT_LOCK_META_DIR (a directory the watchdog can read even
     when the lock itself sits in a place a launchd agent cannot, e.g. ~/Documents)."""
     lock = os.path.expanduser(lock)
-    d = os.environ.get("RUNKIT_LOCK_META_DIR")
+    d = setting("MPK_RUNKIT_LOCK_META_DIR")
     if not d:
         return lock + ext
     d = os.path.expanduser(d)
@@ -232,8 +238,8 @@ def alert(rec, reason, idle, held, victims, extra=""):
     line = "%s LOCK-ALERT host=%s kind=%s reason=%s lock=%s pid=%s idle=%dm%02ds held=%dm killed=%d%s cmd=%s" % (
         stamp(), HOST, rec.get("kind"), reason, rec["lock"], rec["pid"], idle // 60, idle % 60, held // 60,
         len(victims), extra, (rec.get("cmd") or "")[:120].replace("\n", " "))
-    outs = list(rec.get("alerts", [])) + [p for p in os.environ.get("RUNKIT_LOCK_ALERTS", "").split(":") if p]
-    md = os.environ.get("RUNKIT_LOCK_META_DIR")
+    outs = list(rec.get("alerts", [])) + [p for p in setting("MPK_RUNKIT_LOCK_ALERTS", "").split(":") if p]
+    md = setting("MPK_RUNKIT_LOCK_META_DIR")
     outs.append(os.path.join(os.path.expanduser(md) if md else (os.path.dirname(rec["lock"]) or "."), "lock-watchdog.log"))
     for o in dict.fromkeys(outs):
         try:
@@ -330,7 +336,7 @@ def cmd_run(a):
             print("runkit-lock: waiting for %s (holder pid %s, %s)" % (lock, rec.get("pid", "?"), rec.get("cmd", "?")[:80]),
                   file=sys.stderr)
             said = True
-        if now() - last_reap >= float(os.environ.get("RUNKIT_LOCK_REAP_S", "20")):
+        if now() - last_reap >= float(setting("MPK_RUNKIT_LOCK_REAP_S", "20")):
             last_reap = now()
             check_lock(lock, legacy=(a.kind, a.stall_min or KINDS.get(a.kind, KINDS["default"])[0], 0))
         if a.wait_max and now() - t0 > a.wait_max:
@@ -341,7 +347,7 @@ def cmd_run(a):
     if not cmd:
         print("runkit-lock: no command", file=sys.stderr)
         return 2
-    env = dict(os.environ, RUNKIT_LOCK_BEAT=side(lock, ".beat"), RUNKIT_LOCK_HELD=lock)
+    env = dict(os.environ, MPK_RUNKIT_LOCK_BEAT=side(lock, ".beat"), MPK_RUNKIT_LOCK_HELD=lock)
     child = subprocess.Popen(cmd, env=env, start_new_session=True)
     rec = register(lock, a.kind, os.getpid(), child.pid, " ".join(cmd), a.stall_min, a.max_hold_min, a.progress,
                    a.on_kill, a.alert, a.label, a.cpu_min)
@@ -378,9 +384,9 @@ def cmd_run(a):
 
 
 def cmd_watchdog(a):
-    dirs = list(a.dir) + [d for d in os.environ.get("RUNKIT_LOCK_DIRS", "").split(":") if d]
+    dirs = list(a.dir) + [d for d in setting("MPK_RUNKIT_LOCK_DIRS", "").split(":") if d]
     if a.alert:
-        os.environ["RUNKIT_LOCK_ALERTS"] = ":".join([os.environ.get("RUNKIT_LOCK_ALERTS", "")] + a.alert)
+        os.environ["MPK_RUNKIT_LOCK_ALERTS"] = ":".join([setting("MPK_RUNKIT_LOCK_ALERTS", "")] + a.alert)
     acted = 0
     locks = []
     for d in dirs:
@@ -424,7 +430,7 @@ def cmd_wait(a):
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 return 0
             except OSError:
-                if now() - last_reap > float(os.environ.get("RUNKIT_LOCK_REAP_S", "20")):
+                if now() - last_reap > float(setting("MPK_RUNKIT_LOCK_REAP_S", "20")):
                     last_reap = now()
                     check_lock(lk)
             finally:
@@ -436,7 +442,7 @@ def cmd_wait(a):
 
 
 def cmd_beat(a):
-    p = os.environ.get("RUNKIT_LOCK_BEAT")
+    p = setting("MPK_RUNKIT_LOCK_BEAT")
     if p:
         with open(p, "a"):
             os.utime(p, None)
@@ -465,7 +471,7 @@ def cmd_timeout(a):
 
 
 def cmd_ssh(a):
-    secs = a.timeout if a.timeout is not None else float(os.environ.get("RUNKIT_SSH_TIMEOUT", "900"))
+    secs = a.timeout if a.timeout is not None else float(setting("MPK_RUNKIT_SSH_TIMEOUT", "900"))
     opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
     ns = argparse.Namespace(secs=secs, cmd=["/usr/bin/ssh"] + opts + a.args)
     return cmd_timeout(ns)

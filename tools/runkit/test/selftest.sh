@@ -11,6 +11,13 @@ ok() { # ok NAME CONDITION-EXIT-STATUS
 }
 want() { [ -z "$only" ] || [[ $1 == *$only* ]]; }
 eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
+nsub=0
+suite() { # suite NAME COMMAND...: another suite as one check; when it fails, its failed tests and assertions are printed
+  local name=$1 log rc; shift; nsub=$((nsub + 1)); log=$T/suite-$nsub.log
+  "$@" >"$log" 2>&1; rc=$?
+  ok "$name" $rc
+  [ $rc = 0 ] || { echo "  | exit $rc, whole log: $log"; bash "$ROOT/../lib/show-failure.sh" "$log"; }
+}
 
 # ---------------------------------------------------------------- heavy: process-group timeout
 if want heavy; then
@@ -310,9 +317,7 @@ if want switch; then
   eq "switches: inventory exit 1 when anything is off" $rc 1
   "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
   # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
-  py=$(command -v python3); out=$(MPK_TEST_DIR=$T "$py" "$ROOT/test/test_experiment.py" 2>&1); rc=$?
-  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | head -1))" $rc 0
-  [ $rc = 0 ] || echo "$out" | tail -20
+  py=$(command -v python3); suite "switch registry v2 + experiment engine suite" env MPK_TEST_DIR="$T" "$py" "$ROOT/test/test_experiment.py"
   unset MPK_RUNKIT_SWITCHES_LEDGER MPK_RUNKIT_SWITCHES_PREFIX
 fi
 
@@ -417,7 +422,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -572,6 +577,89 @@ if want idle; then
   "$B/runkit-heavy" --idle-min 0.03 --kill-idle --timeout 6 -- bash -c 'while :; do :; done' 2>/dev/null; eq "a CPU-bound job is not killed as idle (hits the cap, 124)" $? 124
   "$B/runkit-heavy" --idle-min 0.03 --kill-idle --out "$T/idle-out.txt" -- bash -c 'for i in 1 2 3 4 5 6 7 8; do echo line $i; sleep 1; done' 2>/dev/null
   eq "a job that keeps writing output is not idle" $? 0
+fi
+
+if want queue; then
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  Q=$T/queue; mkdir -p "$Q"
+  # the rule on injected records: a job of one thread held 13 min, four jobs behind it, one of them exclusive
+  cat > "$Q/rule.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import runkit_jobs as J
+T = 10000.0
+def rec(i, state, cls, held=0, waited=0, excl=False, **kw):
+    r = dict(id=i, cmd=["job-" + i], name="", exclusive=excl, queued_at=T - waited, started_at=T - held, pid=1,
+             output_visible=True, output_at=None, **{"class": cls})
+    r.update(kw)
+    return r, state
+holder = rec("h", "running", "build", held=780)
+behind = [rec("w1", "queued", "build", waited=600), rec("x", "queued", "measured", waited=500, excl=True),
+          rec("w2", "queued", "check", waited=300), rec("w3", "queued", "build", waited=200)]
+run = lambda recs: J.queue_report(recs, T, 360.0, 120.0)
+what = sys.argv[2]
+r = run([holder] + behind)
+if what == "alone":
+    print(len(run([holder])))
+elif what == "short":
+    print(len(run([rec("h", "running", "build", held=200)] + behind)))
+elif what == "fresh":
+    print(len(run([holder, rec("w", "queued", "build", waited=30)])))
+elif what == "case":
+    print(len(r), r[0]["id"], int(r[0]["held_s"]), r[0]["class"], ",".join(q["id"] for q in r[0]["waiting"]), r[0]["blocking_exclusive"])
+elif what == "class":
+    other = [rec("w", "queued", "check", waited=600)]
+    print(len(run([holder] + other)), len(run([rec("h", "running", "heavy", held=780, excl=True)] + other)))
+elif what == "again":
+    said = {}
+    print(*[len(J.due(r, said, t, 900.0)) for t in (T, T + 60, T + 899, T + 900)])
+elif what == "off":
+    print(len(J.queue_report([holder] + behind, T, 0.0, 120.0)))
+elif what == "line":
+    r[0]["cores"] = 0.97
+    print(J.report_line(r[0]))
+PY
+  qr() { python3 -I "$Q/rule.py" "$ROOT" "$1"; }
+  eq "queue: held long with nobody waiting is not reported" "$(qr alone)" 0
+  eq "queue: a short hold is not reported" "$(qr short)" 0
+  eq "queue: a job that has only just queued does not count as waiting" "$(qr fresh)" 0
+  eq "queue: the case: one report, all four waiters, the exclusive one named" "$(qr case)" "1 h 780 build w1,x,w2,w3 x"
+  eq "queue: another class waits behind an exclusive holder, not behind a slot holder" "$(qr class)" "0 1"
+  eq "queue: said once, then again only after the interval" "$(qr again)" "1 0 0 1"
+  eq "queue: hold_min 0 turns it off" "$(qr off)" 0
+  qr line | grep -q 'QUEUE job h (job-h) class=build has held its slot 13 min, cores=0.97, no output since it started; 4 waiting: .*x (class=measured exclusive) 8.3 min.*exclusive job x is queued'; ok "queue: the line says time, cores, output, waiters and the exclusive job" $?
+  # real jobs, short limits
+  export MPK_RUNKIT_JOBS_HOLD_MIN=0.03 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 MPK_RUNKIT_JOBS_WATCH_EVERY=0.3
+  out=$("$R" start --class check --slots 1 -- bash -c 'while :; do :; done'); JS=$(jid "$out"); sleep 3
+  eq "queue: a real job held long with nobody waiting is silent" "$("$R" jobs --report)" ""
+  "$R" wait --report --timeout 1 >/dev/null; eq "queue: wait --report times out with 75 when there is nothing" $? 75
+  out=$("$R" start --class check --slots 1 -- true); JW=$(jid "$out")
+  # What the holder really got, measured beside the report: a loaded machine gives a busy loop less than a core.
+  cpu_at() { echo "$(python3 -c 'import time; print(time.time())') $(ps -o time= -p "$(jf "$JS" pid)" | awk -F: '{s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s}')"; }
+  c0=$(cpu_at)
+  "$R" wait --report --timeout 60 > "$Q/wait.out"; eq "queue: wait --report ends at the first report" $? 0
+  c1=$(cpu_at)
+  grep -q "QUEUE job $JS .*cores=[01]\.[0-9]*, no output since it started; 1 waiting: $JW" "$Q/wait.out"; ok "queue: it names the holder, its cores and the waiter" $?
+  got=$(awk -F'cores=' '/QUEUE/{split($2,a,","); print a[1]; exit}' "$Q/wait.out")
+  echo "$c0 $c1 $got" | awk '{rate = ($4 - $2) / ($3 - $1); floor = rate / 2 < 0.3 ? rate / 2 : 0.3; printf "  | cores=%s, measured beside it %.2f\n", $5, rate; exit !($5 > 0 && $5 >= floor)}'; ok "queue: cores are the CPU really used" $?
+  "$R" jobs | grep -q "QUEUE job $JS "; ok "queue: jobs shows it" $?
+  "$R" jobs | tail -1 | grep -q '^JOBS queued=1 '; ok "queue: the JOBS summary stays the last line" $?
+  "$R" jobs --report --json | python3 -I -c 'import json,sys; x=json.loads(sys.stdin.readline()); sys.exit(0 if x["id"]==sys.argv[1] and x["waiting"][0]["id"]==sys.argv[2] else 1)' "$JS" "$JW"; ok "queue: --report --json" $?
+  "$R" jobs --watch --every 0.2 > "$Q/watch.out" & wp=$!; end=$((SECONDS + 60))
+  while [ $SECONDS -lt $end ] && ! grep -q "QUEUE job $JS " "$Q/watch.out"; do sleep 0.2; done
+  sleep 4; kill $wp; wait $wp 2>/dev/null      # several more intervals: it must not say it again
+  eq "queue: watch says it once inside the interval" "$(grep -c "QUEUE job $JS " "$Q/watch.out")" 1
+  eq "queue: the waiting job says it once in its log" "$(grep -c "waiting: QUEUE job $JS " "$MPK_RUNKIT_HOME/jobs/$JW.log")" 1
+  eq "queue: report only, the holder still runs" "$(jf "$JS" state)" running
+  killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; "$R" jobs --ack-lost >/dev/null
+  # last output: a file is watched, a pipe cannot be
+  "$B/runkit-heavy" --class check --slots 2 -- bash -c 'echo hello; sleep 9' > "$Q/fg.out" 2>&1 & f1=$!
+  ( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1
+  "$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)
+  echo "$out" | grep -q 'echo hello.*last output .* ago'; ok "queue: last output of a job redirected to a file" $?
+  echo "$out" | grep -q 'sleep 9.*output not visible'; ok "queue: through a pipe the report says the output is not visible" $?
+  wait $f1 $f2
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_JOBS_HOLD_MIN MPK_RUNKIT_JOBS_WAIT_MIN MPK_RUNKIT_JOBS_WATCH_EVERY
 fi
 
 if want cap; then
@@ -748,9 +836,22 @@ if want lint || want doctor; then
   "$R" doctor --scripts "$L/rk4a.sh" | grep -q RK004; ok "lint: if pgrep -f >/dev/null is RK004" $?
   "$R" doctor --scripts "$L/rk4b.sh" | grep -q RK004; ok "lint: pgrep -f in && { || } guard is RK004" $?
   # runkit running: by argv[0] basename, never by command text
-  mkdir -p "$T/rr"; cp /usr/bin/yes "$T/rr/fakeapp"; codesign -f -s - "$T/rr/fakeapp" >/dev/null 2>&1
-  "$T/rr/fakeapp" run >/dev/null & fp=$!; sleep 0.5
-  "$R" running --name fakeapp --args ' run( |$)' --quiet; eq "running: real fakeapp run is found" $? 0
+  # The program is compiled here: a re-signed copy of a system binary (arm64e) is killed at launch by some macOS versions.
+  mkdir -p "$T/rr"; printf '#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n' > "$T/rr/fakeapp.c"
+  cc -o "$T/rr/fakeapp" "$T/rr/fakeapp.c" 2>"$T/rr/build.txt"; codesign -f -s - "$T/rr/fakeapp" >"$T/rr/sign.txt" 2>&1; signed=$?
+  "$T/rr/fakeapp" run >/dev/null 2>"$T/rr/run.txt" & fp=$!
+  found=1; end=$((SECONDS + 30))   # a new program's first launch is checked by the system: slow on a loaded machine
+  while [ $SECONDS -lt $end ] && kill -0 $fp 2>/dev/null; do
+    "$R" running --name fakeapp --args ' run( |$)' --quiet && { found=0; break; }
+    sleep 0.2
+  done
+  eq "running: real fakeapp run is found" $found 0
+  if [ $found != 0 ]; then
+    echo "  | process: $(ps -o pid=,stat=,etime=,comm= -p $fp 2>&1 || echo gone)"
+    kill -0 $fp 2>/dev/null || { wait $fp; echo "  | it exited with $?"; }
+    echo "  | codesign rc=$signed $(cat "$T/rr/sign.txt"); verify: $(codesign -v -vv "$T/rr/fakeapp" 2>&1)"
+    cat "$T/rr/build.txt" "$T/rr/run.txt" | sed 's/^/  | /'
+  fi
   bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3
   "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
@@ -760,18 +861,62 @@ if want lint || want doctor; then
   "$R" doctor >/dev/null; eq "doctor (no args): the registry and locks work here" $? 0
 fi
 
+# ---------------------------------------------------------------- gpucap profile (a fake gpudebug with synthetic answers)
+if want gpuprof; then
+  P=$T/gpuprof; mkdir -p "$P/a" "$P/b" "$P/c"
+  printf '#!/bin/sh\nexec python3 "%s/test/fake-gpudebug.py" "$@"\n' "$ROOT" > "$P/gpudebug"; chmod +x "$P/gpudebug"
+  gp() { MPK_FAKE_STATE=$1 MPK_GPUDEBUG=$P/gpudebug "$B/runkit-gpucap" profile "$P/x.gputrace" --out "$1/out" "${@:2}" 2>&1; }
+  col() { awk -F'\t' -v s="$2" -v c="$3" 'NR==1{for(i=1;i<=NF;i++)h[$i]=i; next} $1==s{print $h[c]}' "$1/out/shaders.tsv"; }
+  gp "$P/a" > "$P/a.txt"; eq "gpucap profile: exit 0" $? 0
+  eq "gpucap profile: a trace without a profile gets one collected" "$(cat "$P/a/cmds")" "profile run"
+  eq "gpucap profile: one row per shader, costliest first" "$(cut -f1 "$P/a/out/shaders.tsv" | tr '\n' ' ')" "shader frag0 comp0 vert0 "
+  eq "gpucap profile: instructions, registers, spill and cost of a shader" "$(col "$P/a" comp0 instructions) $(col "$P/a" comp0 temp_registers) $(col "$P/a" comp0 spilled_bytes) $(col "$P/a" comp0 cost_pct) $(col "$P/a" comp0 pipeline_label)" "900 96 400 30.5000 resolve"
+  eq "gpucap profile: an absent figure is empty, not 0" "[$(col "$P/a" vert0 cost_pct)][$(col "$P/a" vert0 spilled_bytes)]" "[][]"
+  eq "gpucap profile: a figure without a column of its own is kept" "$(col "$P/a" frag0 Wait)" "4"
+  grep -q 'shaders=3 cost_pct_sum=91.8 with_spill=1' "$P/a.txt"; ok "gpucap profile: summary line" $?
+  MPK_FAKE_PROFILE=embedded gp "$P/b" >/dev/null; eq "gpucap profile: an embedded profile is loaded, not replayed" "$(cat "$P/b/cmds")" "profile load"
+  MPK_FAKE_PROFILE=unsupported gp "$P/c" >/dev/null; eq "gpucap profile: no profile is exit 3" $? 3
+  [ ! -e "$P/c/out/shaders.tsv" ]; ok "gpucap profile: no profile writes no table" $?
+fi
+
+# ---------------------------------------------------------------- quiet: power source and processes stuck exiting
+if want quiet; then
+  Q=$T/quiet; mkdir -p "$Q/bin"
+  qpy() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/lib"); import runkit_app as A; exec(sys.argv[2])' "$ROOT" "$1"; }
+  eq "quiet: battery and low power mode are read" "$(qpy 'p = A.parse_power("Now drawing from \x27Battery Power\x27\n", " sleep 1\n powermode            1\n"); print(p["source"], p["mode"])')" "battery low"
+  eq "quiet: charger and high power mode are read" "$(qpy 'p = A.parse_power("Now drawing from \x27AC Power\x27\n", " powermode 2\n"); print(p["source"], p["mode"])')" "ac high"
+  eq "quiet: the older lowpowermode key is read" "$(qpy 'print(A.parse_power("", " lowpowermode 1\n")["mode"])')" "low"
+  eq "quiet: no pmset output is unknown, never charger" "$(qpy 'p = A.parse_power("", ""); print(p["source"], p["mode"])')" "unknown unknown"
+  eq "quiet: only state ?E counts as stuck exiting" "$(qpy 'print(A.parse_stuck("  11 ?E   (app)\n  12 ?Es  /x/other\n  13 SE   sh\n  14 R    ps\n  15 ?    k\n"))')" "[(11, '(app)'), (12, 'other')]"
+  # the CLI, with pmset and ps replaced by scripts on PATH
+  printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sBattery Power%s"; else echo " powermode 1"; fi\n' "'" "'" > "$Q/bin/pmset"
+  printf '#!/bin/sh\ncase "$*" in *state=*) echo "4242 ?E /opt/x/stuckapp";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
+  chmod +x "$Q/bin/pmset" "$Q/bin/ps"
+  qrun() { PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.3 --quiet-interval 0.1 --probe 'echo gpu=0 cpu=0' -- true 2>&1; }
+  out=$(qrun); rc=$?
+  eq "quiet: battery and a stuck process do not refuse the run" $rc 0
+  echo "$out" | grep -q 'MACHINE WARN power source=battery mode=low stuck_exiting=1 (4242 stuckapp)'; ok "quiet: the MACHINE line reports battery, low power and the stuck process" $?
+  printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sAC Power%s"; else echo " powermode 0"; fi\n' "'" "'" > "$Q/bin/pmset"
+  printf '#!/bin/sh\ncase "$*" in *state=*) echo "1 Ss /sbin/init";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
+  qrun | grep -q 'MACHINE power source=ac mode=automatic stuck_exiting=0'; ok "quiet: on the charger with nothing stuck there is no WARN" $?
+  # a loaded machine: the two pmset calls alone outlast the window. The window must still be sampled, and refuse.
+  printf '#!/bin/sh\nsleep 0.5\n' > "$Q/bin/pmset"
+  PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.2 --quiet-interval 0.05 --quiet-max-wait 0.3 --gpu-max 2 --probe 'echo gpu=50 cpu=0' -- true >/dev/null 2>&1
+  eq "quiet: a window shorter than the machine checks still takes a sample" $? 75
+fi
+
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
-  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
+  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=349
+DECLARED=389
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
-if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?; fi
+if want lessons; then suite "lessons unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_lessons.py"; fi
 
 echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
 [ "$fail" = 0 ]

@@ -10,7 +10,7 @@ SQLite file) and one action that is a dry run unless you enable it.
 | `revfacts.add` | store one finding; an F fact needs a source |
 | `framediff.summary` | compare two framediff run directories: differing, missing and new buffer ranges; optionally changed targets |
 | `runkit.pending` | queued jobs whose result nobody has read: DONE, QUEUED/RUNNING, LOST (`runkit-pending check`) |
-| `runkit.status` | heavy-job lock and batch hold |
+| `runkit.status` | heavy-job lock and batch hold, plus `queue_report`: jobs that hold a slot too long while others wait |
 | `runkit.is_quiet` | one answer to "may I start a measured run": no heavy job, no batch hold, no timing lock, with the reasons |
 | `runkit.gate` | `runkit-fresh-gate --dry`: OK, REFUSE or ERROR for given binaries, cache, environment |
 | `runkit.queue_heavy` | queue a job behind measured runs with `runkit-heavy`. Dry run by default. Starting needs `dry_run=false` and `MPK_ALLOW_QUEUE=1` in the server's environment. Refuses `rm` and similar |

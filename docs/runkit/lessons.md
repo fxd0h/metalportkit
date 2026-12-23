@@ -96,7 +96,7 @@ crates that differ between agents rebuild. Rules: (a) rsync with `--checksum` an
 (b) the sync runs INSIDE the build lock: outside it, two agents rewrite the shared mirror under each other; (c) keep results per agent (copy the finished
 binary to an agent-named folder, since the next build into the shared target replaces it); (d) a no-op build leaves the binary older than the build start,
 so do not use "newer than start" as the proof of a fresh binary there; (e) print one line per build (mode, base, crates rebuilt) so a miss is visible.
-Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `RUNKIT_BUILD_PRIVATE=1`.
+Tool: `runkit-sharedbuild --src <wt> --root <dir> -- cargo build -p <crate>`; opt out with `MPK_RUNKIT_BUILD_PRIVATE=1`.
 
 ## 24. A timeout has no waker: `runkit-critpath`
 A System Trace names a "made runnable by" thread for every wake, also when a timer ended the wait: it is the thread that happened to be on the core
@@ -126,3 +126,23 @@ more instructions and took 0.56 times the time, because the spill went away. Rep
 A dispatch of a few threadgroups behind a barrier pays the full latency of one group while most cores wait. Two real shaders on a 40-core GPU, with
 synthetic inputs (medians of 8), cost 8 to 22 us each in series and 1 to 11 us overlapped up to 240 threadgroups, and about the same both ways from
 920. A bench with an empty kernel gives a much lower cost per barrier. Time the real shader both ways, at the sizes the application uses.
+
+## 29. Threads against processes: the same start gate for both (doc only)
+To compare N threads in one process with N processes, every worker of both sides must wait at the same gate, one that all of them can see: a
+start file, a shared-memory flag or a semaphore with a name. A barrier inside one process aligns its threads and nothing else, so the processes
+start one after another while the threads start together. Part of the process run then has fewer workers in it than the label says. In one
+comparison this left a "20 % of the cost is still shared" that was only the uneven start. Record the first and last start time of the workers
+and reject a run whose spread is large beside the measured time.
+
+## 30. A mutant control must prove that the mutant ran (doc only)
+A control that breaks the code on purpose and expects the check to fail proves nothing until the fault is in the binary that was checked. A
+mutant built after the source had been restored "passed", and it was the unchanged program. Best is one binary with the fault switched on by an
+environment variable: nothing is rebuilt between the two runs, and the program prints a line when it takes the faulty path, which the control
+requires. When the fault has to be compiled in, verify the artefact itself (a marker string that only the mutant has, or a hash that differs
+from the clean build) before the result counts.
+
+## 31. Split a corpus test into parts inside one slot (doc only)
+A test that walks a large corpus on one thread holds its queue slot for as long as one thread needs, while the other cores are free and every
+job behind it waits. Split the cases into parts that run at the same time inside the job's one slot (by index modulo the part count, or by
+file), and check that the parts together ran the same number of cases as before. One such test went from about 26 min to 3 min 24 s with the
+same cases. A part that fails must fail the whole job.

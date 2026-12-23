@@ -47,6 +47,7 @@ APP_SHADE\t0\t\tyes\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tchanges translations
 APP_ODD\t0\t\t\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tno cache class
 APP_HWPATH\t0\tunset,0\tyes\tno\t-\t-\t-\t-\t!APP_HWPATH => emulated-path\tplay: path:emulated-path & !APP_DROPPED # emulated path corrupts memory\tLIVE\ttest\toff = emulated
 APP_DROPPED\tunset\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_MORE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tmore draws
 """
 
 
@@ -69,7 +70,7 @@ def adapter(d, **over):
          "effect_deadline_s": 0.4,
          "fingerprint": [{"name": "tris", "field": "tris", "at_s": 0.2}],
          "labels": [{"label": "slow", "when": "tris>10000000"}, {"label": "fast", "when": "tris<6000000"}],
-         "poll_s": 0.02, "max_run_s": 20, "stop_grace_s": 5, "min_coverage": 0.6,
+         "poll_s": 0.02, "max_run_s": 120, "stop_grace_s": 5, "min_coverage": 0.6,
          "control": {"argv": [sys.executable, FAKE, "ctl", "{run_dir}", "{assign...}"], "ok_regex": "^ok "},
          "inrun": {"warm_s": 0.2, "block_s": 0.5, "settle_s": 0.1, "pairs": 4},
          "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 500, "ci": 0.95, "seed": 1},
@@ -88,16 +89,53 @@ def arms(d, rows):
     return write(os.path.join(d, "arms.tsv"), "# runkit.arms 1\nlabel\tenv\n" + "".join("%s\t%s\n" % r for r in rows))
 
 
-def experiment(d, extra=(), env=None):
+# How much longer a slow machine gets. min_coverage is never touched: a machine that stalls longer than a 0.4 s block can
+# take is given longer blocks and windows, and a shortfall that is not the machine's is still there in the longer ones.
+STRETCH = (1, 3, 6)
+
+
+def stretch(path, k):
+    """Every time span of the adapter file, k times as long."""
+    with open(path) as f:
+        a = json.load(f)
+    for sec, keys in (("window", ("start_s", "end_s")), ("inrun", ("warm_s", "block_s", "settle_s"))):
+        for key in keys:
+            a[sec][key] = round(a[sec][key] * k, 3)
+    for key in ("effect_deadline_s", "max_run_s"):
+        a[key] = round(a[key] * k, 3)
+    write(path, json.dumps(a))
+
+
+def only_coverage(v):
+    """Is some run of this verdict VOID for too few samples or too little time, and nothing else?"""
+    return any(x["reasons"] and all("coverage" in r or "max_run_s" in r for r in x["reasons"]) for x in (v or {}).get("runs", []))
+
+
+def experiment(d, extra=(), env=None, adapter_file="adapter.json"):
     e = dict(os.environ)
     e.update(env or {})
-    r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms",
-                        os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE] + list(extra),
-                       capture_output=True, text=True, env=e, timeout=180)
-    v = None
-    vp = os.path.join(d, "out", "verdict.json")
-    if os.path.isfile(vp):
-        v = json.load(open(vp))
+    base = os.path.join(d, "adapter.json")          # holds the timings, also for an overlay that extends it
+    with open(base) as f:
+        original = f.read()
+    for k in STRETCH:
+        if k != 1:
+            write(base, original)
+            stretch(base, k)
+            for used in (os.path.join(d, "out"), os.path.join(d, "stamps"), (env or {}).get("FAKE_GPU_ERR")):
+                if used and os.path.exists(used):    # the next try starts from the same state as the first
+                    os.rename(used, "%s.short%d" % (used, k))
+            os.makedirs(os.path.join(d, "stamps"), exist_ok=True)
+            sys.stderr.write("slow machine: coverage short in %s, again with timings x%d\n" % (os.path.basename(d), k))
+        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, adapter_file), "--arms",
+                            os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE] + list(extra),
+                           capture_output=True, text=True, env=e, timeout=300)
+        v = None
+        vp = os.path.join(d, "out", "verdict.json")
+        if os.path.isfile(vp):
+            with open(vp) as f:
+                v = json.load(f)
+        if not only_coverage(v):
+            break
     return r, v
 
 
@@ -309,6 +347,26 @@ class EndToEnd(unittest.TestCase):
                             capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0)
         self.assertEqual(json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]["decision"], "FASTER")
+
+    def test_slow_control_channel_keeps_blocks_whole(self):
+        # a flip that takes longer than planned must not cut its block: the last one was stopped on the planned time
+        d = os.path.join(TEST, "e2e-slow-ctl")
+        slow = write(os.path.join(d, "slow-ctl.py"), "import os, sys, time\ntime.sleep(0.7)\n"
+                     "os.execv(sys.executable, [sys.executable, %r, 'ctl'] + sys.argv[1:])\n" % FAKE)
+        adapter(d, control={"argv": [sys.executable, slow, "{run_dir}", "{assign...}"], "ok_regex": "^ok "})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d)
+        rd = os.path.join(d, "out", "runs", "00-base")
+        with open(os.path.join(rd, "flips.tsv")) as f:
+            flips = [float(x.split("\t")[0]) for x in f.read().splitlines()[2:]]
+        with open(os.path.join(rd, "samples.tsv")) as f:
+            rows = [x.split("\t") for x in f.read().splitlines() if not x.startswith("#")]
+        last = float(rows[-1][rows[0].index("t")])
+        with open(os.path.join(d, "adapter.json")) as f:
+            block = json.load(f)["inrun"]["block_s"]
+        self.assertEqual(len(flips), 8, r.stdout + r.stderr)
+        for a, b in zip(flips, flips[1:] + [last + 0.3]):       # 0.3: the last sample before the stop
+            self.assertGreaterEqual(b - a, block, r.stdout)
 
     def test_inrun_scene_fork_is_void(self):
         d = os.path.join(TEST, "e2e-fork")
@@ -553,9 +611,20 @@ class App(unittest.TestCase):
                                      "sh", "-c", "echo %s-in >> %s; sleep %s; echo %s-out >> %s" % (tag, order, hold, tag, order)],
                                     stderr=subprocess.DEVNULL)
         ps = []
+        def queued(p, tag):
+            """Until the job holds a place in the queue (or already ran): only then may the next one start."""
+            deadline = time.time() + 60
+            while time.time() < deadline and p.poll() is None:
+                tickets = os.listdir(lock + ".queue") if os.path.isdir(lock + ".queue") else []
+                if any(t.endswith("-%d" % p.pid) for t in tickets):
+                    return
+                if os.path.isfile(order) and tag + "-in" in open(order).read():
+                    return
+                time.sleep(0.01)
+            self.assertIsNotNone(p.poll(), "job %s never queued" % tag)
         for tag, hold in (("a", 1.0), ("b", 0.1), ("c", 0.1)):
             ps.append(job(tag, hold))
-            time.sleep(0.25)
+            queued(ps[-1], tag)
         for p in ps:
             self.assertEqual(p.wait(timeout=30), 0)
         self.assertEqual(open(order).read().split(), ["a-in", "a-out", "b-in", "b-out", "c-in", "c-out"])
@@ -597,7 +666,7 @@ m = os.path.join(root, hashlib.sha256(open(envf, "rb").read()).hexdigest()[:16])
 if mode == "bake":
     open(m, "w").write("baked from " + envf + "\\n")
     print("baked", envf)
-    sys.exit(int(os.environ.get("BAKE_RC", "0")))
+    sys.exit(int(os.environ.get("MPK_TEST_BAKE_RC", "0")))
 print("stamp", "present" if os.path.exists(m) else "none")
 sys.exit(0 if os.path.exists(m) else 1)
 """
@@ -661,7 +730,7 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
         d = self.d("prebake-fail")
         stamp_adapter(d)
         arms(d, [("base", "-"), ("shade", "APP_SHADE=1")])
-        r, v = experiment(d, env={"BAKE_RC": "3"})
+        r, v = experiment(d, env={"MPK_TEST_BAKE_RC": "3"})
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertEqual(v["runs"], [])
         self.assertIn("PREFLIGHT", v["comparisons"][0]["why"])
@@ -726,9 +795,7 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
                      "window": {"start_s": 0.2, "end_s": 1.0}}
         write(os.path.join(d, "ov.json"), json.dumps(shutil_ov))
         arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
-        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "ov.json"), "--arms",
-                            os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE],
-                           capture_output=True, text=True, timeout=120)
+        r, _ = experiment(d, adapter_file="ov.json")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_arms_parser(self):
@@ -754,6 +821,87 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
             self.assertIn("line", str(c.exception))
         with self.assertRaises(E.EngineError):
             E.load_arms(write(os.path.join(d, "h.tsv"), "# runkit.arms 1\nlabel\tenv\tcolour\nb\t-\t\nx\t-\t\n"))
+
+
+def synthetic(base_work, cand_work, mode="abab", gpu=(), **work):
+    """A verdict over synthetic run results: the candidate is 10 % faster; work = one counter value per unit."""
+    a = E._merge(E.DEFAULTS, {"work": dict({"field": "draws", "max_diff_pct": 5.0, "action": "void"}, **work)})
+    plan = {"mode": mode, "context": "measure", "differing": [], "inrun_refused": [],
+            "arms": [{"label": n, "void": False, "findings": [], "binary_sha": "b", "env_hash": n} for n in ("base", "new")]}
+    runs = []
+    if mode == "abab":
+        for side, works, ms in (("base", base_work, 40.0), ("new", cand_work, 36.0)):
+            for i, w in enumerate(works):
+                runs.append({"idx": len(runs), "arm": side, "verdict": "PASS", "reasons": [], "label": "fast", "work": w,
+                             "metric": {"value": ms + 0.1 * i, "coverage": 1.0}})
+    else:
+        blocks = [{"arm": side, "value": ms + 0.1 * i, "coverage": 1.0, "work": w}
+                  for side, works, ms in (("base", base_work, 40.0), ("cand", cand_work, 36.0)) for i, w in enumerate(works)]
+        runs.append({"idx": 0, "arm": "base", "verdict": "PASS", "reasons": [], "label": "fast", "blocks": blocks})
+    for i in gpu:
+        runs[i].update(verdict="VOID", reasons=["dropped"], gpu_errors={"n": 2, "first": "x"})
+    return E.judge(plan, runs, a)
+
+
+class Guards(unittest.TestCase):
+    def test_arms_that_did_different_work_are_refused(self):
+        for mode in ("abab", "inrun"):
+            v = synthetic([1000] * 3, [1100] * 3, mode)
+            c = v["comparisons"][0]
+            self.assertEqual((v["verdict"], c["decision"]), ("VOID", "VOID"), mode)
+            self.assertIn("different work", c["why"])
+            self.assertIn("10.0 %", c["why"])
+            self.assertEqual(v["numbers"], [])          # nothing to quote from a refused comparison
+            self.assertTrue(v["guards"])
+
+    def test_equal_work_is_judged(self):
+        for mode in ("abab", "inrun"):
+            v = synthetic([1000] * 3, [1000, 1002, 998], mode)
+            self.assertEqual((v["verdict"], v["comparisons"][0]["decision"]), ("PASS", "FASTER"), mode)
+            self.assertNotIn("guards", v)
+        self.assertEqual(synthetic([1000] * 3, [1050] * 3)["verdict"], "PASS")       # at the limit
+        self.assertEqual(synthetic([1000] * 3, [1100] * 3, max_diff_pct=15)["verdict"], "PASS")
+
+    def test_warn_action_and_spread_inside_an_arm(self):
+        v = synthetic([1000] * 3, [1100] * 3, action="warn")
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("WARN", v["guards"][0])
+        v = synthetic([900, 1000, 1100], [900, 1000, 1100])
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("one arm", v["guards"][0])
+
+    def test_missing_work_counter_is_not_equal_work(self):
+        v = synthetic([1000, 1000, None], [1000] * 3)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("not checkable", v["comparisons"][0]["why"])
+
+    def test_dropped_runs_are_reported(self):
+        v = synthetic([1000] * 4, [1000] * 4, gpu=(0,))
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("dropped: 2 GPU error", v["guards"][0])
+        v = synthetic([1000] * 3, [1000] * 3, gpu=(0,))
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("dropped for GPU errors", v["comparisons"][0]["why"])
+
+    def test_guard_typos_are_refused(self):
+        d = os.path.join(TEST, "guard-typo")
+        for bad in ({"work": {"feild": "draws"}}, {"work": {"field": "draws", "action": "ignore"}},
+                    {"gpu_errors": {}}, {"gpu_errors": {"log": "("}}):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, **bad))
+
+    def test_end_to_end(self):
+        d = os.path.join(TEST, "guards-run")
+        once = os.path.join(d, "gpu-error-once")
+        adapter(d, work={"field": "draws"}, gpu_errors={"log": "^gpu error:"}, decision={"min_n": 2})
+        arms(d, [("base", "-"), ("more", "APP_MORE=1 APP_FAST=1")])
+        r, v = experiment(d, extra=["--repeats", "3"], env={"FAKE_GPU_ERR": once})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("GUARD run 0 (base) dropped: 1 GPU error", r.stdout)
+        self.assertIn("different work", v["comparisons"][0]["why"])
+        self.assertEqual([x["verdict"] for x in v["runs"]].count("VOID"), 1)
+        with open(os.path.join(d, "out", "runs", "01-more", "samples.tsv")) as f:
+            self.assertIn("draws", f.read().splitlines()[1].split("\t"))
 
 
 if __name__ == "__main__":

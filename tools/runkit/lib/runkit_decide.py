@@ -34,6 +34,26 @@ def bootstrap_ci(base, cand, resamples=2000, ci=0.95, seed=1):
     return ds[lo_i], ds[hi_i]
 
 
+def work_check(base, cand, max_diff_pct):
+    """Did the two arms do the same work? base and cand are one work-counter value per unit (draws per frame, items per
+    tick...), None where a unit has none. Returns a dict: ok False when the medians differ by more than max_diff_pct of
+    the base median, or when a value is missing (not checkable is never "the same"). spread_pct is the largest
+    max-min inside one arm, in percent of that arm's median: reported, not judged."""
+    out = {"max_diff_pct": max_diff_pct, "ok": False, "spread_pct": None, "diff_pct": None,
+           "median_base": None, "median_cand": None}
+    missing = [n for n, xs in (("base", base), ("cand", cand)) if not xs or any(x is None for x in xs)]
+    if missing:
+        out["why"] = "not checkable: no work value for every unit of %s" % " and ".join(missing)
+        return out
+    mb, mc = median(base), median(cand)
+    pct = (lambda d, m: 0.0 if d == 0 else (float("inf") if m == 0 else 100.0 * d / abs(m)))
+    diff = pct(abs(mc - mb), mb)
+    out.update(median_base=mb, median_cand=mc, diff_pct=diff, ok=diff <= max_diff_pct,
+               spread_pct=max(pct(max(xs) - min(xs), median(xs)) for xs in (base, cand)))
+    out["why"] = "base %g, candidate %g: %.1f %% apart, limit %g %%" % (mb, mc, diff, max_diff_pct)
+    return out
+
+
 def decide(base, cand, min_n=3, equiv_pct=1.0, resamples=2000, ci=0.95, seed=1):
     out = {"n_base": len(base), "n_cand": len(cand), "min_n": min_n, "ci": ci, "resamples": resamples,
            "equiv_pct": equiv_pct, "seed": seed}

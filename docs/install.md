@@ -34,7 +34,7 @@ the sources or the compiler changed, the config is never overwritten.
 ## Doctor
 
 `metalportkit doctor [--json] [--prefix DIR]` checks platform, Python and the venv, numpy, zstd, Rust against the
-workspace `rust-version`, Xcode tools and the Metal compiler, git, the installed commands, `PATH`, the config file and
+workspace `rust-version`, Xcode tools and the Metal compiler (it compiles a three-line kernel: the `metal` file exists even when its toolchain component does not), git, the installed commands, `PATH`, the config file and
 (optional) REA. Each problem prints a `fix:` line. The last line is `DOCTOR verdict=PASS|WARN|FAIL ok=N warn=N fail=N`;
 exit 1 only on FAIL (a required piece is missing). REA is optional: only `revfacts import-rea` uses it.
 
