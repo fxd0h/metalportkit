@@ -138,6 +138,10 @@ def make_record(a):
     if cls == "measured" and a.get("slots"):
         sys.stderr.write("--class measured is exclusive: it cannot take --slots. Fix: leave --slots out\n")
         sys.exit(EX_USAGE)
+    if a.get("drain_max") is not None and (a["drain_max"] <= 0 or not (cls == "timing" if fit else not a.get("slots"))):
+        sys.stderr.write("--drain-max SECONDS (above 0) is for a job that runs alone: --class measured or timing, or a job "
+                         "without --slots of class heavy. Fix: leave it out\n")
+        sys.exit(EX_USAGE)
     cap = a.get("timeout")
     if cap is None:
         env = cfg.get("caps", cls, None)
@@ -159,6 +163,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
+        "drain_max": a.get("drain_max"), "held_since": None, "aside": None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
     }
 
@@ -381,7 +386,7 @@ class Admission(object):
         self.pri_at, self.pri_val = t, ""
         j, mine = self.job, self.job["priority"] or 0
         for r in all_recs():
-            if r["id"] == j["id"] or r.get("state") != "queued" or (r.get("priority") or 0) <= mine:
+            if r["id"] == j["id"] or r.get("state") != "queued" or r.get("aside") or (r.get("priority") or 0) <= mine:
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
                 continue
@@ -415,6 +420,8 @@ class Admission(object):
             return why
         if not j["asking"]:
             j.set(asking=True)
+        if j["drain_max"] and not j["held_since"]:
+            j.set(held_since=now())
         fd, why = self._sched_lock()
         if fd is None:
             return why
@@ -434,7 +441,7 @@ class Admission(object):
             if not self._flock("gate", self.gate, fcntl.LOCK_EX if timing else fcntl.LOCK_SH):
                 if timing or not any(r.get("gate") and r["id"] != j["id"] for r in live_fit()[0]):
                     q = sorted((r for r in all_recs() if r.get("state") == "queued" and r.get("exclusive") and
-                                r["id"] != j["id"]), key=lambda r: r["queued_at"])
+                                not r.get("aside") and r["id"] != j["id"]), key=lambda r: r["queued_at"])
                     return sched.Why("an exclusive job closes the queue%s" % (
                         ": %s (%s) since %s" % (q[0]["id"], what_is(q[0]), sched.at(q[0]["queued_at"])) if q else ""),
                         [q[0]["id"]] if q else [])
@@ -452,6 +459,34 @@ class Admission(object):
         finally:
             os.close(fd)
 
+    def stand_aside(self):
+        """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside."""
+        j, t = self.job, now()
+        limit = j["drain_max"]
+        held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
+                and not r.get("inside")]
+        left = dict((r["id"], seconds_left(r, t)) for r in held)
+        long_ones = sorted((i for i in left if left[i] is not None and left[i] > limit), key=lambda i: -left[i])
+        a = j["aside"]
+        if not long_ones:
+            if a and a.get("after_limit") and (set(a["ids"]) & set(left) or (not a["ids"] and t - a["since"] < limit)):
+                return sched.Why("stands aside (--drain-max %gs passed): tries again when %s ended; others may start" % (
+                    limit, ", ".join(a["ids"]) + " has" if a["ids"] else "as long again has"), a["ids"])
+            if not (j["held_since"] and t - j["held_since"] >= limit):
+                if a:
+                    j.set(aside=None)
+                return ""
+            ids, why = sorted(left), "stands aside (--drain-max %gs passed without the machine being free); others may start" % limit
+        else:
+            ids = long_ones
+            why = "stands aside (--drain-max %gs): %s still runs about %d s; others may start" % (limit, ids[0], left[ids[0]])
+        if not a:
+            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones), held_since=None)
+        self._drop("gate")
+        if j["fit"]:
+            j.set(asking=False, gate=False)         # out of the plan: it holds nobody back
+        return sched.Why(why, ids)
+
     def try_admit(self):
         """-> '' when admitted (locks held), else why it has to wait."""
         j = self.job
@@ -459,6 +494,10 @@ class Admission(object):
         if why:
             self._drop("gate")      # held back for memory: do not keep others behind a gate this job cannot pass
             return why
+        if j["drain_max"]:
+            why = self.stand_aside()
+            if why:
+                return why
         if j["fit"]:
             return self._try_fit()
         hp = self.higher_priority_waiter()
@@ -471,6 +510,8 @@ class Admission(object):
         if j["exclusive"]:
             if not self._flock("gate", self.gate, fcntl.LOCK_EX):
                 return "another exclusive job is queued ahead of this one"
+            if j["drain_max"] and not j["held_since"]:
+                j.set(held_since=now())
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX):
                 return "the heavy lock is busy (slot jobs draining or another exclusive job running)"
             self._drop("gate")
@@ -547,6 +588,16 @@ def decision_state(st, note_base=True):
     return todo, running, sched.world(snap, running, base, foreign)
 
 
+def seconds_left(r, t):
+    """How long a running job is expected to go on: from its reservation, else from the profile of its kind (the earlier
+    runs of the same command). None = no history. A job past its expected time counts as about to end; --drain-max bounds that."""
+    e = (r.get("reserve") or {}).get("expect_s")
+    if e is None:
+        p = sched.profile(r.get("kind") or sched.kind_of(r.get("cmd") or []), sched.machine()) or {}
+        e = p["seconds"] * 1.2 + 2 if p.get("n") and p.get("seconds") is not None else None
+    return None if e is None else max(0.0, r["started_at"] + e - t)
+
+
 def outer_job():
     """The registered job this command runs inside (its process is one of our ancestors), or None. Such a command must not
     queue: the job around it would wait for itself."""
@@ -616,6 +667,38 @@ def cores_used(pids, interval=1.0):
     rows = ps_rows()
     dt = max(time.time() - t0, 1e-6)
     return dict((p, sum(max(0.0, r[3] - a.get(r[0], r[3])) for r in rows if r[0] in tree_of(rows, p)) / dt) for p in pids)
+
+
+def place_report():
+    """Every queued job with --drain-max: whether it holds its place or stands aside, for how long, and behind whom."""
+    t = now()
+    recs = [(r, classify(r, reap=False)[0]) for r in all_recs()]
+    running = dict((r["id"], r) for r, st in recs if st == "running" and r.get("started_at"))
+    out = []
+    for q, st in recs:
+        if st != "queued" or not q.get("drain_max"):
+            continue
+        a = q.get("aside")
+        since = a["since"] if a else q.get("held_since")
+        if not since:
+            continue
+        behind = [] if a else [r["id"] for r, s in recs if s == "queued" and r["id"] != q["id"]]
+        ids = [i for i in (a["ids"] if a else sorted(running)) if i in running]
+        out.append({"format": "runkit-queue-place", "id": q["id"], "what": what_is(q), "state": "aside" if a else "holds",
+                    "for_s": t - since, "drain_max": q["drain_max"], "behind": behind,
+                    "after": [{"id": i, "what": what_is(running[i]), "held_s": t - running[i]["started_at"],
+                               "left_s": seconds_left(running[i], t)} for i in ids]})
+    return out
+
+
+def place_line(x):
+    after = ", ".join("%s (%s) running %s, %s" % (h["id"], h["what"], mins(h["held_s"]),
+                      "time left unknown" if h["left_s"] is None else "about %s left" % mins(h["left_s"])) for h in x["after"][:4])
+    head = "QUEUE job %s (%s) --drain-max %gs" % (x["id"], x["what"], x["drain_max"])
+    if x["state"] == "aside":
+        return "%s stands aside for %s, blocks nobody; waits for %s" % (head, mins(x["for_s"]), after or "the machine")
+    return "%s closes the queue for %s; waits for %s; %d behind it%s" % (
+        head, mins(x["for_s"]), after or "the machine", len(x["behind"]), ": " + ", ".join(x["behind"][:6]) if x["behind"] else "")
 
 
 def current_report():
@@ -1127,7 +1210,7 @@ def parse_run_opts(argv, usage):
              "--class": ("cls", str), "--min-free-mb": ("min_free_mb", int), "--idle-min": ("idle_min", float),
              "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
-             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float)}
+             "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float)}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -1188,6 +1271,9 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
   --wait-max S     give up waiting for the machine after S seconds (exit 75)
+  --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
+                   may last. When a running job is expected to go on for longer (its own expected time, or the earlier
+                   runs of the same command), or S passes, it gives its place back, others start, and it tries again
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
@@ -1477,6 +1563,7 @@ runkit jobs --watch [--every S]        print each report as it appears, again on
   how long, and the queued exclusive job when one closes the queue. `runkit jobs` shows the same lines, and
   `runkit wait --report` ends at the first one. Nothing is ever stopped. This machine's registry only: for another
   machine run the same command there (runkit-ssh HOST runkit jobs --report).
+  --report and --watch also print one line per queued --drain-max job: closes the queue or stands aside, since when, after whom.
   The registry of jobs started through runkit (`runkit start`, `runkit-heavy`). One line per job:
     queued    waiting for the machine, with a LIVE waiter process (and why it waits)
     running   job pid, age, heartbeat; `idle` is shown when the watchdog flagged it
@@ -1642,14 +1729,17 @@ def cmd_jobs(argv):
         said = {}
         try:
             while True:
-                for x in due(current_report(), said, now(), again_s):
-                    print(json.dumps(x, sort_keys=True) if as_json else report_line(x), flush=True)
+                for x in due(current_report() + place_report(), said, now(), again_s):
+                    print(json.dumps(x, sort_keys=True) if as_json else
+                          (place_line if x["format"] == "runkit-queue-place" else report_line)(x), flush=True)
                 time.sleep(every or every_s)
         except KeyboardInterrupt:
             return 0
     if report:
         for x in current_report():
             print(json.dumps(x, sort_keys=True) if as_json else report_line(x))
+        for x in place_report():
+            print(json.dumps(x, sort_keys=True) if as_json else place_line(x))
         return 0
     cnt = {"queued": 0, "running": 0, "lost": 0, "finished": 0, "idle": 0}
     unacked = 0

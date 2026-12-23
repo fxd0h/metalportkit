@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=469
+  DECLARED=478
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -458,7 +458,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -715,6 +715,48 @@ if want cap; then
   eq "job record: outcome=cap" "$(jf "$JC" outcome)" cap
   "$R" jobs --all | grep "$JC" | grep -q 'reason: wall cap'; ok "jobs shows the cap reason" $?
   "$B/runkit-heavy" --class build --timeout 0 -- bash -c 'sleep 1' 2>/dev/null; eq "--timeout 0 means no cap" $? 0
+fi
+
+if want drain; then
+  # --drain-max: a job that runs alone must not keep the machine idle behind a long job
+  export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_SCHED_POLL=0.2
+  seed() { PYTHONPATH="$ROOT/lib" python3 -c 'import sys, runkit_sched as s; s.record(sys.argv[1], s.machine(), dict(id="seed", mem_mb=10, wired_mb=None, wired_src="no GPU use seen", cores=1, seconds=float(sys.argv[2]), gpu=False, full=True, at=0))' "$1" "$2"; }
+  st() { jf "$1" state; }
+  gone() { "$R" wait --job "$1" --timeout ${2:-20} >/dev/null 2>&1; }
+  stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
+  seed longjob 1800
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
+  # control: without the option the waiting job keeps a free slot empty
+  JM=$(jid "$("$R" start --class measured -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  eq "drain: without --drain-max a waiting measured job keeps a free slot idle (the control)" "$(st "$JB")" queued
+  stop "$JM"; gone "$JB"
+  JM=$(jid "$("$R" start --class measured --drain-max 30 --priority 5 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  eq "drain: behind a job with 30 min to go it stands aside, and a lower priority job starts" "$(st "$JB") $(st "$JM")" "finished queued"
+  out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*--drain-max 30s stands aside for .*, blocks nobody; waits for $JH .* left"
+  ok "drain: the report says who it waits for and that it blocks nobody" $?
+  stop "$JM" "$JH"
+  # no history: it may close the queue, until the limit
+  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory -- sleep 9)")
+  JM=$(jid "$("$R" start --class measured --drain-max 3 -- true)"); sleep 0.6
+  out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
+  ok "drain: inside the limit the report says it closes the queue, and after whom" $?
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)")
+  eq "drain: inside the limit the others wait" "$(st "$JB")" queued
+  gone "$JB" 7
+  eq "drain: when the limit passes it gives its place back" "$(st "$JB") $(st "$JH") $(st "$JM")" "finished running queued"
+  gone "$JM" 20
+  eq "drain: it runs once the job that was too long has ended" "$(jf "$JM" outcome)" ok
+  # the same for a timing job, admitted by memory
+  seed longfit 1800
+  JH=$(jid "$("$R" start --class auto --kind longfit --need-mb 32 --cores 1 -- sleep 60)"); sleep 1.5
+  JM=$(jid "$("$R" start --class timing --drain-max 30 --need-mb 32 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class auto --kind short --need-mb 32 --cores 1 -- true)"); gone "$JB" 10
+  eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
+  stop "$JM" "$JH"
+  "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
 fi
 
 if want prio; then
