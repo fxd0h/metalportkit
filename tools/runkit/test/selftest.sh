@@ -31,7 +31,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=514
+  DECLARED=521
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -461,7 +461,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock || want memq; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -859,6 +859,35 @@ if want shlock; then
   holds s3; ok "shared: injected fault (gate ignored) is seen: the late shared overtakes" $?
   touch "$H/s1" "$H/s3" "$H/x"; wait $P_s1 $P_x $P_s3; unset TAKE
   unset MPK_RUNKIT_LOCK_POLL_S MPK_RUNKIT_LOCK_REAP_S
+fi
+
+if want memq; then
+  # a slot job that waits for free memory holds its place only while it is really asking for a token
+  M=$T/memq; mkdir -p "$M"; rm -f "$M"/*
+  export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_FREE_MB_FAKE_FILE=$M/free MPK_RUNKIT_SCHED_PASS_S=600
+  mq() { local n=$1; shift; jid "$("$R" start --class memq --slots 2 "$@" -- sh -c "echo $n >> $M/order; while [ ! -e $M/$n ]; do sleep 0.1; done")"; }
+  runs() { local i=0; while [ "$(jf "$1" state)" != running ]; do i=$((i+1)); [ $i -gt 60 ] && return 1; sleep 0.1; done; }
+  over() { local x; for x in "$@"; do "$R" wait --job $x --timeout 30 >/dev/null; done; }
+  echo 500 > "$M/free"
+  A=$(mq a --min-free-mb 1000); sleep 0.5; B1=$(mq b --min-free-mb 0)
+  runs $B1; ok "memq: a job behind one that waits for memory takes a free slot at once" $?
+  D=$(mq d --min-free-mb 0); runs $D; C=$(mq c --min-free-mb 0); sleep 0.5
+  echo 5000 > "$M/free"; touch "$M/b"; runs $A; ok "memq: with its memory there the older job is first again" $?
+  eq "memq: ... and the later one still waits" "$(jf "$C" state)" queued
+  touch "$M/a" "$M/c" "$M/d"; over $A $B1 $C $D
+  rm -f "$M"/*; echo 500 > "$M/free"
+  A=$(mq a --min-free-mb 1000 --priority 5); sleep 0.5; B1=$(mq b --min-free-mb 0)
+  runs $B1; ok "memq: a higher priority that waits for memory does not hold back a lower one" $?
+  echo 5000 > "$M/free"; runs $A; touch "$M/a" "$M/b"; over $A $B1
+  # after pass_s it is not passed by new jobs while others of the class still run; with none running they go on
+  rm -f "$M"/*; echo 500 > "$M/free"; export MPK_RUNKIT_SCHED_PASS_S=2
+  A=$(mq a --min-free-mb 1000); B1=$(mq b --min-free-mb 0); runs $B1; sleep 2.5
+  E=$(mq e --min-free-mb 0); sleep 1.5; eq "memq: past pass_s nothing new starts beside the running ones" "$(jf "$E" state)" queued
+  touch "$M/b"; runs $E; ok "memq: ... and when they have ended the next one runs, the large job cannot stop the class" $?
+  F=$(mq f --min-free-mb 0); echo 5000 > "$M/free"; touch "$M/e"; runs $A
+  ok "memq: ... and the large job takes the memory at the next end" $?
+  touch "$M/a" "$M/f"; over $A $B1 $E $F
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_FREE_MB_FAKE_FILE MPK_RUNKIT_SCHED_PASS_S
 fi
 
 if want prio; then

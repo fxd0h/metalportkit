@@ -382,6 +382,18 @@ class Admission(object):
                 out |= tree_of(rows, r["pid"])
         return out
 
+    def not_asking(self, r):
+        """Is the queued job `r` held by its own memory gate, so that others need not wait behind it? The same test it
+        applies to itself, made by whoever looks, so it counts again the moment the memory is there. After pass_s it
+        does hold back new ones while jobs of its class still run: else small ones would keep the memory taken for ever."""
+        need = r.get("min_free_mb")
+        if not (r.get("slots") and need and free_mb() < need):
+            return False
+        if now() - r["queued_at"] < sched.settings()["pass_s"]:
+            return True
+        return not any(x.get("state") == "running" and x.get("slots") and x.get("class") == r.get("class")
+                       and classify(x, reap=False)[0] == "running" for x in all_recs())
+
     def higher_priority_waiter(self):
         """'' or the id of a queued job with a strictly higher priority that contends for the same admission pool
         (an exclusive job contends with everything, slot jobs with exclusive jobs and slot jobs of their class)."""
@@ -395,6 +407,8 @@ class Admission(object):
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
                 continue
+            if (r.get("fit") and not r.get("exclusive") and not j["fit"]) or self.not_asking(r):
+                continue            # it takes no lock of ours, or waits for its own memory
             if classify(r, reap=False)[0] == "queued":
                 self.pri_val = r["id"]
                 break
@@ -412,7 +426,7 @@ class Admission(object):
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
         same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
                 and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
-        ahead = sorted((r for r in same if key(r) < key(j.d)), key=key)
+        ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)), key=key)
         return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
 
     def _beaten(self):
