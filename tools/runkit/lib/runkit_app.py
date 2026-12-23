@@ -11,6 +11,8 @@ AppLock                   one application at a time on a machine: tickets in <lo
                           started without the lock) before the holder starts. Dead waiters' tickets are removed.
 quiet(q, ...)             the machine is quiet for q.window_s: the application not running and GPU / CPU below the
                           limits (macOS: ioreg GPU 'Device Utilization %', ps %cpu of everything else).
+machine_state()           what a measurement ran on, reported by quiet() and never judged: the power source and power
+                          mode (macOS `pmset`; unknown elsewhere) and the processes stuck exiting (ps state ?E...).
 """
 import fcntl
 import os
@@ -104,14 +106,67 @@ def probe(probe_argv=None):
     return {"gpu": gpu, "cpu": cpu}
 
 
+# ---------------------------------------------------------------------------------------------- what the run is on
+POWER_MODES = {"0": "automatic", "1": "low", "2": "high"}
+
+
+def _out(argv):
+    """stdout of a command, "" when it cannot run."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def parse_power(batt_text, settings_text):
+    """{"source": ac|battery|unknown, "mode": automatic|low|high|unknown} from `pmset -g batt` and `pmset -g` (the
+    settings in use: `powermode 0|1|2`, or `lowpowermode 0|1` on machines without the high mode)."""
+    m = re.search(r"drawing from '([^']+)'", batt_text)
+    source = {"AC Power": "ac", "Battery Power": "battery"}.get(m.group(1), "unknown") if m else "unknown"
+    mode = "unknown"
+    m = re.search(r"^\s*powermode\s+([0-9]+)", settings_text, re.M)
+    if m:
+        mode = POWER_MODES.get(m.group(1), "unknown")
+    else:
+        m = re.search(r"^\s*lowpowermode\s+([01])", settings_text, re.M)
+        if m:
+            mode = "low" if m.group(1) == "1" else "automatic"
+    return {"source": source, "mode": mode}
+
+
+def parse_stuck(ps_text):
+    """[(pid, name)] of the processes stuck exiting in `ps -A -o pid=,state=,comm=`: state ?E (no run state, exiting).
+    Such a process takes no signal and can keep memory and GPU resources until a restart."""
+    out = []
+    for line in ps_text.splitlines():
+        f = line.split(None, 2)
+        if len(f) >= 2 and f[0].isdigit() and f[1].startswith("?") and "E" in f[1]:
+            out.append((int(f[0]), os.path.basename(f[2].strip()) if len(f) > 2 else "?"))
+    return out
+
+
+def machine_state():
+    return {"power": parse_power(_out(["pmset", "-g", "batt"]), _out(["pmset", "-g"])),
+            "stuck": parse_stuck(_out(["ps", "-A", "-o", "pid=,state=,comm="]))}
+
+
+def state_line(s):
+    stuck = ", ".join("%d %s" % x for x in s["stuck"][:5]) + (" ..." if len(s["stuck"]) > 5 else "")
+    warn = s["power"]["source"] == "battery" or s["power"]["mode"] == "low" or s["stuck"]
+    return "MACHINE %spower source=%s mode=%s stuck_exiting=%d%s" % (
+        "WARN " if warn else "", s["power"]["source"], s["power"]["mode"], len(s["stuck"]),
+        " (%s)" % stuck if stuck else "")
+
+
 def quiet(q, exes=(), pid_files=(), log=lambda m: None):
     """Wait until the machine is quiet for q['window_s'] (0 = no check). Returns the samples; raises Busy after
     q['max_wait_s']. An unknown GPU reading is not quiet when gpu_max is set (fail closed)."""
     if not q or not float(q.get("window_s") or 0):
         return {"checked": False}
     deadline = time.time() + float(q.get("max_wait_s", 600))
+    said = None
     while True:
-        samples, why, t0 = [], "", time.time()
+        samples, why, t0, before = [], "", time.time(), machine_state()
         while time.time() - t0 < float(q["window_s"]):
             app = running(exes, pid_files) if (exes or pid_files) else []
             s = probe(q.get("probe_argv"))
@@ -126,9 +181,16 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
             if why:
                 break
             time.sleep(float(q.get("interval_s", 5)))
+        state = machine_state()
+        # a process is stuck when it was exiting at both ends of the window: a normal exit passes through ?E too
+        state["stuck"] = [x for x in state["stuck"] if x in before["stuck"]]
+        line = state_line(state)
+        if line != said:
+            log(line)
+            said = line
         if not why:
             log("QUIET ok %d samples over %ss" % (len(samples), q["window_s"]))
-            return {"checked": True, "samples": samples}
+            return {"checked": True, "samples": samples, "machine": state}
         log("QUIET not yet: %s" % why)
         if time.time() > deadline:
             raise Busy("machine not quiet within %ss: %s" % (q.get("max_wait_s"), why))

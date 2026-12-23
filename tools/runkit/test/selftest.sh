@@ -760,13 +760,35 @@ if want lint || want doctor; then
   "$R" doctor >/dev/null; eq "doctor (no args): the registry and locks work here" $? 0
 fi
 
+# ---------------------------------------------------------------- quiet: power source and processes stuck exiting
+if want quiet; then
+  Q=$T/quiet; mkdir -p "$Q/bin"
+  qpy() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/lib"); import runkit_app as A; exec(sys.argv[2])' "$ROOT" "$1"; }
+  eq "quiet: battery and low power mode are read" "$(qpy 'p = A.parse_power("Now drawing from \x27Battery Power\x27\n", " sleep 1\n powermode            1\n"); print(p["source"], p["mode"])')" "battery low"
+  eq "quiet: charger and high power mode are read" "$(qpy 'p = A.parse_power("Now drawing from \x27AC Power\x27\n", " powermode 2\n"); print(p["source"], p["mode"])')" "ac high"
+  eq "quiet: the older lowpowermode key is read" "$(qpy 'print(A.parse_power("", " lowpowermode 1\n")["mode"])')" "low"
+  eq "quiet: no pmset output is unknown, never charger" "$(qpy 'p = A.parse_power("", ""); print(p["source"], p["mode"])')" "unknown unknown"
+  eq "quiet: only state ?E counts as stuck exiting" "$(qpy 'print(A.parse_stuck("  11 ?E   (app)\n  12 ?Es  /x/other\n  13 SE   sh\n  14 R    ps\n  15 ?    k\n"))')" "[(11, '(app)'), (12, 'other')]"
+  # the CLI, with pmset and ps replaced by scripts on PATH
+  printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sBattery Power%s"; else echo " powermode 1"; fi\n' "'" "'" > "$Q/bin/pmset"
+  printf '#!/bin/sh\ncase "$*" in *state=*) echo "4242 ?E /opt/x/stuckapp";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
+  chmod +x "$Q/bin/pmset" "$Q/bin/ps"
+  qrun() { PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.3 --quiet-interval 0.1 --probe 'echo gpu=0 cpu=0' -- true 2>&1; }
+  out=$(qrun); rc=$?
+  eq "quiet: battery and a stuck process do not refuse the run" $rc 0
+  echo "$out" | grep -q 'MACHINE WARN power source=battery mode=low stuck_exiting=1 (4242 stuckapp)'; ok "quiet: the MACHINE line reports battery, low power and the stuck process" $?
+  printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sAC Power%s"; else echo " powermode 0"; fi\n' "'" "'" > "$Q/bin/pmset"
+  printf '#!/bin/sh\ncase "$*" in *state=*) echo "1 Ss /sbin/init";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
+  qrun | grep -q 'MACHINE power source=ac mode=automatic stuck_exiting=0'; ok "quiet: on the charger with nothing stuck there is no WARN" $?
+fi
+
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=349
+DECLARED=357
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi

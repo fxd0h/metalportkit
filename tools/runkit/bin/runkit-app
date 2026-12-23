@@ -10,7 +10,8 @@
                   [--probe 'CMD printing gpu=N cpu=N'] -- COMMAND...
       run COMMAND when it is this waiter's turn (first come, first served: tickets in FILE.queue/), the lock FILE is
       free, the application is not running outside the lock, and (with --quiet-window) the machine has been quiet for
-      that long. The lock is held for the life of COMMAND. Exit: COMMAND's own; 75 gave up waiting (--wait); 2 usage;
+      that long (the quiet check also prints a MACHINE line: power source, power mode and processes stuck exiting,
+      state ?E; reported, never a reason to refuse). The lock is held for the life of COMMAND. Exit: COMMAND's own; 75 gave up waiting (--wait); 2 usage;
       128+N COMMAND died of signal N.
 Config [runkit.app] (env MPK_RUNKIT_APP_<KEY>): lock (default $MPK_RUNKIT_HOME/app.lock), exe (comma list),
 pid_files (comma list), wait (7200).
