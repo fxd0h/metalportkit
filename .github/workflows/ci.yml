@@ -1,7 +1,12 @@
 name: ci
+# A pull request runs once (not again for the push of its branch), and a newer commit on it cancels the older run.
 on:
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 env:
   MPK_TEST_REQUIRE: "1"   # a skipped test fails CI (tools/lib/mpk_verdict.py)
 defaults:
@@ -22,6 +27,17 @@ jobs:
       - run: cargo test --workspace --release --no-fail-fast
       - name: tests in debug (overflow checks, slower timing)
         run: cargo test --workspace --no-fail-fast
+  scripts:
+    # The script suites need no Rust build, so they run beside `test`. The runkit selftest runs its parts side by side.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: python dependencies (a failed install fails the job)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet numpy zstandard
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          mkdir -p target   # for the selftest logs
       - name: runkit selftest
         run: bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
       - name: labfarm selftest

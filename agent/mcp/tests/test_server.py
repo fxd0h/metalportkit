@@ -1,185 +1,365 @@
 #!/usr/bin/env python3
-"""Tests for metalportkit_mcp with a fake workspace (stub tools, a scratch state directory). Run: python3 tests/test_server.py"""
-import json, os, shutil, stat, subprocess, sys, unittest
+"""Tests of metalportkit_mcp against the real commands, on the synthetic world of blind/make_world.py. Run: python3 tests/test_server.py
+Each judging tool is asked about a world with a planted fault and about the same world without it: it must tell them apart.
+Writes under $MPK_TEST_DIR (default target/mpk-test, git-ignored), never a system temp folder; the world stays there."""
+import json, os, shutil, subprocess, sys, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HERE, "..", "metalportkit_mcp.py")
-SCRATCH = os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.join(HERE, "..", "..", "..", "target", "mpk-test"), "agent-mcp")  # never a system temp folder
+MAKE = os.path.join(HERE, "blind", "make_world.py")
+SCRATCH = os.path.join(os.path.abspath(os.environ.get("MPK_TEST_DIR") or os.path.join(HERE, "..", "..", "..", "target", "mpk-test")), "agent-mcp")
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-
-STUBS = {
-    "runkit-heavy-wait": '#!/bin/sh\n[ -f "$FAKE/heavy-busy" ] && exit 75\nexit 0\n',
-    "runkit": '#!/bin/sh\necho \'{"format": "runkit-queue-report", "id": "j1", "held_s": 780}\'\n',
-    "runkit-pending": '#!/bin/sh\necho "job1 DONE"\necho "job2 LOST"\nexit 1\n',
-    "runkit-fresh-gate": '#!/bin/sh\necho "args: $*"\n[ -f "$FAKE/gate-refuse" ] && { echo "refuse: stale cache"; exit 78; }\nexit 0\n',
-    "runkit-heavy": '#!/bin/sh\necho "heavy ran: $*" > "$FAKE/heavy-ran"\n',
-    # the real tools, so the server is tested against their real output formats
-    "revfacts": '#!/bin/sh\nexec python3 "%s/tools/revfacts/bin/revfacts" "$@"\n' % REPO,
-    "framediff": '#!/bin/sh\nexec python3 "%s/tools/framediff/bin/framediff" "$@"\n' % REPO,
-    "labfarm": '#!/bin/sh\ncase "$1 $2" in\n"timing status") [ -f "$FAKE/timing-held" ] && { echo "timing lock on m1: held by pid 1 (x)"; exit 1; }; echo "timing lock on m1: free"; exit 0;;\n"claims list") echo "c1 analysis m1 40m";;\n"status "*) echo "m1 up load 0.3";;\nesac\n',
-}
+META = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+sys.path.insert(0, os.path.join(HERE, ".."))
+import metalportkit_mcp as M  # noqa: E402
 
 
 class Server:
     def __init__(self, env):
-        self.p = subprocess.Popen([sys.executable, SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        e = {k: v for k, v in os.environ.items() if not k.startswith(("MPK_", "RUNKIT_"))}
+        self.p = subprocess.Popen([sys.executable, SERVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(e, **env))
         self.n = 0
 
-    def rpc(self, method, params=None):
-        self.n += 1
-        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params or {}}) + "\n")
+    def raw(self, line):
+        self.p.stdin.write(line + "\n")
         self.p.stdin.flush()
         return json.loads(self.p.stdout.readline())
 
-    def call(self, name, args=None):
-        r = self.rpc("tools/call", {"name": name, "arguments": args or {}})["result"]
-        txt = r["content"][0]["text"]
-        return r["isError"], (txt if r["isError"] else json.loads(txt))
+    def rpc(self, method, params=None):
+        self.n += 1
+        return self.raw(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params or {}}))
+
+    def call(self, tool, **args):
+        r = self.rpc("tools/call", {"name": tool, "arguments": args})["result"]
+        return r["content"][0]["text"] if r["isError"] else r["structuredContent"]
 
     def close(self):
         self.p.stdin.close()
-        self.p.wait(5)
+        self.p.wait(10)
+        self.p.stdout.close()
 
 
 class T(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.makedirs(SCRATCH, exist_ok=True)
-        cls.ws = os.path.join(SCRATCH, "ws-%d" % os.getpid())
-        os.makedirs(os.path.join(cls.ws, "bin"))
-        for n, body in STUBS.items():
-            p = os.path.join(cls.ws, "bin", n)
-            open(p, "w").write(body)
-            os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
-        env = dict(os.environ, FAKE=cls.ws, MPK_TOOLS_DIR=os.path.join(cls.ws, "bin"), MPK_AGENT_HOME=os.path.join(cls.ws, "home"),
-                   MPK_RUNKIT_HOME=os.path.join(cls.ws, "rk"), MPK_ROOT=cls.ws)
-        env.pop("MPK_ALLOW_QUEUE", None)
-        cls.env = env
-        cls.s = Server(env)
+        cls.w = w = os.path.join(SCRATCH, "w-%d-%d" % (os.getpid(), time.time()))
+        subprocess.run([sys.executable, MAKE, w, "--start"], check=True, stdout=subprocess.DEVNULL)
+        with open(os.path.join(w, "tasks.json")) as f:
+            q = json.load(f)
+        tasks, cls.ask = {t["id"]: t["env"] for t in q}, {t["id"]: t["ask"] for t in q}
+        cls.env = tasks["T03"]
+        cls.idle, cls.busy = Server(cls.env), Server(tasks["T01"])
+        cls.app = next(p for p in (os.path.join(w, "bins", d, "app") for d in os.listdir(os.path.join(w, "bins"))) if p in cls.ask["T07"])
 
     @classmethod
     def tearDownClass(cls):
-        cls.s.close()
-        # the scratch workspace stays (never rm); it is git-ignored
+        cls.idle.close(), cls.busy.close()
+        subprocess.run([sys.executable, MAKE, cls.w, "--stop"], stdout=subprocess.DEVNULL)
 
-    def flag(self, name, on):
-        p = os.path.join(self.ws, name)
-        if on:
-            open(p, "w").close()
-        elif os.path.exists(p):
-            os.rename(p, p + ".off")
+    def p(self, *x):
+        return os.path.join(self.w, *x)
 
-    def test_protocol(self):
-        r = self.s.rpc("initialize")
-        self.assertEqual(r["result"]["serverInfo"]["name"], "metalportkit")
-        names = {t["name"] for t in self.s.rpc("tools/list")["result"]["tools"]}
-        for n in ("revfacts.query", "revfacts.add", "framediff.summary", "runkit.pending", "runkit.status", "runkit.is_quiet",
-                  "runkit.gate", "runkit.queue_heavy", "farm.machines", "farm.claims", "ringtrace.summary", "ringtrace.query"):
-            self.assertIn(n, names)
-        self.assertIn("error", self.s.rpc("nope"))
+    def read(self, *x):
+        with open(self.p(*x), errors="replace") as f:
+            return f.read()
 
-    def test_revfacts(self):
-        err, r = self.s.call("revfacts.add", {"subject": "func A", "claim": "reads the count at offset 8", "status": "F", "source": "disasm A+0x10"})
-        self.assertFalse(err)
-        err, r = self.s.call("revfacts.add", {"subject": "pattern X", "claim": "searched X in section S, not found", "status": "N"})
-        self.assertFalse(err)
-        err, r = self.s.call("revfacts.add", {"subject": "q", "claim": "c", "status": "F"})
-        self.assertTrue(err)  # F needs a source
-        err, r = self.s.call("revfacts.query", {"text": "offset 8"})
-        self.assertEqual(r["count"], 1)
-        err, r = self.s.call("revfacts.query", {"status": "N"})
-        self.assertEqual(r["facts"][0]["subject"], "pattern X")
-        err, r = self.s.call("revfacts.query", {"text": "100%"})
-        self.assertEqual(r["count"], 0)  # % is literal, not a wildcard
+    def write(self, text, *x):
+        os.makedirs(os.path.dirname(self.p(*x)), exist_ok=True)
+        with open(self.p(*x), "w") as f:
+            f.write(text)
+        return self.p(*x)
 
-    def run_dir(self, name, buffers):
-        d = os.path.join(self.ws, name)
-        os.makedirs(os.path.join(d, "frames"))
-        json.dump({"format": "framediff", "version": 1, "producer": "t", "frames": 1, "meta": {}}, open(os.path.join(d, "framediff.json"), "w"))
-        bufs = [{"name": n, "offset": 0, "length": 4, "digest": dg} for n, dg in buffers]
-        json.dump({"frame": 1, "passes": [{"name": "p", "index": 0, "targets": [], "buffers": bufs}]}, open(os.path.join(d, "frames", "000001.json"), "w"))
-        return d
+    def says(self, r, *words):
+        self.assertIsInstance(r, dict, r)
+        for x in words:
+            self.assertIn(x, r["answer"])
+        return r
 
-    def test_framediff(self):
-        a = self.run_dir("ra", [("b1", "a" * 32), ("b2", "b" * 32), ("b3", "c" * 32)])
-        b = self.run_dir("rb", [("b1", "a" * 32), ("b2", "f" * 32), ("b4", "d" * 32)])
-        err, r = self.s.call("framediff.summary", {"ref": a, "cand": b})
-        self.assertFalse(err)
-        self.assertEqual((r["ranges"]["compared"], r["ranges"]["different"], r["ranges"]["only_in_ref"], r["ranges"]["only_in_cand"]), (3, 1, 1, 1))
-        err, r = self.s.call("framediff.summary", {"ref": a, "cand": os.path.join(self.ws, "nope")})
-        self.assertTrue(err)
+    def fails(self, r, *words):
+        self.assertIsInstance(r, str, r)
+        self.assertRegex(r, r"^CAUSE: .+\nFIX: .+")
+        for x in words:
+            self.assertIn(x, r)
 
-    def test_quiet_and_pending(self):
-        self.flag("heavy-busy", False); self.flag("timing-held", False)
-        self.assertTrue(self.s.call("runkit.is_quiet")[1]["quiet"])
-        self.flag("heavy-busy", True)
-        r = self.s.call("runkit.is_quiet")[1]
-        self.assertFalse(r["quiet"]); self.assertIn("heavy", r["reasons"][0])
-        self.flag("heavy-busy", False); self.flag("timing-held", True)
-        self.assertFalse(self.s.call("runkit.is_quiet")[1]["quiet"])
-        self.flag("timing-held", False)
-        r = self.s.call("runkit.status")[1]
-        self.assertEqual([x["id"] for x in r["queue_report"]], ["j1"])
-        r = self.s.call("runkit.pending")[1]
-        self.assertEqual(r["exit"], 1); self.assertIn("LOST", r["output"])
-        self.assertIn("m1", self.s.call("farm.machines")[1]["output"])
-        self.assertIn("c1", self.s.call("farm.claims")[1]["output"])
+    # ---- protocol
+    def test_old_and_new_protocol(self):
+        r = self.idle.rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        self.assertEqual((r["protocolVersion"], r["serverInfo"]["name"]), ("2025-06-18", "metalportkit"))
+        self.assertNotIn("resultType", r)
+        self.assertEqual(self.idle.rpc("initialize", {"protocolVersion": "1999-01-01"})["result"]["protocolVersion"], M.LEGACY[0])
+        d = self.idle.rpc("server/discover", META)["result"]
+        self.assertEqual((d["resultType"], d["supportedVersions"][0]), ("complete", "2026-07-28"))
+        self.assertEqual(d["instructions"], r["instructions"])
+        self.assertEqual(self.idle.rpc("tools/list", META)["result"]["resultType"], "complete")
+        e = self.idle.rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}})["error"]
+        self.assertEqual((e["code"], e["data"]["requested"]), (-32022, "1900-01-01"))
+        self.assertEqual(self.idle.rpc("nope")["error"]["code"], -32601)
+        self.assertEqual(self.idle.rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
+        self.assertEqual(self.idle.raw("{broken")["error"]["code"], -32700)
 
-    def test_gate(self):
-        self.flag("gate-refuse", False)
-        r = self.s.call("runkit.gate", {"bins": ["/x/app"], "cache": "/c"})[1]
-        self.assertEqual(r["verdict"], "OK"); self.assertIn("--dry", r["output"])
-        self.flag("gate-refuse", True)
-        self.assertEqual(self.s.call("runkit.gate", {"bins": ["/x/app"]})[1]["verdict"], "REFUSE")
-        self.flag("gate-refuse", False)
-        self.assertTrue(self.s.call("runkit.gate", {})[0])
+    def test_instructions_and_list(self):
+        t = self.idle.rpc("initialize")["result"]["instructions"]
+        self.assertLessEqual(len(t.splitlines()), 25)
+        self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
+        tools = self.idle.rpc("tools/list")["result"]["tools"]
+        names = {x["name"] for x in tools}
+        self.assertTrue(18 <= len(names) <= 22, len(names))
+        for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
+            if n not in ("list_machines", "is_memory_guarded"):
+                self.assertEqual(n in t, n in names, n)
+        for x in tools:
+            self.assertLess(len(x["description"]), 500)
+            an = x["annotations"]
+            self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact"), x["name"])
+            self.assertEqual(an["destructiveHint"], x["name"] == "run_job")
 
-    def test_queue_heavy(self):
-        ran = os.path.join(self.ws, "heavy-ran")
-        r = self.s.call("runkit.queue_heavy", {"command": ["make", "all"]})[1]
-        self.assertTrue(r["dry_run"]); self.assertFalse(os.path.exists(ran))
-        err, msg = self.s.call("runkit.queue_heavy", {"command": ["rm", "-rf", "x"], "dry_run": False})
-        self.assertTrue(err); self.assertIn("deletes", msg)
-        err, msg = self.s.call("runkit.queue_heavy", {"command": ["make"], "dry_run": False})
-        self.assertTrue(err); self.assertIn("MPK_ALLOW_QUEUE", msg)  # not enabled
-        s2 = Server(dict(self.env, MPK_ALLOW_QUEUE="1"))
+    @unittest.skipUnless(sys.platform == "darwin", "the memory watcher needs macOS")
+    def test_memory_guard_answers_without_a_watcher(self):
+        home = self.p("no-watcher-home")
+        os.makedirs(home, exist_ok=True)
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=home))
         try:
-            err, r = s2.call("runkit.queue_heavy", {"command": ["make", "all"], "dry_run": False})
-            self.assertFalse(err); self.assertFalse(r["dry_run"])
-            import time
-            for _ in range(50):
-                if os.path.exists(ran): break
-                time.sleep(0.1)
-            self.assertIn("--timeout 3600 -- make all", open(ran).read())
+            r = self.says(s.call("is_memory_guarded"), "No", "no watcher is running")
+            self.assertIn("runkit memwatch start", r["next"])
         finally:
-            s2.close()
+            s.close()
 
-    def test_ringtrace_missing_file(self):
-        self.assertTrue(self.s.call("ringtrace.summary", {"file": "/nonexistent"})[0])
-        self.assertTrue(self.s.call("ringtrace.query", {"file": "/nonexistent"})[0])
+    def test_missing_command_hides_its_tool(self):
+        root = self.p("half-checkout")
+        shutil.copytree(os.path.join(REPO, "tools"), os.path.join(root, "tools"), ignore=shutil.ignore_patterns("target", "scratch", "runkit-hazards", "node_modules"))
+        s = Server(dict(self.env, MPK_ROOT=root))
+        try:
+            self.assertNotIn("find_gpu_hazards", {x["name"] for x in s.rpc("tools/list")["result"]["tools"]})
+            self.assertNotIn("find_gpu_hazards", s.rpc("initialize")["result"]["instructions"])
+            self.assertIn("-32602", json.dumps(s.rpc("tools/call", {"name": "find_gpu_hazards"})))
+        finally:
+            s.close()
 
-    def test_ringtrace_query_typed(self):
-        import shutil, subprocess
-        real = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-        if not (shutil.which("zstd") or os.path.exists("/opt/homebrew/bin/zstd")):
-            self.skipTest("zstd missing")
-        if subprocess.run([sys.executable, "-c", "import numpy"], capture_output=True).returncode:
+    def test_bad_calls_say_what_to_do(self):
+        self.fails(self.idle.call("runkit.gate"), "is_build_fresh")
+        self.fails(self.idle.call("is_build_fresh", binary="x"), "no argument binary", "program")
+        self.fails(self.idle.call("run_job", command="ls", dry_run="no"), "dry_run")
+        self.fails(self.idle.call("run_job", command="ls", dry_run=True, job_for="fast"), "timing, gpu, cpu")
+        self.fails(self.idle.call("run_job", dry_run=True), "`command` is missing")
+        self.fails(self.idle.call("is_build_fresh", program=self.p("bins", "nope")), "does not exist", os.path.basename(os.path.dirname(self.app)))
+        self.fails(self.idle.call("list_jobs", machine="elsewhere"), "no machine called")
+        self.fails(self.idle.call("read_experiment", dir=self.p("times")), "verdict.json")
+        self.fails(self.idle.call("read_trace", file=self.p("times", "before", "run0.tsv")))
+
+    # ---- jobs
+    def test_job_from_start_to_result(self):
+        t0 = time.time()
+        r = self.says(self.idle.call("run_job", command="echo one; sleep 1; echo two >&2; exit 5", dry_run=False, name="demo", cwd=self.w, env={"A": "b"}), "Job ")
+        jid = r["data"]["job_id"]
+        self.assertLess(time.time() - t0, 30)
+        for _ in range(4):
+            r = self.idle.call("check_job", job_id=jid, wait_s=30)
+            if r["data"]["state"] == "finished":
+                break
+        self.says(r, "FAILED", "exit code 5")
+        self.assertEqual(r["data"]["output_tail"], ["one", "two"])
+        self.fails(self.idle.call("check_job", job_id="nope"), jid)
+        self.says(self.idle.call("list_jobs"), "ended in the last hour")
+        self.assertIn(jid, json.dumps(self.idle.call("list_jobs")["data"]["finished_last_hour"]))
+
+    def test_too_large_waits_and_says_for_what(self):
+        """64 GB machine (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself."""
+        w = self.p("state-fit")
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=w))
+        try:
+            small = [s.call("run_job", command=["/bin/sleep", "8"], dry_run=False, name="small-%d" % i, need_gb=4, job_for="gpu")["data"] for i in (1, 2)]
+            self.assertEqual([x["state"] for x in small], ["running"] * 2, small)
+            r = self.says(s.call("run_job", command="echo large-ran", dry_run=False, name="large", need_gb=20, job_for="gpu"), "waits by itself")
+            large = r["data"]
+            self.assertEqual(large["state"], "queued")
+            self.assertTrue(set(large["waiting_for"]) & {x["job_id"] for x in small}, large)
+            self.says(s.call("list_jobs"), "2 running", "large", "waits behind small-")
+            tiny = s.call("run_job", command="echo tiny", dry_run=False, name="tiny", need_gb=0.1)["data"]
+            self.assertIn(tiny["state"], ("running", "finished"), "a job that fits passes the one that waits")
+            r = s.call("check_job", job_id=large["job_id"], wait_s=45)
+            self.says(r, "finished well")
+            self.assertEqual(r["data"]["output_tail"], ["large-ran"])
+        finally:
+            s.close()
+
+    def test_running_job_does_not_block(self):
+        jid = self.idle.call("run_job", command=["/bin/sleep", "4"], dry_run=False)["data"]["job_id"]
+        t0 = time.time()
+        r = self.idle.call("check_job", job_id=jid, wait_s=0)
+        self.assertLess(time.time() - t0, 4)
+        self.assertNotIn("finished well", r["answer"])
+
+    def test_lost_job_is_said(self):
+        jid = self.idle.call("run_job", command="echo x", dry_run=False)["data"]["job_id"]
+        self.idle.call("check_job", job_id=jid, wait_s=30)
+        d = json.loads(self.read("state-idle", "jobs", jid + ".json"))
+        for k in ("state", "finished_at", "exit_code", "outcome"):
+            d.pop(k, None)
+        d.update(id="20200101-000000-dead", state="running", pid=999999, started_at=d["queued_at"])          # planted: a record whose process is gone
+        self.write(json.dumps(d), "state-idle", "jobs", d["id"] + ".json")
+        self.says(self.idle.call("check_job", job_id=d["id"], wait_s=0), "LOST")
+
+    def test_guards_of_run_job(self):
+        before = set(os.listdir(self.p("state-idle")))
+        for c in ("rm -rf x", "cd a && rm b", ["bash", "-lc", "rm x"], "sudo bash -c 'rm x'", "find . -delete", "find . -exec rm {} +", "ls | xargs rm", "git clean -fd", "nice -n 5 rmdir x"):
+            for dry in (True, False):
+                self.fails(self.idle.call("run_job", command=c, dry_run=dry), "refused")
+        r = self.idle.call("run_job", command="echo never-started-1", dry_run=True)
+        self.says(r, "Nothing was started")
+        self.says(self.idle.call("run_job", command="echo never-started-2", dry_run=True, job_for="timing"), "alone")
+        s = Server({k: v for k, v in self.env.items() if k != "MPK_ALLOW_QUEUE"})
+        try:
+            self.fails(s.call("run_job", command="echo never-started-3", dry_run=False), "MPK_ALLOW_QUEUE", "Tell the user")
+            self.says(s.call("run_job", command="echo never-started-4", dry_run=True), "Nothing was started")
+        finally:
+            s.close()
+        jobs = self.p("state-idle", "jobs")
+        self.assertNotIn("never-started", "".join(self.read("state-idle", "jobs", f) for f in os.listdir(jobs)) if os.path.isdir(jobs) else "")
+        self.assertTrue(before <= set(os.listdir(self.p("state-idle"))))
+        self.fails(self.idle.call("run_job", command="echo big", dry_run=False, need_gb=60), "did not start", "FIX: ")
+
+    def test_job_does_not_inherit_the_permission(self):
+        jid = self.idle.call("run_job", command='echo "allow=[$MPK_ALLOW_QUEUE]"', dry_run=False)["data"]["job_id"]
+        self.assertEqual(self.idle.call("check_job", job_id=jid, wait_s=40)["data"]["output_tail"], ["allow=[]"])
+
+    def test_queue_and_quiet(self):
+        self.says(self.busy.call("list_jobs"), "translate-all", "unit-suite", "waits behind translate-all")
+        self.says(self.busy.call("is_machine_quiet"), "No, ", "translate-all")
+        r = self.idle.call("is_machine_quiet")               # the load of this computer is not ours to choose
+        self.assertNotIn("translate-all", json.dumps(r))
+        self.assertEqual(r["data"]["quiet"], r["answer"].startswith("Yes"))
+
+    def test_running_and_memory(self):
+        r = self.says(self.idle.call("is_program_running", name="blobserver"), "Yes")
+        self.assertIn(json.loads(self.read("live.json"))["blobserver"], r["data"]["pids"])          # another world may run one too
+        self.says(self.idle.call("is_program_running", name="blobserver-2"), "No, ")
+        self.says(self.idle.call("does_memory_fit", need_gb=40), "No: 40 GB", "28.3")
+        self.says(self.idle.call("does_memory_fit", need_gb=10), "Yes: 10 GB")
+        self.says(self.idle.call("does_memory_fit", need_gb=28.2), "Yes: 28.2 GB", "waits until")
+        self.says(self.idle.call("list_machines"), "No other machine")
+
+    # ---- before a run
+    def test_fresh(self):
+        self.says(self.idle.call("is_build_fresh", program=self.app, cache=self.p("app-cache")), "No, do not run it", "clamp the light index")
+        ok = dict(self.env, MPK_RUNKIT_CONFIG=self.p("runkit-ok.toml"), MPK_CONFIG=self.p("runkit-ok.toml"))
+        built = subprocess.run(["git", "-C", self.p("repo"), "rev-parse", os.path.basename(os.path.dirname(self.app))[4:]], capture_output=True, text=True, check=True).stdout
+        self.write(built.strip() + " the commit it was built from\n", "ok-fixes.txt")
+        self.write(self.read("runkit.toml").replace("required-fixes.txt", "ok-fixes.txt"), "runkit-ok.toml")
+        s = Server(ok)
+        try:
+            self.says(s.call("is_build_fresh", program=self.app, cache=self.p("app-cache")), "Yes, it is fresh")
+        finally:
+            s.close()
+        self.fails(self.idle.call("is_build_fresh"), "nothing to check")
+
+    def test_switches(self):
+        self.says(self.idle.call("check_switches", settings=["APP_FAST_PATH=1", "APP_SAFE_MODE=1"]), "No, they must not")
+        self.says(self.idle.call("check_switches", settings=["APP_FAST_PATH=1", "APP_SAFE_MODE=0"]), "No conflict is recorded")
+        self.says(self.idle.call("check_switches", settings=["APP_TYPO=1"]), "NOT in the ledger", "APP_TYPO")
+
+    # ---- judge
+    def test_output(self):
+        base = [self.p("out", "base%d" % i) for i in (1, 2, 3)]
+        self.says(self.idle.call("did_output_change", unchanged_runs=base, changed_run=self.p("out", "changed")), "Yes: 2 of 24", "pass07, pass19", "1 item(s) differ between unchanged runs")
+        self.says(self.idle.call("did_output_change", unchanged_runs=base[:2], changed_run=base[2]), "No: no item changed")
+        self.fails(self.idle.call("did_output_change", unchanged_runs=base[:1], changed_run=base[2]), "run the unchanged program again")
+        self.fails(self.idle.call("did_output_change", unchanged_runs=base[:2], changed_run=self.p("runs")), "not something to compare")
+
+    def test_output_of_framediff_runs(self):
+        def run(name, digest):
+            d = self.p("fd", name)
+            self.write(json.dumps({"format": "framediff", "version": 1, "producer": "t", "frames": 1, "meta": {}}), d, "framediff.json")
+            self.write(json.dumps({"frame": 1, "passes": [{"name": "p", "index": 0, "targets": [], "buffers": [{"name": "b1", "offset": 0, "length": 4, "digest": digest}]}]}), d, "frames", "000001.json")
+            return d
+        a, b, same, other = run("a", "a" * 32), run("b", "a" * 32), run("same", "a" * 32), run("other", "f" * 32)
+        r = self.idle.call("did_output_change", unchanged_runs=[a, b], changed_run=other)
+        if isinstance(r, str) and "numpy" in r:
             self.skipTest("numpy missing")
-        f = os.path.join(self.ws, "typed.rtr.zst")
-        subprocess.run([sys.executable, os.path.join(real, "tools/ringtrace/tests/make_typed_trace.py"), f], check=True)
-        env = dict(self.env, MPK_ROOT=real)
-        env.pop("MPK_TOOLS_DIR")
-        s2 = Server(env)
-        try:
-            err, r = s2.call("ringtrace.query", {"file": f})
-            self.assertFalse(err, r)
-            self.assertIn("name=lookup_call events=10", r["output"])
-            err, r = s2.call("ringtrace.query", {"file": f, "event": "lookup_call", "where": ["ret==0"],
-                                                 "box": "10,10,10:20,20,20", "group": "caller"})
-            self.assertFalse(err, r)
-            self.assertIn("0x40001000\t4\n0x40002000\t2", r["output"])
-        finally:
-            s2.close()
+        self.says(r, "Yes: 1 of 1", "b1")
+        self.says(self.idle.call("did_output_change", unchanged_runs=[a, b], changed_run=same), "No: ")
+
+    def test_speed(self):
+        b, a = [self.p("times", "before")], [self.p("times", "after")]
+        r = self.says(self.idle.call("did_speed_change", before=b, after=a), "Yes, slower: shadows 4.02 to 5.42")
+        self.assertNotIn("sky", r["answer"])
+        self.says(self.idle.call("did_speed_change", before=b, after=b), "No stage got slower")
+        self.says(self.idle.call("did_speed_change", before=a, after=b), "No stage got slower", "Faster: ", "shadows")
+
+    def test_experiment(self):
+        self.says(self.idle.call("read_experiment", dir=self.p("experiment")), "batched-uploads is FASTER", "-12.1 %")
+
+    def test_fix_worth(self):
+        if not M.present("is_fix_worth_it"):
+            self.skipTest("runkit-verdict work is not in this checkout")
+        a = self.write("instructions\t200\nload\t60\nspill_store\t20\n", "work", "a.tsv")
+        b = self.write("instructions\t180\nload\t60\nspill_store\t0\n", "work", "b.tsv")
+        r = self.says(self.idle.call("is_fix_worth_it", before=a, after=b, output_equal_proof="digests", made_by="build:x"), "Yes, keep it", "spill_store 20 to 0")
+        self.says(self.idle.call("is_fix_worth_it", before=b, after=a, output_equal_proof="digests", made_by="build:x"), "Not by the counts")
+        self.says(self.idle.call("is_fix_worth_it", before=a, after=b), "Not decided", "Missing")
+        self.assertTrue(r["coverage"])
+        up = self.write("instructions\t190\nload\t70\nspill_store\t0\n", "work", "c.tsv")
+        for want, kw in (("POTENTIAL", dict(before=a, after=b, output_equal_proof="d", made_by="experiment:x")), ("TIME-DECIDES", dict(before=a, after=up, output_equal_proof="d", made_by="build:x")),
+                         ("REJECT", dict(before=a, after=b, output_differs_proof="d", made_by="build:x")), ("NOT-ENOUGH-DATA", dict(before=a, after=b))):
+            self.assertEqual(self.idle.call("is_fix_worth_it", **kw)["data"]["verdict"], want)
+
+    # ---- causes
+    def test_frame(self):
+        r = self.says(self.idle.call("where_frame_time_goes", dir=self.p("recording"), thread="update", frames=20), "takes 20.0 ms", "program 12.5 ms", "update <- worker 7.0 ms")
+        self.assertAlmostEqual(sum(r["data"]["by_kind_ms"].values()), 20, 1)
+        self.assertAlmostEqual(sum(r["data"]["by_thread_chain_ms"].values()), 20, 1)
+        self.fails(self.idle.call("where_frame_time_goes", dir=self.p("recording"), thread="nobody", frames=20))
+        self.fails(self.idle.call("where_frame_time_goes", dir=self.p("recording"), thread="update"), "`frames`")
+
+    def test_hazards(self):
+        r = self.says(self.idle.call("find_gpu_hazards", trace=self.p("gpu-events")), "Yes. read before write", "tex_smoke", "blur_cs")
+        self.assertIn("NOT_RESIDENT", r["coverage"]["not_judged_or_weak"])
+        lines = [l for l in self.read("gpu-events", "events.jsonl").splitlines(True) if "tex_smoke" not in l]          # the fault taken out
+        self.write("".join(lines), "gpu-clean", "events.jsonl")
+        r = self.says(self.idle.call("find_gpu_hazards", trace=self.p("gpu-clean")), "No hazard was seen", "too little for a clean verdict")
+
+    def test_diverge(self):
+        g, b = self.p("runs", "good.tsv"), self.p("runs", "bad.tsv")
+        self.says(self.idle.call("where_runs_diverge", run_a=g, run_b=b), "frame=14", "1920x1080 in A and 1280x720 in B")
+        self.says(self.idle.call("where_runs_diverge", run_a=g, run_b=g), "They do not diverge")
+
+    def test_trace(self):
+        f = self.p("probe", "lookups.rtr.zst")
+        r = self.idle.call("read_trace", file=f)
+        if isinstance(r, str) and ("numpy" in r or "zstd" in r):
+            self.skipTest(r)
+        self.says(r, "lookup_call (10 times")
+        r = self.says(self.idle.call("read_trace", file=f, where=["ret==0"], group="caller"), "8 event(s)", "0x40001000: 5", "0x40002000: 3")
+        r = self.idle.call("read_trace", file=f, where=["ret==0"], group="caller", box="10,10,10:20,20,20", agg="count,min:x")
+        self.assertEqual([x[:2] for x in r["data"]["rows"]], [["0x40001000", 4], ["0x40002000", 2]])
+        self.fails(self.idle.call("read_trace", file=f, event="other", limit=5), "lookup_call")
+
+    # ---- knowledge
+    def test_facts(self):
+        self.says(self.idle.call("find_fact", text="0x140012340"), "confirmed", "staging ring")
+        self.says(self.idle.call("add_fact", about="func A", statement="reads the count at offset 8", status="F", source="disasm A+0x10"), "Stored as F")
+        self.fails(self.idle.call("add_fact", about="q", statement="c", status="F"), "source")
+        self.says(self.idle.call("add_fact", about="section S", statement="pattern X", status="N", source="all of S"), "searched, not found")
+        self.says(self.idle.call("find_fact", text="offset count"), "1 recorded", "func A")           # words, any order
+        self.says(self.idle.call("find_fact", text="count zebra"), "Nothing holds all of", "zebra")
+        self.says(self.idle.call("find_fact", text="zebra"), "Nothing is recorded")
+        self.says(self.idle.call("find_fact", text="100%"), "Nothing is recorded")                   # % is not a wildcard
+        self.assertEqual([x["about"] for x in self.idle.call("find_fact", status="N")["data"]["facts"] if x["statement"] == "pattern X"], ["section S"])
+        r = self.idle.rpc("tools/call", {"name": "find_fact", "arguments": {"text": "count"}})["result"]
+        self.assertTrue(r["_meta"]["provenance"]["untrusted_content"])
+        self.assertEqual(json.loads(r["content"][0]["text"]), r["structuredContent"])
+
+    def test_find_command(self):
+        self.says(self.idle.call("find_command", words="thermal state"), "runkit-thermal")
+        self.says(self.idle.call("find_command", words="zzqq"), "No command mentions")
+
+    def test_long_result_is_cut_and_saved(self):
+        os.environ["MPK_AGENT_HOME"] = self.p("cut-home")
+        big = {"rows": [{"i": i, "text": "x" * 50} for i in range(4000)]}
+        r = M.result("a", big)
+        self.assertLessEqual(len(json.dumps(r["data"])), M.MAX_DATA)
+        self.assertEqual(json.loads(self.read(r["full_output"])), big)
+        self.assertNotIn("full_output", M.result("a", {"rows": [1]}))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 # labfarm selftest: simulates a farm with localhost and directories. Machines "a" and "c" use the local transport; machine "b"
 # uses the ssh transport through a shim that runs the command locally, so the ssh and rsync-over-ssh code paths are exercised.
 # Needs: python3, rsync, perl, git. Work dir: $MPK_MPK_TEST_DIR or scratch/selftest-<pid> in this directory (git-ignored).
-# Usage: test/selftest.sh [name-filter]   (filters: inventory run timing pipeline ci coord config incremental)
+# Usage: test/selftest.sh [name-filter]   (filters: inventory runkit run timing pipeline ci coord config incremental)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); L=$ROOT/bin/labfarm
 T=${MPK_MPK_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"/{a,b,c,src}
 export MPK_HOME=$T/home MPK_CONFIG=$T/metalportkit.toml MPK_LABFARM_SSH_BIN=$T/fakessh MPK_RUNKIT_HOME=$T/home/runkit; unset MPK_RUNKIT_CONFIG
@@ -70,6 +70,20 @@ if want inventory; then
   eq "pick: nobody allows 'nothing'" "$(rc $L pick nothing)" 1
 fi
 
+# ---------------------------------------------------------------- runkit on a machine by its name
+if want runkit; then
+  sed -e 's/^\[labfarm.machines.c\]/runkit_env = { MPK_RUNKIT_HOME = "'"${T//\//\\/}"'\/rkhome-b" }\n&/' "$T/metalportkit.toml" > "$T/rk.toml"
+  LR="env MPK_CONFIG=$T/rk.toml $L runkit"
+  $LR b -- queue --json | grep -q '"registry": "'"$T/rkhome-b/jobs"; ok "runkit over ssh: reads the registry set in runkit_env" $?
+  id=$($LR b --kind build --cwd "$T/src" -- start --json --class check --name "two words" -- sh -c 'echo "a  b"; pwd; exit 3' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  out=$($LR b -- job "$id" --json --wait 20)
+  echo "$out" | grep -q '"exit_code": 3' && echo "$out" | grep -q '"a  b"' && echo "$out" | grep -q '/src"'; ok "runkit over ssh: a job keeps its quoting, directory and exit code" $?
+  eq "runkit: a kind the machine denies -> 78" "$(rc $LR b --kind timing -- start --class measured -- true)" 78
+  eq "runkit: no other command passes" "$(rc $LR b -- wait x)" 78
+  eq "runkit: an unknown machine is refused" "$(rc $LR nowhere -- queue)" "$(rc $L can nowhere build)"
+  $L claims list --json >/dev/null; ok "claims list --json" $?
+fi
+
 # ---------------------------------------------------------------- run: sync, jobs by memory, locks
 if want run; then
   mkdir -p "$T/src/wt/target" "$T/src/wt/sub"; echo hello > "$T/src/wt/f.txt"; echo big > "$T/src/wt/target/skip.bin"; echo x > "$T/src/wt/sub/g"
@@ -107,12 +121,13 @@ if want timing; then
   cp /bin/sleep "$T/lf_sleeper"; command -v codesign >/dev/null 2>&1 && codesign --force -s - "$T/lf_sleeper" >/dev/null 2>&1
   TA="env MPK_RUNKIT_TIMING_DIR=$T/tm/a"; TB="env MPK_RUNKIT_TIMING_DIR=$T/tm/b"
   # a registered job (own process group) on a and on b, started before the timing run
-  ( $L run a -- sh -c 'sleep 8; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
-  ( $L run b -- sh -c 'sleep 8; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
+  ( $L run a -- sh -c 'sleep 20; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
+  ( $L run b -- sh -c 'sleep 20; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
   # an unregistered matching process that is NOT a group leader: only that process may be stopped, never the test's group
-  "$T/lf_sleeper" 12 & loose=$!
+  "$T/lf_sleeper" 40 & loose=$!
   sleep 1.5
-  ( $TA $RK hold --label measured -- sleep 5 ) & holder=$!
+  # held until the checks are done, not for a fixed time: on a slow machine they take longer
+  ( $TA $RK hold --label measured -- sh -c 'while [ ! -e '"$T"'/release ]; do sleep 0.2; done' ) & holder=$!
   sleep 1
   $L status | grep '^a ' | grep -q TIMING-RUN; ok "labfarm status shows the timing run on a" $?
   eq "runkit-timing status: held (exit 1)" "$(rc $TA $RK status)" 1
@@ -121,9 +136,9 @@ if want timing; then
   eq "labfarm pick skips the machine under a timing run" "$($L pick build)" b
   $TA $RK guard --once --pause-re '^lf_sleeper$' --hook-hold "$L pause b" > "$T/guard1.out"
   st=$(ps -o state= -p $loose | tr -d ' ' | cut -c1); eq "guard stopped the loose matching process (SIGSTOP)" "$st" T
-  eq "guard + hook stopped both registered job groups (a local, b through labfarm pause)" "$(pgrep -f '^sleep 8$' | while read p; do ps -o state= -p $p; done | grep -c T)" 2
+  eq "guard + hook stopped both registered job groups (a local, b through labfarm pause)" "$(pgrep -f '^sleep 20$' | while read p; do ps -o state= -p $p; done | grep -c T)" 2
   eq "the test's own group was not stopped" "$(ps -o state= -p $$ | cut -c1 | tr -d ' ' | grep -c T)" 0
-  wait $holder
+  touch "$T/release"; wait $holder
   $TA $RK guard --once --pause-re '^lf_sleeper$' --hook-free "$L resume b" > "$T/guard2.out"
   st=$(ps -o state= -p $loose | tr -d ' ' | cut -c1); [ "$st" != T ]; ok "guard resumed the process once the timing lock was free" $?
   grep -q STOP "$T/tm/a/events.tsv" && grep -q CONT "$T/tm/a/events.tsv" && grep -q CONT "$T/tm/b/events.tsv"; ok "events logs have STOP and CONT rows (a and b)" $?
@@ -269,7 +284,7 @@ if want incremental; then
   eq "list-present failing fails closed" "$(rc $L incremental --state $I/st --list-needed "cat $I/need" --list-present false --compile true)" 1
 fi
 
-DECLARED=84   # a full run executes exactly this many checks
+DECLARED=90   # a full run executes exactly this many checks
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then echo "FAIL declared count: ran $((pass + fail)), declared $DECLARED"; fail=$((fail + 1)); fi
 echo "labfarm selftest: $pass passed, $fail failed (work dir $T)"
 [ $fail = 0 ]

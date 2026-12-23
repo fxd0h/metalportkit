@@ -5,6 +5,9 @@ description: Use when work is spread over several machines (a timing machine, bu
 
 # Multi-machine farm
 
+With the metalportkit MCP server attached: `list_machines`, then `run_job`, `check_job`, `list_jobs` and `is_machine_quiet` with
+`machine: NAME`. Do not start jobs with plain `ssh`: the queue of that machine cannot see them. By hand: `labfarm runkit NAME -- queue`.
+
 ## Roles (one machine can hold several, but a job asks for one)
 - timing: runs measured jobs. Nothing else touches its CPU or GPU while a measured run is active.
 - build: compiles and tests. Heavy, parallel, loud.

@@ -26,6 +26,7 @@ Needs `git` for `ci`.
 | branch-head CI, key rotation, disk floor | `labfarm ci once|watch|rotate|status` | runs on the CI box |
 | claims | `labfarm claims take|release|list|who|gc` | exclusive or shared, with an expiry |
 | batch queue | `labfarm batch add|seal|list|done|drop|switches` | one sealed batch per train |
+| the job queue of another machine | `labfarm runkit HOST [--kind K] [--cwd DIR] -- quiet\|plan\|queue\|job\|start ...` | runs only `runkit` there, with `[labfarm.machines.HOST] runkit_env`; `start` needs the kind to be allowed |
 | pending jobs | `labfarm pending ...` | **delegated to `runkit-pending`**, not reimplemented |
 | idle machines and a next-task hook | `labfarm idle [--watch]`, `labfarm tasks add|list` | |
 

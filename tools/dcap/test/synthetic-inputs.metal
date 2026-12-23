@@ -1,4 +1,4 @@
-// Program for the --synthetic test: the converter's binding model, 8 x 4 threads. WRONG=1 is the injected wrong output.
+// Program for the --synthetic test: the converter's binding model, 8 x 4 threads. WRONG=1 is the injected wrong output; NANTEST=1 tests its input for NaN.
 #include <metal_stdlib>
 using namespace metal;
 struct Entry { device float *gpu; texture2d<float, access::read_write> tex; ulong meta; };
@@ -10,6 +10,9 @@ kernel void main0(device const Entry *heap [[buffer(0)]], device const SEntry *s
     float4 v = heap[4 + root.u[0] % 8].tex.read(tid % 256) + float(root.u[1]) + float(tid.x);
 #if WRONG
     if (all(tid == uint2(5, 3))) v.y += 1.0;
+#endif
+#if NANTEST
+    float f = root.mem[tid.y * 256 + tid.x]; v = float4(f != f ? 1.0 : 2.0, 0, 0, 1); // folded away when the compiler may assume "no NaN" (isnan() is not)
 #endif
     heap[3].tex.write(v, tid % 256);
     heap[1020].gpu[tid.y * 256 + tid.x] = v.y;

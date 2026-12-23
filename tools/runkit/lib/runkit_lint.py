@@ -8,11 +8,17 @@ skips its ancestors, which hides the problem there and shows it on Linux and thr
 `ps | grep X | grep -v grep` loops written without the bracket trick. `runkit wait --pid|--done|--job` names the
 process, file or job, has no pattern, and cannot match itself.
 
+It also finds what a stock Mac cannot parse: bash 3.2 ends `$( )` at the first unbalanced `)` of a case pattern (RK005),
+and `bash -n` does not report it.
+
 Rules (suppress one line with a trailing `# runkit-lint: ok`):
   RK001 error  pgrep/pkill with -f (also -fl, -af, --full) inside a while/until/for loop
   RK002 error  pgrep/pkill with -f inside the quoted argument of `sh -c`, `bash -c`, `ssh HOST ...`, `nohup`, `eval`:
                that process's own command line contains the pattern
   RK003 warn   `ps ... | grep PATTERN` inside a loop, where PATTERN is not written as [p]attern
+  RK005 error  `case` inside `$( )` with a pattern not written as `(pattern)`
+  RK006 error  `find /` (without -maxdepth 0..2)
+  RK007 error  lsof with neither -p nor a time limit in front of it (`timeout N lsof ...`)
 """
 import os, re, sys
 
@@ -23,6 +29,12 @@ INLINE = re.compile(r"""(?:\b(?:ba|z|da|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\b|
 PSGREP = re.compile(r"\bps\b[^|;\n]*\|\s*grep\s+(?:-\S+\s+)*(?P<pat>[^\s|;)]+)")
 SKIP_DIRS = {".git", "node_modules", "target", "scratch", "__pycache__", ".venv", "venv", "build"}
 EXTS = (".sh", ".bash", ".zsh", ".ksh", ".command")
+
+
+# RK006, RK007: what a process stuck in the kernel turns into a wait with no end.
+COMMAND = r"(?:^|[;&|({`]|\$\(|\b(?:then|do|else|if|while|until|sudo|exec|nohup)\b|!)\s*(?:/[\w./-]*/)?"
+FINDROOT = re.compile(COMMAND + r"""find\s+(?:-[HLPXEsx]+\s+)*(["']?)/\1(?=\s|$|[;|&)])(?![^;|&]*-maxdepth\s+[012]\b)""")
+LSOF = re.compile(COMMAND + r"lsof\b(?P<args>[^;|&)`]*)")
 
 
 # RK004: a pgrep -f used as a yes/no "is it running" test (if / ! / && / || / >/dev/null), not a pid listing piped on.
@@ -85,6 +97,110 @@ def blank_quotes(l):
     return "".join(out)
 
 
+def case_in_substitution(text):
+    """-> line numbers of case patterns without a leading "(" inside $( ) (bash 3.2 takes their ")" for the end of $( )."""
+    found, i, n = [], 0, len(text)
+    stack = []          # "sub" = inside $( ), "(" = a plain parenthesis, "dq" = inside "..."
+    cases = []          # open case statements: [depth of stack, state] with state "word" | "pat" | "body"
+    heredocs, start = [], True          # start: the next word is at command position
+    word = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    while i < n:
+        c, top = text[i], stack[-1] if stack else ""
+        if c == "\\":
+            i += 2
+            continue
+        if text.startswith("$((", i):
+            j = text.find("))", i + 3)
+            i = n if j < 0 else j + 2
+            start = False
+            continue
+        if text.startswith("$(", i):
+            stack.append("sub")
+            i, start = i + 2, True
+            continue
+        if top == "dq":
+            if c == '"':
+                stack.pop()
+            i += 1
+            continue
+        if c == "\n":
+            i, start = i + 1, True
+            while heredocs:
+                end = heredocs.pop(0)
+                m = re.compile(r"^\t*%s$" % re.escape(end), re.M).search(text, i)
+                i = n if not m else m.end() + 1
+            continue
+        case = cases[-1] if cases and cases[-1][0] == len(stack) else None
+        if c == "#" and (i == 0 or text[i - 1] in " \t\n;("):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if case and case[1] == "pat" and not c.isspace() and not re.match(r"esac\b", text[i:]):
+            if "sub" in stack and c != "(":
+                found.append(text.count("\n", 0, i) + 1)
+            depth, q = 0, ""
+            i += c == "("
+            while i < n and (q or depth or text[i] != ")"):       # the pattern, to its ")"
+                d = text[i]
+                if q:
+                    q = "" if d == q else q
+                elif d in "'\"":
+                    q = d
+                elif d == "(":
+                    depth += 1
+                elif d == ")":
+                    depth -= 1
+                i += 1
+            case[1], i, start = "body", i + 1, True
+            continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            i, start = n if j < 0 else j + 1, False
+            continue
+        if c == '"':
+            stack.append("dq")
+            i, start = i + 1, False
+            continue
+        if text.startswith("<<", i) and not text.startswith("<<<", i):
+            m = re.compile(r"<<-?[ \t]*\\?['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?").match(text, i)
+            if m:
+                heredocs.append(m.group(1))
+                i = m.end()
+                continue
+        if case and case[1] == "body" and (text.startswith(";;", i) or text.startswith(";&", i)):
+            case[1] = "pat"
+            i += 3 if text.startswith(";;&", i) else 2
+            continue
+        if c == "(":
+            stack.append("(")
+            i, start = i + 1, True
+            continue
+        if c == ")":
+            if stack:
+                stack.pop()
+            i, start = i + 1, False
+            continue
+        if c in ";|&{}":
+            i, start = i + 1, True
+            continue
+        m = word.match(text, i)
+        if m and (i == 0 or text[i - 1] not in "$-./=_"):
+            w = m.group(0)
+            if case and case[1] == "word" and w == "in":
+                case[1] = "pat"
+            elif w == "esac" and case:
+                cases.pop()
+            elif w == "case" and start:
+                cases.append([len(stack), "word"])
+            start = w in ("then", "do", "else", "if", "elif", "while", "until", "time")
+            i = m.end()
+            continue
+        if not c.isspace():
+            start = False
+        i += 1
+    return found
+
+
 def lint_text(text):
     """-> list of (line_no, severity, rule, message)."""
     found, depth = [], 0
@@ -112,13 +228,29 @@ def lint_text(text):
                 found.append((n, "error", "RK004", "pgrep -f as an 'is it running' test: it matches ANY process whose command line "
                               "contains the text, including an agent's or a user's shell that only mentions it, so the test says "
                               "'running' when nothing runs. Use `runkit running --name N [--args RE]` (argv[0] basename)."))
+        inner = INLINE.search(l)
+        finds = [m for m in FINDROOT.finditer(l) if lb[l.index("find", m.start()):][:4] == "find"]     # not quoted text
+        if finds or (inner and FINDROOT.search(inner.group("body"))):
+            found.append((n, "error", "RK006", "`find /` walks every disk of the machine and can hang on one of them: "
+                          "name the directories to search."))
+        for where in (lb, inner.group("body") if inner else ""):
+            if any(not re.search(r"(?:^|\s)-[A-Za-z]*p", m.group("args")) for m in LSOF.finditer(where)):
+                found.append((n, "error", "RK007", "lsof with neither -p nor a time limit never returns while a process "
+                              "is stuck in the kernel: `lsof -p PID`, or `timeout 10 lsof ...` and read a timeout as "
+                              "'could not tell'."))
+                break
         if depth + opens > 0:
             m = PSGREP.search(l)
             if m and not re.match(r"\[.\]", m.group("pat").strip("'\"")) and "grep -v grep" not in l:
                 found.append((n, "warn", "RK003", "`ps | grep %s` in a loop matches the grep itself; use [x]pattern or "
                               "`runkit wait`." % m.group("pat")))
         depth = max(0, depth + opens - closes)
-    return found
+    lines = text.splitlines()
+    for n in case_in_substitution(text):
+        if "runkit-lint: ok" not in lines[n - 1]:
+            found.append((n, "error", "RK005", "`case` inside $( ) with a pattern written without its opening \"(\": bash 3.2 "
+                          "(the /bin/bash of a Mac) ends the $( ) at that \")\", and `bash -n` does not say so. Write (pattern)."))
+    return sorted(found)
 
 
 def run(roots, strict=False):

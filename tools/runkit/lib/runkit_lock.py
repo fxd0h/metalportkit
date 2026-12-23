@@ -1,6 +1,6 @@
 """runkit-lock: locks that cannot be held by a stuck job, waits that cannot spin forever, ssh that cannot hang.
 
-  run   --lock PATH [--kind K] [--stall-min N] [--max-hold-min N] [--wait-max S] [--progress GLOB]... [--on-kill CMD]
+  run   --lock PATH [--shared] [--kind K] [--stall-min N] [--max-hold-min N] [--wait-max S] [--progress GLOB]... [--on-kill CMD]
         [--alert FILE]... [--label TEXT] [--cpu-min S] -- COMMAND...
         Take the exclusive lock PATH (flock; the wait has a deadline, exit 75), run COMMAND in its own session and
         record WHO holds it in PATH.holder (pid, command, start, limits) and a heartbeat in PATH.hb. The holder is
@@ -9,6 +9,10 @@
         (default 2) since the last progress, or a file matching --progress changed (size/mtime), or the holder touched
         $MPK_RUNKIT_LOCK_BEAT (`runkit-lock beat`, for a wait that is legitimate for an outside reason, e.g. a live game).
         A job that keeps working is never killed by the stall rule.
+        --shared takes it shared (LOCK_SH): any number of shared holders run side by side, never beside an exclusive one;
+        each has its own record, limits and heartbeat. A waiting exclusive job holds new shared ones back (PATH.gate) until
+        it has the lock or its --wait-max passes, then gives the place back. --shared under a holder of the same lock does
+        not take it again; exclusive under a shared holder of the same lock is refused (it would wait for itself).
   watchdog [--dir D]... [--legacy PATH:KIND[:STALL_MIN[:MAX_MIN]]]... [--alert FILE]... [--dry-run]
         One pass (run it every 2 min from launchd): for every PATH.holder in the dirs (and legacy lockf/flock
         holders found with lsof), decide the same way as `run` does and kill the tree of a stuck holder, free the lock,
@@ -25,6 +29,11 @@ No project names in here: project locks, kinds and alert files are passed in by 
 import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, sys, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    import runkit_sched         # GPU time of a tree
+except ImportError:
+    runkit_sched = None         # this file copied to a machine on its own: CPU, output and child processes still count
 try:
     from mpk_config import env as setting    # MPK_* names, and the names from before the prefix
 except ImportError:               # this file copied alone to another machine
@@ -169,22 +178,31 @@ def drop(*paths):
 
 
 def register(lock, kind="default", pid=None, pgid=0, cmd="", stall_min=None, max_hold_min=None, progress=(), on_kill="",
-             alerts=(), label="", cpu_min=2.0):
+             alerts=(), label="", cpu_min=2.0, tag=""):
     lock = os.path.expanduser(lock)
     ks, km = KINDS.get(kind, KINDS["default"])
     rec = {"lock": lock, "kind": kind, "pid": pid or os.getpid(), "pgid": pgid, "cmd": cmd[:300], "host": HOST,
            "start": now(), "stall_s": 60 * (ks if stall_min is None else stall_min),
            "max_hold_s": 60 * (km if max_hold_min is None else max_hold_min), "progress": list(progress),
            "on_kill": on_kill, "alerts": list(alerts), "label": label, "cpu_min": cpu_min,
-           "beat": side(lock, ".beat")}
-    jsave(side(lock, ".holder"), rec)
-    drop(side(lock, ".hb"))
+           "beat": side(lock, tag + ".beat"), "tag": tag}
+    jsave(side(lock, tag + ".holder"), rec)
+    drop(side(lock, tag + ".hb"))
     return rec
 
 
-def unregister(lock):
+def unregister(lock, tag=""):
     lock = os.path.expanduser(lock)
-    drop(side(lock, ".holder"), side(lock, ".hb"))
+    drop(side(lock, tag + ".holder"), side(lock, tag + ".hb"))
+    if tag:
+        drop(side(lock, tag + ".beat"))
+
+
+def shared_records(lock):
+    """The records of the shared holders of `lock`, oldest first."""
+    base = side(os.path.expanduser(lock), ".sh-")
+    recs = [jload(p) for p in glob.glob(glob.escape(base) + "*.holder")]
+    return sorted((r for r in recs if r), key=lambda r: r["start"])
 
 
 def sig_of(globs):
@@ -199,6 +217,18 @@ def sig_of(globs):
     return s
 
 
+def doing_more(hb, kids, tab):
+    """Activity that CPU time does not show, since the last look: GPU time of the tree, or other child processes (not
+    counting `sleep`: a loop that only sleeps is idle; nor `ps` and `ioreg`: this very look starts them as children of the
+    holder, and they would make every holder look busy). Keeps its marks in hb."""
+    now_kids = sorted(p for p in kids if p in tab and tab[p][3] not in ("sleep", "ps", "ioreg"))
+    g = runkit_sched.gpu_times() if runkit_sched else {}
+    gpu = sum(g.get(p, 0) for p in kids)
+    more = ("kids" in hb and now_kids != hb["kids"]) or ("gpu_ns" in hb and gpu - hb["gpu_ns"] > 1e7)
+    hb["kids"], hb["gpu_ns"] = now_kids, gpu
+    return more
+
+
 def verdict(rec, tab=None, t=None):
     """-> (reason or '', idle_s, held_s, hb). Updates PATH.hb. reason: 'orphan', 'stall', 'max-hold' or ''."""
     t = t or now()
@@ -210,20 +240,23 @@ def verdict(rec, tab=None, t=None):
     if not alive(root):
         return ("orphan" if members else "dead"), 0, held, None
     cpu = sum(tab[p][2] for p in members if p in tab)
-    sig = sig_of(list(rec.get("progress", [])) + [rec.get("beat", side(lock, ".beat"))])
-    hb = jload(side(lock, ".hb")) or {"last_progress": t, "mark": cpu, "sig": sig, "ts": t}
+    tag = rec.get("tag", "")
+    sig = sig_of(list(rec.get("progress", [])) + [rec.get("beat", side(lock, tag + ".beat"))])
+    hb = jload(side(lock, tag + ".hb")) or {"last_progress": t, "mark": cpu, "sig": sig, "ts": t}
     if t - hb.get("ts", t) > 600:          # the machine slept or nobody looked for a long while: start counting again
         hb["last_progress"], hb["mark"] = t, cpu
     if sig != [tuple(x) for x in hb.get("sig", [])]:
         hb["last_progress"], hb["sig"] = t, sig
     if cpu - hb["mark"] >= rec.get("cpu_min", 2.0):
         hb["last_progress"], hb["mark"] = t, cpu
+    elif doing_more(hb, members - {root}, tab):
+        hb["last_progress"] = t             # near-zero CPU, but the GPU works for it or it runs one child after another
     elif cpu < hb["mark"]:
         hb["mark"] = cpu                    # children exited: not progress, but do not mask later CPU use
     hb["ts"] = t
     hb["cpu"] = round(cpu, 2)
     try:
-        jsave(side(lock, ".hb"), hb)
+        jsave(side(lock, tag + ".hb"), hb)
     except OSError:
         pass
     idle = t - hb["last_progress"]
@@ -267,10 +300,36 @@ def enforce(rec, reason, idle, held, dry=False):
     return victims
 
 
+def who_has(path, limit_s=None):
+    """The pids that have `path` open, or None when nobody could tell. lsof can block for ever behind a process that is
+    stuck in the kernel, and such an lsof may not die when killed, so nothing here waits for it without a limit."""
+    limit_s = float(setting("MPK_RUNKIT_LOCK_LSOF_S", "10")) if limit_s is None else limit_s
+    try:
+        p = subprocess.Popen(["lsof", "-t", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True)
+    except OSError:
+        return None
+    try:
+        out = p.communicate(timeout=limit_s)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try:
+            p.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass                # it is left behind rather than waited for
+        return None
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+UNKNOWN = "could not tell who has it open"
+
+
 def legacy_holder(path, kind, stall_min, max_min):
     """A lockf/flock holder that predates this tool: no sidecar, find the pid with lsof, ps-based tree."""
-    r = subprocess.run(["lsof", "-t", path], capture_output=True, text=True)
-    pids = [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != os.getpid()]
+    seen = who_has(path)
+    if seen is None:
+        return UNKNOWN          # not "nobody": nothing may be freed or killed on this
+    pids = [x for x in seen if x != os.getpid()]
     if not pids:
         return None
     tab = table()
@@ -295,63 +354,150 @@ def legacy_holder(path, kind, stall_min, max_min):
     return rec
 
 
-def check_lock(lock, dry=False, legacy=None):
-    """One decision for one lock. -> action string or ''."""
-    lock = os.path.expanduser(lock)
-    rec = jload(side(lock, ".holder"))
-    if rec is None and legacy:
-        rec = legacy_holder(lock, *legacy)
-    if rec is None:
-        return ""
+def check_record(lock, rec, dry=False):
     reason, idle, held, _ = verdict(rec)
     if reason == "dead":
         if not rec.get("legacy"):
-            unregister(lock)
+            unregister(lock, rec.get("tag", ""))
         return "cleared-stale"
     if reason:
         enforce(rec, reason, idle, held, dry)
         if not dry:
             time.sleep(0.5)
             if not alive(rec["pid"]):
-                unregister(lock)
+                unregister(lock, rec.get("tag", ""))
                 drop(side(lock, ".holder-legacy"))
         return reason
     return ""
 
 
+def check_lock(lock, dry=False, legacy=None):
+    """One decision per holder of one lock (one exclusive, or every shared one). -> action string or ''."""
+    lock = os.path.expanduser(lock)
+    shared = shared_records(lock)
+    rec = jload(side(lock, ".holder"))
+    if rec is None and legacy and not shared:
+        rec = legacy_holder(lock, *legacy)
+        if rec == UNKNOWN:
+            return "%s: left as it is" % UNKNOWN
+    acts = [check_record(lock, r, dry) for r in ([rec] if rec else []) + shared]
+    return " ".join(x for x in acts if x)
+
+
 # ----------------------------------------------------------------------------------------------- commands
+def held_here(lock):
+    """How a process above this one holds `lock` ('sh', 'ex' or ''), by what it handed down in the environment."""
+    for e in (setting("MPK_RUNKIT_LOCK_NEST") or "").split("\n"):
+        f = e.split("\t")
+        if len(f) == 3 and f[0] == os.path.abspath(lock) and f[2].isdigit() and alive(int(f[2])) and lock_state(lock)[0] == "HELD":
+            return f[1]
+    return ""
+
+
+def try_flock(fd, how):
+    try:
+        fcntl.flock(fd, how | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def gate_record(gate):
+    """The waiting exclusive job that holds the gate: {pid, cmd, until}, or {}."""
+    try:
+        with open(gate) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def holders_text(lock):
+    rec = jload(side(lock, ".holder"))
+    if rec:
+        return "holder pid %s, %s" % (rec.get("pid", "?"), rec.get("cmd", "?")[:80])
+    shared = shared_records(lock)
+    if shared:
+        return "%d shared holder(s): %s" % (len(shared), "; ".join("pid %s, %s" % (r["pid"], r["cmd"][:40]) for r in shared[:4]))
+    return "holder pid ?, ?"
+
+
+def acquire(a, lock, cmd):
+    """-> the fd that holds the lock, or None when --wait-max passed."""
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    gate = lock + ".gate"
+    gfd = os.open(gate, os.O_RDWR | os.O_CREAT, 0o644)
+    t0, said, last_reap, mine = now(), False, 0, False
+    try:
+        while True:
+            why = ""
+            if a.shared:
+                free = try_flock(gfd, fcntl.LOCK_SH)
+                first = {} if free else gate_record(gate)
+                # an exclusive waiter past its own maximum (stopped, so it cannot leave) holds nobody back
+                if free or (first.get("until") and now() > first["until"] + 5):
+                    got = try_flock(fd, fcntl.LOCK_SH)
+                    if free:
+                        fcntl.flock(gfd, fcntl.LOCK_UN)
+                    if got:
+                        return fd
+                else:
+                    why = "an exclusive job waits first, pid %s" % first.get("pid", "?")
+            else:
+                if not mine and try_flock(gfd, fcntl.LOCK_EX):
+                    mine = True
+                    os.ftruncate(gfd, 0)
+                    os.pwrite(gfd, json.dumps({"pid": os.getpid(), "cmd": " ".join(cmd)[:120],
+                                               "until": t0 + a.wait_max if a.wait_max else 0}).encode(), 0)
+                if mine and try_flock(fd, fcntl.LOCK_EX):
+                    return fd
+            if not said:
+                print("runkit-lock: waiting for %s (%s)" % (lock, why or holders_text(lock)), file=sys.stderr)
+                said = True
+            if now() - last_reap >= float(setting("MPK_RUNKIT_LOCK_REAP_S", "20")):
+                last_reap = now()
+                check_lock(lock, legacy=(a.kind, a.stall_min or KINDS.get(a.kind, KINDS["default"])[0], 0))
+            if a.wait_max and now() - t0 > a.wait_max:
+                print("runkit-lock: gave up after %ds waiting for %s" % (a.wait_max, lock), file=sys.stderr)
+                os.close(fd)
+                return None
+            time.sleep(float(setting("MPK_RUNKIT_LOCK_POLL_S", "0.5")))
+    finally:
+        if mine:
+            os.ftruncate(gfd, 0)
+        os.close(gfd)
+
+
 def cmd_run(a):
     lock = os.path.expanduser(a.lock)
     os.makedirs(os.path.dirname(lock) or ".", exist_ok=True)
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
-    t0, said, last_reap = now(), False, 0
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except OSError:
-            pass
-        if not said:
-            rec = jload(side(lock, ".holder")) or {}
-            print("runkit-lock: waiting for %s (holder pid %s, %s)" % (lock, rec.get("pid", "?"), rec.get("cmd", "?")[:80]),
-                  file=sys.stderr)
-            said = True
-        if now() - last_reap >= float(setting("MPK_RUNKIT_LOCK_REAP_S", "20")):
-            last_reap = now()
-            check_lock(lock, legacy=(a.kind, a.stall_min or KINDS.get(a.kind, KINDS["default"])[0], 0))
-        if a.wait_max and now() - t0 > a.wait_max:
-            print("runkit-lock: gave up after %ds waiting for %s" % (a.wait_max, lock), file=sys.stderr)
-            return 75
-        time.sleep(1)
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     if not cmd:
         print("runkit-lock: no command", file=sys.stderr)
         return 2
-    env = dict(os.environ, MPK_RUNKIT_LOCK_BEAT=side(lock, ".beat"), MPK_RUNKIT_LOCK_HELD=lock)
+    above = held_here(lock)
+    if above and a.shared:
+        print("runkit-lock: %s is already held by a job above this one, running under it" % lock, file=sys.stderr)
+        sys.stderr.flush()
+        os.execvpe(cmd[0], cmd, os.environ)
+    if above == "sh":
+        print("runkit-lock: refused: a job above this one holds %s shared, so an exclusive take would wait for itself" % lock,
+              file=sys.stderr)
+        return 2
+    fd = acquire(a, lock, cmd)
+    if fd is None:
+        return 75
+    for r in shared_records(lock):       # a killed shared holder left its record, and maybe processes: end them now
+        if not alive(r["pid"]):
+            check_record(lock, r)
+    tag = ".sh-%d" % os.getpid() if a.shared else ""
+    nest = "\t".join((os.path.abspath(lock), "sh" if a.shared else "ex", str(os.getpid())))
+    nest = "\n".join(x for x in (nest, setting("MPK_RUNKIT_LOCK_NEST")) if x)
+    env = dict(os.environ, MPK_RUNKIT_LOCK_BEAT=side(lock, tag + ".beat"), MPK_RUNKIT_LOCK_HELD=lock,
+               MPK_RUNKIT_LOCK_NEST=nest)
     child = subprocess.Popen(cmd, env=env, start_new_session=True)
     rec = register(lock, a.kind, os.getpid(), child.pid, " ".join(cmd), a.stall_min, a.max_hold_min, a.progress,
-                   a.on_kill, a.alert, a.label, a.cpu_min)
-    print("runkit-lock: HOLD %s kind=%s pid=%d stall=%dm max=%dm" % (lock, a.kind, os.getpid(), rec["stall_s"] // 60,
+                   a.on_kill, a.alert, a.label, a.cpu_min, tag)
+    print("runkit-lock: HOLD%s %s kind=%s pid=%d stall=%dm max=%dm" % (" shared" if a.shared else "", lock, a.kind, os.getpid(), rec["stall_s"] // 60,
                                                                      rec["max_hold_s"] // 60), file=sys.stderr)
 
     def fwd(sig, _f):
@@ -376,7 +522,7 @@ def cmd_run(a):
     finally:
         if child.poll() is None:            # the wrapper itself is leaving (exception): do not leave the job unlocked
             kill_tree(child.pid, child.pid, grace=2.0)
-        unregister(lock)
+        unregister(lock, tag)
         os.close(fd)
     if killed:
         return 124
@@ -514,15 +660,16 @@ def clean_stale(path):
 
 
 def cmd_status(a):
-    locks = [os.path.expanduser(p) for p in (a.lock or [])]
+    locks, listed = [os.path.expanduser(p) for p in (a.lock or [])], set()
     for d in a.dir:
         for h in sorted(glob.glob(os.path.join(os.path.expanduser(d), "*.holder"))):
             rec = jload(h)
             if not rec:
                 continue
             held, hb = now() - rec["start"], jload(h[:-7] + ".hb")
+            listed.add((rec["lock"], rec["pid"]))
             print("%s kind=%s pid=%s alive=%s held=%dm idle=%dm cmd=%s" % (
-                rec["lock"], rec["kind"], rec["pid"], alive(rec["pid"]), held // 60,
+                rec["lock"] + (" shared" if rec.get("tag") else ""), rec["kind"], rec["pid"], alive(rec["pid"]), held // 60,
                 (now() - (hb or {}).get("last_progress", now())) // 60, rec["cmd"][:80]))
         locks += sorted(p for p in glob.glob(os.path.join(os.path.expanduser(d), "*.lock")) if os.path.isfile(p))   # *.lock dirs = mkdir locks
     for p in dict.fromkeys(locks):
@@ -540,7 +687,21 @@ def cmd_status(a):
                 if a.clean and clean_stale(p):
                     rec += " (cleaned)"
             line += " " + rec
+        first = gate_record(p + ".gate")
+        if first and st == "HELD":
+            fd = os.open(p + ".gate", os.O_RDWR)
+            if not try_flock(fd, fcntl.LOCK_SH):
+                line += " exclusive_waiting_pid=%s cmd=%r" % (first.get("pid"), first.get("cmd", "")[:80])
+            os.close(fd)
         print(line)
+        x = jload(side(p, ".holder")) if st == "HELD" else None    # not beside the lock under MPK_RUNKIT_LOCK_META_DIR
+        if x and (x["lock"], x["pid"]) not in listed:
+            print("  exclusive pid=%s alive=%s held=%dm kind=%s cmd=%s" % (
+                x["pid"], alive(x["pid"]), (now() - x["start"]) // 60, x["kind"], x["cmd"][:80]))
+        for r in shared_records(p):
+            if (r["lock"], r["pid"]) not in listed:
+                print("  shared pid=%s alive=%s held=%dm kind=%s cmd=%s" % (
+                    r["pid"], alive(r["pid"]), (now() - r["start"]) // 60, r["kind"], r["cmd"][:80]))
     return 0
 
 
@@ -555,6 +716,7 @@ def main(argv=None):
     sp = ap.add_subparsers(dest="c", required=True)
     r = sp.add_parser("run")
     r.add_argument("--lock", required=True)
+    r.add_argument("--shared", action="store_true", help="LOCK_SH: run beside other shared holders")
     r.add_argument("--kind", default="default")
     r.add_argument("--stall-min", type=float)
     r.add_argument("--max-hold-min", type=float)

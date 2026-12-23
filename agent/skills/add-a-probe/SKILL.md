@@ -15,7 +15,7 @@ description: Use whenever you are about to add a probe, counter, trace or diagno
    (`MPK_RINGTRACE_SHM=NAME`, `MPK_PROBEJACK_SHM=NAME`, or the program's own prefix).
 3. Ask the question offline: `ringtrace-query.py run.rtr.zst --describe`, then
    `-e name -w 'ret==0' --box X0,Y0,Z0:X1,Y1,Z1 --group caller --agg min:z,max:z,nan:out`.
-   MCP: `ringtrace.query` with the same arguments.
+   MCP: `read_trace` with the same arguments.
 
 Full page with the field types and the wire format: `docs/add-a-probe.md`.
 

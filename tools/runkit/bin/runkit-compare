@@ -13,7 +13,7 @@ under-sample noise (items that differ only across more runs): use as many OFF ru
       With more than two OFF runs it also reports apart the noisy keys whose ON digest is outside the set of OFF
       digests seen for that key (not counted as a change: a value inside the set is noise; one outside it is new
       but noise is already proven for that key).
-  runkit-compare sig [--floor F] [--noise-out FILE] OFF1 OFF2 [OFF3 ...] ON
+  runkit-compare sig [--json] [--floor F] [--noise-out FILE] OFF1 OFF2 [OFF3 ...] ON
       Each argument is a TSV `key<TAB>v1,v2,...` of numbers (a signature: pixel cells, timings per bucket...).
       distance(X, Y) = max over positions of |x - y|. noise(key) = largest distance between any two OFF runs. A key
       changed when distance(OFF1, ON) > max(F, noise + F) and ON lies outside the per-position min..max of the OFF
@@ -70,7 +70,7 @@ def envelope_dist(offs, x):
         return float("inf")
     return max((max(min(r[i] for r in v) - y[i], y[i] - max(r[i] for r in v), 0.0) for i in range(len(y))), default=0.0)
 
-def sig(a, floor, noise_out):
+def sig(a, floor, noise_out, as_json=False):
     runs = [read(p, "sig") for p in a]
     offs, on = runs[:-1], runs[-1]
     o1 = offs[0]
@@ -90,6 +90,11 @@ def sig(a, floor, noise_out):
     if noise_out:
         with open(noise_out, "w") as f:
             f.write("".join("%s\t%g\n" % kv for kv in sorted(noise.items())))
+    if as_json:
+        import json
+        print(json.dumps({"keys": len(o1), "baselines": len(offs), "noise_max": max(noise.values(), default=0), "floor": floor, "missing": missing,
+                          "changed": [{"key": k, "distance": d, "allowed": al} for k, d, al in sorted(changed, key=lambda x: -x[1])]}))
+        return 1 if changed else 0
     for k, d, al in sorted(changed, key=lambda x: -x[1])[:20]:
         print("CHANGED %s distance=%g allowed=%g" % (k, d, al))
     print("keys %d noise_max=%g changed=%d missing=%d floor=%g" % (len(o1), max(noise.values(), default=0), len(changed), len(missing), floor))
@@ -105,6 +110,8 @@ def main(a):
         if len(rest) >= 3:
             return digest(rest, js)
     if c == "sig":
+        js = "--json" in rest
+        rest = [x for x in rest if x != "--json"]
         floor, nout, pos = 12.0, None, []
         i = 0
         while i < len(rest):
@@ -112,7 +119,7 @@ def main(a):
             elif rest[i] == "--noise-out": nout = rest[i + 1]; i += 2
             else: pos.append(rest[i]); i += 1
         if len(pos) >= 3:
-            return sig(pos, floor, nout)
+            return sig(pos, floor, nout, js)
     print(__doc__); return 2
 
 sys.exit(main(sys.argv[1:]))

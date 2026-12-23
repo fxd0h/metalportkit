@@ -75,7 +75,7 @@ $Q -e lookup_call -w 'ret==0' --fields x,y,z,out,caller,_frame --sort -_t_ns --l
   not "zero events".
 - Implicit columns: `_frame` (the first frame mark at or after the event, on any thread), `_t_ns`, `_ring` (thread).
 
-Coding agents: the MCP tool `ringtrace.query` takes the same arguments (`file`, `event`, `where`, `box`, `group`,
+Coding agents: the MCP tool `read_trace` takes the same arguments (`file`, `event`, `where`, `box`, `group`,
 `agg`, ...); with only `file` it describes the events.
 
 ## 4. Before you trust the numbers

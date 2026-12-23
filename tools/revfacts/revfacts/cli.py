@@ -60,6 +60,7 @@ def main(argv=None):
 
     p = sub.add_parser("q", help="search names, facts, negatives and questions for text; --at ADDR for an address"); p.add_argument("text", nargs="?"); p.add_argument("--at")
     p.add_argument("--json", action="store_true", help="one JSON object (symbols, facts, negatives, questions); with no text, everything")
+    p.add_argument("--words", action="store_true", help="with --json: rows that hold every word of the text, else those that hold most (`match`: all, some, none)")
     p = sub.add_parser("why", help="show the provenance of a fact"); p.add_argument("fact")
     sub.add_parser("stats")
 
@@ -129,8 +130,12 @@ def _run(args):
         db.demote(args.fact); print("H")
     elif c == "q":
         if args.json:
-            res = db.at(args.at) if args.at else db.find(args.text or "")
-            print(json.dumps({k: [dict(r) for r in v] for k, v in res.items()}))
+            how = {}
+            if args.words and args.text and not args.at:
+                res, how["match"], how["words_not_found"] = db.find_words(args.text)
+            else:
+                res = db.at(args.at) if args.at else db.find(args.text or "")
+            print(json.dumps(dict({k: [dict(r) for r in v] for k, v in res.items()}, **how)))
         elif args.at:
             _show(db.at(args.at), db)
         elif args.text:

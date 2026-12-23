@@ -22,6 +22,9 @@ Once per second it samples the process tree of COMMAND (the command and all its 
            Exit 76. Test hook: MPK_RUNKIT_MEM_FAKE / MPK_RUNKIT_MEM_FAKE_FILE.
 Output: one line "RUNKIT-GUARD abort ... reason" when it fires, and a summary line at the end
   RUNKIT-GUARD cpu_p50=.. samples=.. aborted=0|1   (also appended to --log).
+The peak memory, cores and seconds of COMMAND go into the profile of its kind (--kind K, default from the command line; see
+`runkit jobs --profiles`), unless a runkit job around it already measures it (--no-profile: never). Wired memory is
+recorded as not attributable: a guard does not know what runs beside it.
 --tsv FILE writes one row per sample: t_s rss_mb cpu_pct helper_cpu gpu free_pct.
 Exit code: the command's own; 97 when the guard aborted it (idle, time or memory); 76 for the wired guard.
 Test hook: MPK_RUNKIT_GUARD_FREE_FILE=F reads the free-memory percentage from the first line of F."""
@@ -29,6 +32,7 @@ import argparse, os, re, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import runkit_mem
+import runkit_sched
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
 
@@ -112,7 +116,7 @@ def wired_watch(p, a, out):
     st = runkit_mem.settings(); bad = 0
     while p.poll() is None:
         time.sleep(st["poll_ms"] / 1000.0)
-        why = runkit_mem.runtime_low(runkit_mem.snapshot(), st)
+        why = runkit_mem.runtime_low(runkit_mem.snapshot(gpu=False), st)
         bad = bad + 1 if why else 0
         if bad >= 2:
             out["reason"] = why
@@ -147,11 +151,17 @@ def main():
     ap.add_argument("--gpu-busy", type=float, default=5)
     ap.add_argument("--grace", type=float, default=5)
     ap.add_argument("--wired-guard", action="store_true")
+    ap.add_argument("--kind"); ap.add_argument("--no-profile", action="store_true")
     ap.add_argument("--tsv"); ap.add_argument("--log")
     a = ap.parse_args(opts)
     if not prog:
         print(__doc__); return 2
+    meter = None
+    if not a.no_profile and not os.environ.get("MPK_RUNKIT_JOB_ID"):
+        wired0 = runkit_mem.snapshot(gpu=False)["wired"]
     p = subprocess.Popen(prog)
+    if not a.no_profile and not os.environ.get("MPK_RUNKIT_JOB_ID"):
+        meter = runkit_sched.Meter(p.pid, a.kind or runkit_sched.kind_of(prog), wired0)
     wired = {"reason": ""}
     if a.wired_guard:
         threading.Thread(target=wired_watch, args=(p, a, wired), daemon=True).start()
@@ -165,6 +175,8 @@ def main():
         if p.poll() is not None:
             break
         now = time.time()
+        if meter:
+            meter.sample(wired0)
         pids, rss, cs = tree(p.pid)
         cpu = 0.0
         if prev_cpu is not None and now > prev_t:
@@ -209,6 +221,12 @@ def main():
     print(summ, file=sys.stderr)
     if a.log:
         open(a.log, "a").write(time.strftime("%F %T ") + summ + "\n")
+    if meter and meter.n:
+        try:
+            runkit_sched.record(meter.kind, runkit_sched.machine(), meter.run_record(
+                "guard-%d-%d" % (t0, p.pid), rc == 0 and not reason and not wired["reason"], False, attributable=False))
+        except OSError as e:
+            print("RUNKIT-GUARD profile not written: %s" % e, file=sys.stderr)
     if wired["reason"]:
         return runkit_mem.EXIT_ABORT
     return 97 if reason else rc

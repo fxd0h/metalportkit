@@ -9,7 +9,7 @@ for Claude Code (Agent Skills, MCP, hooks) but the skills are plain Markdown and
 | part | what it is | where |
 |---|---|---|
 | skills | eight short method documents, each with the mistakes that produced its rules | [skills/](skills) |
-| MCP server | read-mostly tools over runkit, labfarm, ringtrace (incl. `ringtrace.query` on typed probe events), framediff and a facts store; one guarded action | [mcp/](mcp/README.md) |
+| MCP server | one tool per question ("may I measure now", "did the output change", "run this and tell me if it passed"): the way in for an agent that does not know the commands; starting a job is guarded | [mcp/](mcp/README.md) |
 | hooks | Bash `PreToolUse` scripts: no deleting, freshness gate before a measured run, no heavy job under the timing lock, machine-role warning | [hooks/](hooks/README.md) |
 
 ## Skills

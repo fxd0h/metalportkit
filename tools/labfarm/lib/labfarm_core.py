@@ -251,6 +251,30 @@ def cmd_pause(a):
     return xc.ENVIRONMENT if bad else 0
 
 
+def cmd_runkit(a):
+    """`runkit ARGS` on a configured machine: its queue, one job, a new job. Only `runkit` runs; ssh is never open to a free command."""
+    m = machine(a.host)
+    if not a.cmd:
+        die("usage: labfarm runkit HOST -- ARGS of runkit (quiet, plan, queue, job, start, running ...)")
+    if a.cmd[0] not in ("quiet", "plan", "queue", "job", "jobs", "start", "running"):
+        die("labfarm runkit: %r is not one of quiet plan queue job jobs start running" % a.cmd[0], xc.REFUSED)
+    if a.cmd[0] == "start" and not (m.allows(a.kind) and "*" in m.g("allow", ["*"]) or a.kind in m.g("allow", []) and m.allows(a.kind)):
+        die("machine %s does not allow kind %r (allow=%s deny=%s)" % (m.name, a.kind, m.g("allow", ["*"]), m.g("deny", [])), xc.REFUSED)
+    rk = os.path.join(os.path.dirname(m.g("runkit_bin", "runkit-timing")), "runkit")
+    if m.transport == "local":
+        rk = os.path.expanduser(rk)
+    env = "".join("%s=%s " % (k, shlex.quote(str(v))) for k, v in sorted(m.g("runkit_env", {}).items()))
+    cwd = "cd %s && " % shlex.quote(a.cwd) if a.cwd else ""
+    r = m.exec(cwd + env + (rk if rk.startswith("~") else shlex.quote(rk)) + " " + " ".join(shlex.quote(x) for x in a.cmd), timeout=a.timeout)
+    sys.stdout.write(r.stdout or "")
+    if r.returncode == 255 and m.transport != "local":
+        die("machine %s did not answer: %s" % (m.name, (r.stderr or "").strip()[-200:]), xc.ENVIRONMENT)
+    if r.returncode == 127:
+        die("runkit is not installed on %s, or [labfarm.machines.%s] runkit_bin is wrong: %s" % (m.name, m.name, (r.stderr or "").strip()[-200:]), xc.ENVIRONMENT)
+    sys.stderr.write(r.stderr or "")
+    return r.returncode
+
+
 def cmd_can(a):
     m = machine(a.host)
     ok = m.allows(a.kind)

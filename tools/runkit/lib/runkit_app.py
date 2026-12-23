@@ -166,8 +166,9 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
     deadline = time.time() + float(q.get("max_wait_s", 600))
     said = None
     while True:
-        samples, why, t0, before = [], "", time.time(), machine_state()
-        while time.time() - t0 < float(q["window_s"]):
+        before = machine_state()                        # outside the window: on a loaded machine it takes longer than one
+        samples, why, t0 = [], "", time.time()
+        while not samples or time.time() - t0 < float(q["window_s"]):     # a window with no sample proves nothing
             app = running(exes, pid_files) if (exes or pid_files) else []
             s = probe(q.get("probe_argv"))
             s["app"] = len(app)
