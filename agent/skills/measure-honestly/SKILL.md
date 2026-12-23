@@ -5,6 +5,12 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
 
 # Measure honestly (runkit)
 
+## Before any timing: is there less work?
+`runkit-verdict work BEFORE AFTER` on two count files (or two folders, for a set of programs). The first line is the verdict; `--json` has the same
+content. ACCEPT = less work, proven, and a run only checks that nothing broke. TIME-DECIDES names the kinds that rise and the timing to make. NOT-ENOUGH-DATA
+prints the command for the missing input. POTENTIAL = the counts come from an experiment, not from a build. Write "less work, counted", never "faster".
+Name what made AFTER (`--from 'build:...'` or `'experiment:...'`) and give the proof of equal output (`--compare` or `--equal`).
+
 ## Before a run
 1. Quiet machine: no build, test or copy is running. Use `runkit-heavy-wait` before a measured run, and send builds
    through `runkit-heavy` so they wait for measured runs. `runkit-contention run -- CMD` says CLEAN or CONTENDED;

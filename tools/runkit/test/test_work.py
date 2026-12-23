@@ -197,7 +197,7 @@ class Work(unittest.TestCase):
         self.assertEqual(self.judge(tsv(b), tsv(b, **a), "--equal", "x")["verdict"], "ACCEPT")
 
     def test_set(self):
-        """One program gains, one gets worse, two do not change: the set is not accepted because of the one that gains."""
+        """One program gains, in one a kind rises, two do not change: the set is not accepted because of the one that gains."""
         good, bad = tsv(BASE, instructions=980, device_loads=80), tsv(BASE, instructions=985, device_loads=80, branches=55)
         def folders(name, after):
             d = [os.path.join(self.d, name + x) for x in "ba"]
@@ -210,7 +210,7 @@ class Work(unittest.TestCase):
         w = self.w("w", "p1\t2\np2\t3\np3\t5\n")
         r = self.run_(*folders("s1", {"p1": good, "p2": bad, "p3": tsv(BASE), "p4": tsv(BASE)}), *opt, "--weights", w)
         j = json.loads(r.stdout)
-        self.assertEqual((r.returncode, j["verdict"], j["programs"], j["changed"], j["clean"], j["worse"]), (3, "TIME-DECIDES", 4, 2, ["p1.txt"], ["p2.txt"]))
+        self.assertEqual((r.returncode, j["verdict"], j["programs"], j["changed"], j["clean"], j["rising"]), (3, "TIME-DECIDES", 4, 2, ["p1.txt"], ["p2.txt"]))
         self.assertEqual((j["weight"]["clean"], j["weight"]["without"]), (2, ["p4.txt"]))
         k = {x["kind"]: x for x in j["kinds"]}
         self.assertEqual((k["load_device"]["falls_in"], k["branch"]["rises_in"]), (2, 1))

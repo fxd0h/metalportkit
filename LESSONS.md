@@ -47,3 +47,4 @@ A build that starts seconds before a measured run is not refused by a start-time
 
 ## 23. Clean-install gate before publishing (18 Dec)
 Every path a launcher reads outside the repository must be created by the setup, shipped, or reported by a doctor check. Before a public release, install from the export alone in a fresh account and reach gameplay with the doctor all green. (A mod's data folder existed only on the developer's main machine.)
+| 27 | A gain too small to time is judged by counted work, kind by kind, never by the total | `runkit-verdict work` (section 27) | `test_work.py` |

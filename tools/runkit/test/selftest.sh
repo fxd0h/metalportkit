@@ -887,7 +887,8 @@ if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
-if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?; fi
+if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?
+  MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_work.py" >/dev/null 2>&1; ok "verdict work unit tests" $?; fi
 
 echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
 [ "$fail" = 0 ]

@@ -415,12 +415,12 @@ def read_weights(path):
 
 
 def evaluate_set(res, lone, weights):
-    """Many programs under one change: how many change, how many get worse, each kind over the set, and which ones are clean."""
+    """Many programs under one change: how many change, in how many some kind rises, each kind over the set, and which ones are clean."""
     stem = lambda n: n.rsplit(".", 1)[0]
     moved = {n: [k for k in r["kinds"] if k["change"]] for n, r in res.items()}
     changed = [n for n in res if moved[n]]
-    worse = [n for n in changed if any(k["change"] > 0 for k in moved[n])]
-    clean = [n for n in changed if n not in worse]
+    rising = [n for n in changed if any(k["change"] > 0 for k in moved[n])]
+    clean = [n for n in changed if n not in rising]
     w = lambda n: weights.get(stem(n), weights.get(n, 0)) if weights else 1
     kinds = {}
     for n, r in res.items():
@@ -453,12 +453,12 @@ def evaluate_set(res, lone, weights):
         missing = {"both sides of %s" % ", ".join(lone[:5]): "count the same programs into both folders, then run the same command again"}
     made = sorted({"%(kind)s: %(what)s" % r["origin"] if r["origin"] else "not named" for r in res.values()})
     sw = lambda ns: round(sum(w(n) for n in ns), 4)
-    out = {"verdict": verdict, "why": why, "programs": len(res), "changed": len(changed), "clean": clean, "worse": worse, "verdicts": each, "origin": made,
+    out = {"verdict": verdict, "why": why, "programs": len(res), "changed": len(changed), "clean": clean, "rising": rising, "verdicts": each, "origin": made,
            "kinds": rows, "left_out": sorted({x for r in res.values() for x in r["left_out"]}), "only_in_one": lone,
            "missing": [{"what": a, "command": b} for a, b in missing.items()],
-           "weight": {"all": sw(res), "changed": sw(changed), "clean": sw(clean), "worse": sw(worse), "without": [n for n in res if stem(n) not in weights and n not in weights]} if weights else None}
-    out["line"] = "WORK-SET verdict=%s programs=%d changed=%d clean=%d worse=%d from=%s" % (
-        verdict, len(res), len(changed), len(clean), len(worse), ",".join(sorted({m.split(":")[0].replace(" ", "-") for m in made})))
+           "weight": {"all": sw(res), "changed": sw(changed), "clean": sw(clean), "rising": sw(rising), "without": [n for n in res if stem(n) not in weights and n not in weights]} if weights else None}
+    out["line"] = "WORK-SET verdict=%s programs=%d changed=%d clean=%d rising=%d from=%s" % (
+        verdict, len(res), len(changed), len(clean), len(rising), ",".join(sorted({m.split(":")[0].replace(" ", "-") for m in made})))
     return out
 
 
@@ -470,9 +470,10 @@ def page_set(r):
     if r["left_out"]:
         L.append("  NOT in these counts: " + ", ".join(r["left_out"]))
     if r["weight"]:
-        L.append("weight: all %(all)g, changed %(changed)g, clean %(clean)g, worse %(worse)g" % r["weight"] + ("; no weight for %d programs" % len(r["weight"]["without"]) if r["weight"]["without"] else ""))
-    for t in ("clean", "worse"):
+        L.append("weight: all %(all)g, changed %(changed)g, clean %(clean)g, rising %(rising)g" % r["weight"] + ("; no weight for %d programs" % len(r["weight"]["without"]) if r["weight"]["without"] else ""))
+    for t in ("clean", "rising"):
         L.append("%s: %s" % (t, ", ".join(r[t][:12]) + (" and %d more (--json)" % (len(r[t]) - 12) if len(r[t]) > 12 else "") or "none"))
+    L.append("rising = at least one kind rises; whether that makes the program slower is what a timing says")
     L += ["missing: %s\n    %s" % (m["what"], m["command"]) for m in r["missing"]]
     return "\n".join(L)
 
@@ -490,7 +491,7 @@ HELP = """Say what a fix is worth from counted work, before any timing.
 
   runkit-verdict work BEFORE AFTER                              finds the kinds by itself
   runkit-verdict work BEFORE AFTER --equal 'PROOF' [--json]     with the proof that the output is equal
-  runkit-verdict work BEFORE_DIR AFTER_DIR [--weights TSV]      a set: files paired by name; how many change, how many get worse
+  runkit-verdict work BEFORE_DIR AFTER_DIR [--weights TSV]      a set: files paired by name; how many change, in how many a kind rises
   runkit-verdict work --kinds                                   the kinds and the names it knows
 
 BEFORE, AFTER: counts of one program or one call, from any producer: lines `kind<TAB>number` or `region<TAB>kind<TAB>number`, `kind=number`,
