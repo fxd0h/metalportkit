@@ -197,7 +197,7 @@ static void dcap_note_pipeline_ex(uint64_t handle, const void *dxil, size_t len,
 }
 
 // For a program that has no DXIL (tests, other front ends): `key` stands for the DXIL in the group match.
-// Which program of the source a pipeline was made from (a hash of the title's own bytes, say). The hash of the converted code changes with every version
+// Which program of the source a pipeline was made from (a hash of the program's own bytes, say). The hash of the converted code changes with every version
 // of the translator, and a label can name a whole family; this is what a replay holds a candidate against.
 static void dcap_note_source(uint64_t handle, const char *source)
 {
