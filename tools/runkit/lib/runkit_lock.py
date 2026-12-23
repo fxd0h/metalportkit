@@ -25,6 +25,11 @@ No project names in here: project locks, kinds and alert files are passed in by 
 import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, sys, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    import runkit_sched         # GPU time of a tree
+except ImportError:
+    runkit_sched = None         # this file copied to a machine on its own: CPU, output and child processes still count
 try:
     from mpk_config import env as setting    # MPK_* names, and the names from before the prefix
 except ImportError:               # this file copied alone to another machine
@@ -199,6 +204,18 @@ def sig_of(globs):
     return s
 
 
+def doing_more(hb, kids, tab):
+    """Activity that CPU time does not show, since the last look: GPU time of the tree, or other child processes (not
+    counting `sleep`: a loop that only sleeps is idle; nor `ps` and `ioreg`: this very look starts them as children of the
+    holder, and they would make every holder look busy). Keeps its marks in hb."""
+    now_kids = sorted(p for p in kids if p in tab and tab[p][3] not in ("sleep", "ps", "ioreg"))
+    g = runkit_sched.gpu_times() if runkit_sched else {}
+    gpu = sum(g.get(p, 0) for p in kids)
+    more = ("kids" in hb and now_kids != hb["kids"]) or ("gpu_ns" in hb and gpu - hb["gpu_ns"] > 1e7)
+    hb["kids"], hb["gpu_ns"] = now_kids, gpu
+    return more
+
+
 def verdict(rec, tab=None, t=None):
     """-> (reason or '', idle_s, held_s, hb). Updates PATH.hb. reason: 'orphan', 'stall', 'max-hold' or ''."""
     t = t or now()
@@ -218,6 +235,8 @@ def verdict(rec, tab=None, t=None):
         hb["last_progress"], hb["sig"] = t, sig
     if cpu - hb["mark"] >= rec.get("cpu_min", 2.0):
         hb["last_progress"], hb["mark"] = t, cpu
+    elif doing_more(hb, members - {root}, tab):
+        hb["last_progress"] = t             # near-zero CPU, but the GPU works for it or it runs one child after another
     elif cpu < hb["mark"]:
         hb["mark"] = cpu                    # children exited: not progress, but do not mask later CPU use
     hb["ts"] = t

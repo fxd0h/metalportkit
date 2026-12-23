@@ -279,6 +279,56 @@ binary's keys, with exit 3 when none is registered yet and 4 when the registered
 - A command line containing `--bench` does not make a job measured: the class decides.
 A project wrapper picks the class from its own variables; ours (private) reads `NV_HEAVY_CLASS` (default `build`) and `NV_HEAVY_SLOTS` (default 3) and runs `runkit-heavy --class $CLASS [--slots $SLOTS]` (slots omitted when the class is `measured`). Rule: reported timings come only from `measured` jobs.
 
+## Start a job: everything that fits runs
+
+```sh
+runkit start -- ./gputest --all        # the normal case: no class, no slots, no memory number
+# STARTED 20261223-021912-27e8 (gputest) at 02:19:12, expected end 02:19:22
+runkit start --class timing -- ./bench # a measurement must say so: it runs alone
+# WAITING 20261223-021912-09b8 (bench) since 02:19:12: timing runs alone: waits for 1 job(s), the last is ... (holder),
+#   running since 02:19:12, expected end 02:19:40; start promised by 02:19:40; expected start 02:19:40
+runkit jobs                            # reservation against real use of each job, who waits for whom and since when, ROOM left
+runkit jobs --profiles                 # what each kind of job needs on this machine
+```
+
+The first line is the answer; `--json` has the same content (`answer`, `state`, `waiting_for`, `queued_at`, `expected_start`, `fix`,
+and the whole record). When something can be corrected the line ends with `Fix: ...`. `runkit run -- CMD` is the same in the foreground.
+
+A fixed number of slots is wrong both ways: it stops small jobs and it admits large ones (five 5 GB GPU tests started together on a
+24 GB Mac wired 22.5 GB and panicked it). So each job **reserves** what its kind needed before, plus a margin, and starts when the machine
+keeps the floors of `lib/runkit_mem.py` with every reservation counted. Free memory at the start says nothing: a job takes minutes to
+reach its peak. Five such jobs on 24 GB now start two at a time (three with a raised GPU limit and little else open).
+
+- **Profile.** Every job run through runkit (`start`, `run`, `runkit-heavy`, `runkit-guard`) records peak memory, wired memory, cores,
+  seconds and whether it used the GPU, per kind (`--kind K`, else `--name`, else program and sub-command) and machine, in
+  `$MPK_RUNKIT_HOME/profiles/`. The highest of the last 10 complete runs counts. A run that failed or was stopped can raise the
+  figures; it does not make the kind known.
+- **Memory** is the physical footprint of the process tree; it includes the job's own GPU allocations. **Wired memory** cannot be read
+  per process. It is the growth of the system's wired memory while the job ran, taken only when no other registered GPU job ran
+  beside it and wired memory came back afterwards. Otherwise it is recorded as `not attributable` and the whole footprint is
+  reserved as wired. A program outside runkit that wires and frees memory within the same run is not detected.
+- **Unknown kind.** `--need-mb N` if you know it, else a careful share (25 % of RAM, at most 8 GB). A guess, or a declared need above
+  12.5 % of RAM, does not run beside another large job until it has been measured once. `--cores C`: say it for a build with `-j C`; the
+  job finds its share in `MPK_RUNKIT_CORES` and `MPK_RUNKIT_MEM_MB`.
+- **Classes.** `auto` (default), `gpu` and `cpu` run side by side; `timing` runs alone. A correctness test that uses the GPU is not a
+  timing job, however exclusive its old lock was.
+- **Order.** Arrival, within a priority. A job may pass an older one that waits for memory for 120 s (`pass_s`); after that only if it does not
+  delay it.
+- **The quiet window of a timing job.** Jobs that came before it run first. Of those that came after, only one whose expected time
+  ends before the *promise* may start: the moment the last job it waits for is expected to end. Jobs that pass do not move the promise, so
+  a steady stream of tests cannot starve it. An unknown duration never passes. If the job it waits for has no known duration, passing
+  stops 120 s after the timing job came. The promise is as good as the profiles: a job that runs longer than ever before moves it, and
+  `runkit jobs` says so.
+- **Other programs** count as used memory and are never touched. Their use and `iogpu.wired_limit_mb` are read at every decision.
+- **Safety net.** Every admitted job runs under the wired guard (exit 76). Under pressure one job stops at a time, the one furthest above
+  its reservation first, else the last one started. A job above its reservation raises it, updates its profile and says so.
+- **A dead job** frees its share: when its supervisor dies, the share stays only while the job's own process still runs.
+
+They also hold the heavy lock (`timing` exclusively, the others shared), so they and the slot classes below respect each other; slot jobs
+have no reservation and count as used memory. `[jobs] default_class = "heavy"` gives back the exclusive default. Settings: `[sched]`
+(`margin_pct` 10, `margin_mb` 128, `unknown_mb`, `large_pct` 12.5, `cpu_over_pct` 15, `pass_s` 120, `poll` 1, `history` 10); the
+algorithm is in the header of `lib/runkit_sched.py`.
+
 ## Jobs: start, wait, status
 
 Four failures this section makes impossible (priority, classes, relaunch and the build router follow), each with tests in `test/selftest.sh`:
@@ -291,7 +341,7 @@ Four failures this section makes impossible (priority, classes, relaunch and the
 | A hung job, or a kill nobody can explain. | The idle watchdog flags a job whose whole process tree uses about 0 % CPU and whose output has not grown for `--idle-min` minutes (default 20); `--kill-idle` kills it (exit 71). A wall cap kill (exit 124) and an idle kill are written into the record with their reason, and `jobs` prints it. |
 
 ```sh
-runkit start --class build -- cargo build --release   # JOB 20261211-071200-ab12 state=running pid=4242 ...
+runkit start -- cargo build --release                  # STARTED ... then JOB 20261211-071200-ab12 state=running pid=4242 ...
 runkit start --class check --slots 3 -- ./run-checks   # JOB ... state=queued waiter=4311 waiting="all 3 slots of class check are in use"
 runkit jobs                                             # one line each; last line: JOBS queued=1 running=1 lost=0 finished=3 idle=0
 runkit wait --job 20261211-071200-ab12 --timeout 3600   # exit 0 / 1 / 70 / 71 / 124 / 75, see below
@@ -383,10 +433,11 @@ Only the pieces that stand alone are included, and the self-test is the evidence
 
 ## Tests
 
-`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, queue, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
+`test/selftest.sh [filter]` (filters: sched, heavy, wait, jobs, slots, idle, queue, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
 throw-away git repository; every fail-closed path of the gate has a seeded failure that must refuse. The number of checks is the selftest's
 last line (`runkit selftest: N passed, 0 failed`); CI prints it, no document repeats it.
-It waits for real timeouts, so it takes about a minute. `tools/test-install-dash.sh` runs the installer's prompt and a dry run under dash with no terminal. It leaves its work directory under `scratch/`.
+It waits for real timeouts; a full run starts its blocks side by side (`MPK_RUNKIT_SELFTEST_JOBS` at a time) and takes about a minute on a
+quiet machine. The `sched` blocks run each scenario twice: on the code, and on a copy with a seeded fault that must fail. `tools/test-install-dash.sh` runs the installer's prompt and a dry run under dash with no terminal. It leaves its work directory under `scratch/`.
 
 ## Licence
 

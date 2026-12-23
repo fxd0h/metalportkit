@@ -13,7 +13,7 @@ Settings (env MPK_RUNKIT_MEMGUARD_<KEY>, or [memguard] in runkit.toml): margin_g
 rt_avail_mb 256, poll_ms 250, gpu_pct 95 (GPU in-use above this share of the GPU limit counts as not fitting).
 Test hook: MPK_RUNKIT_MEM_FAKE=memsize_mb=..,wired_mb=..,avail_mb=..,gpu_limit_mb=..,gpu_inuse_mb=.. (fields not given
 come from the machine), or MPK_RUNKIT_MEM_FAKE_FILE=F with the same pairs, re-read at every sample."""
-import os, re, subprocess, sys
+import ctypes, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import runkit_config as cfg
 
@@ -55,19 +55,47 @@ def _gpu_inuse_mb():
     return int(m.group(1)) // MIB if m else 0
 
 
-def snapshot():
-    """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable), gpu_limit, gpu_inuse."""
+_host = []
+
+
+def _vm_native():
+    """-> (wired, avail) bytes from host_statistics64, the call behind vm_stat (some microseconds), or None."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        if not _host:                       # once: every mach_host_self() call adds a port reference
+            libc = ctypes.CDLL(None)
+            libc.mach_host_self.restype = ctypes.c_uint32
+            _host.extend((libc, libc.mach_host_self()))
+        libc, host = _host
+        buf, n = (ctypes.c_uint32 * 64)(), ctypes.c_uint32(38)      # HOST_VM_INFO64_COUNT
+        if libc.host_statistics64(ctypes.c_uint32(host), 4, buf, ctypes.byref(n)) != 0 or n.value < 24:
+            return None
+    except (OSError, AttributeError):
+        return None
+    # free (with speculative) 0, active 1, inactive 2, wired 3, nine 64-bit counters (4..21), purgeable 22, speculative 23
+    pg = os.sysconf("SC_PAGE_SIZE")
+    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg
+
+
+def snapshot(gpu=True):
+    """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable), gpu_limit, gpu_inuse.
+    gpu=False leaves the two GPU figures out: no process is started, so a guard can look several times a second."""
     fk = _fake()
     s = {}
     if "memsize_mb" in fk:
         s["memsize"] = fk["memsize_mb"] * MIB
     else:
         try:
-            s["memsize"] = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
-        except ValueError:
+            s["memsize"] = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (OSError, ValueError):
             s["memsize"] = 0
     if "wired_mb" in fk and "avail_mb" in fk:
         s["wired"], s["avail"] = fk["wired_mb"] * MIB, fk["avail_mb"] * MIB
+    elif _vm_native():
+        s["wired"], s["avail"] = _vm_native()
+        if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
+        if "avail_mb" in fk: s["avail"] = fk["avail_mb"] * MIB
     else:
         out = _run(["vm_stat"])
         ps = re.search(r"page size of (\d+) bytes", out)
@@ -77,6 +105,8 @@ def snapshot():
         s["avail"] = (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps
         if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
         if "avail_mb" in fk: s["avail"] = fk["avail_mb"] * MIB
+    if not gpu:
+        return s
     if "gpu_limit_mb" in fk:
         s["gpu_limit"] = fk["gpu_limit_mb"] * MIB
     else:

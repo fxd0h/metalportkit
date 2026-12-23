@@ -5,12 +5,14 @@
 
 Compares the machine now (hw.memsize, vm_stat wired pages, GPU limit iogpu.wired_limit_mb and GPU memory in use) with N MB.
 It fits when wired + N leaves max(margin_gb, margin_pct) of RAM unwired and N is within the GPU room. Exit 0 when it fits
-(and runs COMMAND, returning its exit code, if given), 75 when it does not (COMMAND is not started). Settings and the test hook:
+(and runs COMMAND, returning its exit code, if given), 75 when it does not (COMMAND is not started). Memory that running
+jobs admitted by memory (runkit-heavy --class gpu|cpu|timing) reserved counts as wired. Settings and the test hook:
 see lib/runkit_mem.py (MPK_RUNKIT_MEMGUARD_*, MPK_RUNKIT_MEM_FAKE)."""
 import json, os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import runkit_mem as m
+import runkit_jobs as J
 
 def main():
     a = sys.argv[1:]
@@ -23,7 +25,12 @@ def main():
         need = int(a[a.index("--need-mb") + 1]) * m.MIB
     except (ValueError, IndexError):
         print(__doc__); return 2
-    ok, why, d = m.fits(m.snapshot(), need)
+    snap = m.snapshot()
+    if any(J.live_fit()):       # what the running jobs reserved is not free, although they may not use it yet
+        _, running, w = J.decision_state(J.sched.settings(), note_base=False)
+        snap["wired"] = w["wired"] + sum(r["wired"] for r in running)
+        snap["gpu_inuse"] = w["gpu"] + sum(r["wired"] for r in running if r["uses_gpu"])
+    ok, why, d = m.fits(snap, need)
     if "--json" in a:
         print(json.dumps(dict(ok=ok, reason=why, **d)))
     else:
