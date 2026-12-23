@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
 cc="/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -g -fobjc-arc -Wall -Wno-unused-function"
 # The replayer is Metal 4 only (macOS 26); -mmacosx-version-min given again wins.
-$cc -mmacosx-version-min=26.0 -o "$out/dcap-replay" "$here/dcap-replay.m" -framework Metal -framework Foundation
+$cc -mmacosx-version-min=26.0 -o "$out/dcap-replay" -DDCAP_RUNKIT_LIB="\"$(cd "$here/../runkit/lib" && pwd)\"" "$here/dcap-replay.m" -framework Metal -framework Foundation
 $cc -mmacosx-version-min=26.0 -o "$out/dcap-synthetic" "$here/test/synthetic.m" -framework Metal -framework Foundation
 for b in dcap-replay dcap-synthetic; do     # neither program may hold a Metal 3 submit path
   if strings - "$out/$b" | grep -qxE "newCommandQueue|blitCommandEncoder|computeCommandEncoderWithDispatchType:"; then

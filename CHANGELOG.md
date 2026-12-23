@@ -4,6 +4,8 @@
 
 ### Added
 
+- dcap-replay: an end mark behind every commit and the kernel's GPU restarts over the run; a run that the GPU did not finish exits 4 with no
+  report. Heap entries and root pointers that name nothing in the capture are refused, or read as zeros with `--zero-unmapped`.
 - runkit: GPU restarts while a job ran, from the macOS kernel log: `gpu_restarts=N by=NAME` in the record, the end line and
   `runkit jobs`; a `measured`/`timing` job with any is VOID (exit 79), others get a warning.
 - runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
@@ -15,6 +17,7 @@
 
 ### Fixed
 
+- dcap: `unmapped.root_pointers` counted the root pointers that WERE found; it is gone from the manifest.
 - runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
   long), and several jobs that run alone share one drain and run one after the other. It no longer closes the queue for a
   running job whose cap is longer than the limit when nothing shorter is known about it.

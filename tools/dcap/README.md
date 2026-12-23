@@ -51,6 +51,16 @@ backend only (`dcap_before4` / `dcap_after4`: heap and argument addresses as bou
 must start their buffers). A program that submits on a Metal 3 queue is not captured: `dcap_before` prints
 `dcap: <label> dispatch N NOT captured: the program submits on a Metal 3 queue ...` and leaves `failed.txt`, no bundle.
 
+## A run counts only if the GPU ran through
+
+A fault in one program restarts the GPU for every process, and the queue's feedback may carry no error. So each commit ends with a second small dispatch,
+behind a barrier and outside the timed part, that writes the commit's number; and before anything is reported the kernel log is read over the run
+(`tools/runkit/lib/runkit_gpurestart.py`). A mark that is missing, a restart (of any program) or a log that cannot be read: exit 4, no JSON, no rows.
+`ended N of N commits wrote their end mark  gpu_restarts=0` is the line of a sound run.
+
+Heap entries and root pointers of a capture that name nothing in it would be addresses and ids of a process that is gone. Such a bundle is refused (exit 3);
+`--zero-unmapped` makes them name a zero page and a 1 x 1 zero texture, and the report's `unmapped` says how many. A MATCH then shows whether it mattered.
+
 ## Synthetic inputs, no bundle
 
     OUT/dcap-replay --synthetic a=A.metallib b=B.metallib --threads 8,4 --groups 80,45 --repeat 8 --n 24 --seed 58
@@ -63,3 +73,5 @@ then interleaved times. Exit 2 if an output differs. The branches taken are not 
 `tools/dcap/test/run.sh WORK_DIR` (needs a Metal GPU): direct and indirect capture of a synthetic program between work
 that changes its inputs and clobbers its outputs; MATCH; positive controls (tampered input -> MISMATCH, 1-ulp candidate
 -> ulp 1); timing n=20.
+`tools/dcap/test/fault.sh WORK_DIR` makes a real GPU fault (a kernel that reads an address no buffer holds): it can restart the GPU of the whole machine, so
+run it alone.

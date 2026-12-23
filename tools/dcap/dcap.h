@@ -394,7 +394,7 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
     qsort(r, (size_t)nr, sizeof *r, dcap_range_cmp);
 
     NSMutableDictionary *bindex = [NSMutableDictionary new], *tindex = [NSMutableDictionary new];
-    long un_f0 = 0, un_f1 = 0, tlab_ptrs = 0;
+    long un_f0 = 0, un_f1 = 0;
     NSMutableArray *un_ex = [NSMutableArray new];
     if (heap) j.heap_index = dcap_add_buf(j, bindex, heap, @"resource-heap");
     if (samplers) j.sampler_index = dcap_add_buf(j, bindex, samplers, @"sampler-heap");
@@ -402,7 +402,7 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
     for (size_t o = 0; o + 8 <= tlab_len; o += 8) {
         uint64_t v; memcpy(&v, (const uint8_t *)tlab + o, 8);
         long i = v ? dcap_find(r, nr, v) : -1;
-        if (i >= 0) { dcap_add_buf(j, bindex, r[i].b, @"root"); tlab_ptrs++; }
+        if (i >= 0) { dcap_add_buf(j, bindex, r[i].b, @"root"); }
     }
     // Resource heap entries: f0 buffer address, f1 texture (or texture buffer) id.
     if (heap) {
@@ -469,7 +469,7 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
         }
     }
     free(r);
-    j.unmapped = [@{ @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"root_pointers": @(tlab_ptrs), @"data_buffers": @(data_bufs),
+    j.unmapped = [@{ @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"data_buffers": @(data_bufs),
                      @"examples": un_ex } mutableCopy];
 
     // Staging: sizes first, against the cap (before + after).

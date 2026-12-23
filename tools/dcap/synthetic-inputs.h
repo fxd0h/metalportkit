@@ -14,6 +14,7 @@
 #define SY_NT 48
 #define SY_W 256
 typedef struct { uint64_t va, tex, meta; } sy_entry;
+static FILE *sy_out;   // the rows, printed at the end
 static uint32_t sy_rng;
 static uint32_t sy_next(void) { sy_rng ^= sy_rng << 13; sy_rng ^= sy_rng >> 17; sy_rng ^= sy_rng << 5; return sy_rng; }
 static int sy_cmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
@@ -126,7 +127,7 @@ static int synthetic(int argc, char **argv)
         for (size_t j = 0; j < BN; j++) bd += ob[j] != now[j];
         qsort(d, nd, 8, sy_cmp);
         if (tdiff || bd) rc = 2;
-        printf("out\t%-12s\ttexels_written=%zu\ttexels_differ=%zu\tbuffer_bytes_differ=%zu\twritten=%zu\tdiffer=%zu\tnan_or_inf_mismatch=%zu\trel_p50=%.2e\trel_p99=%.2e\trel_max=%.2e\trel_mean=%.2e\n",
+        fprintf(sy_out, "out\t%-12s\ttexels_written=%zu\ttexels_differ=%zu\tbuffer_bytes_differ=%zu\twritten=%zu\tdiffer=%zu\tnan_or_inf_mismatch=%zu\trel_p50=%.2e\trel_p99=%.2e\trel_max=%.2e\trel_mean=%.2e\n",
                nm[i], tw, tdiff, bd, wr, bad, nan, nd ? d[nd / 2] : 0, nd ? d[(size_t)(nd * .99)] : 0, mx, nd ? sum / nd : 0);
     }
     if (N) {
@@ -137,9 +138,9 @@ static int synthetic(int argc, char **argv)
         for (int i = 0; i < m; i++) {
             qsort(v[i], N, 8, sy_cmp); qsort(fb[i], N, 8, sy_cmp);
             if (!i) base = v[0][N / 2];
-            printf("time\tK=%d\tn=%d\t%-12s\tmedian_us=%.1f\tp10=%.1f\tp90=%.1f\tfeedback_us=%.1f\tratio=%.3f\n", K, N, nm[i], v[i][N / 2], v[i][N / 10], v[i][N * 9 / 10], fb[i][N / 2], v[i][N / 2] / base);
+            fprintf(sy_out, "time\tK=%d\tn=%d\t%-12s\tmedian_us=%.1f\tp10=%.1f\tp90=%.1f\tfeedback_us=%.1f\tratio=%.3f\n", K, N, nm[i], v[i][N / 2], v[i][N / 10], v[i][N * 9 / 10], fb[i][N / 2], v[i][N / 2] / base);
         }
     }
-    m4_proof(stdout);
+    m4_proof(sy_out);
     return rc;
 }

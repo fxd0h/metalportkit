@@ -10,6 +10,7 @@
 //   barrier          barrierAfterEncoderStages:... Dispatch -> Dispatch, visibility Device   MTL4CommandEncoder.h:241
 //   queue barrier    barrierAfterQueueStages:...              MTL4CommandEncoder.h:134 (Metal 4 tracks no hazards)
 //   commit, errors   commit:count:options:                    MTL4CommandQueue.h:257; feedback :68, MTL4CommitFeedback.h:34-40
+//   end mark         a second dispatch in an encoder of its own, behind a queue barrier: writes the number of the commit
 //   timestamps       newCounterHeapWithDescriptor             MTLDevice.h:1519; writeTimestampIntoHeap: MTL4CommandBuffer.h:174;
 //                    resolveCounterRange:                     MTL4Counters.h:92; queryTimestampFrequency MTLDevice.h:1543
 #pragma once
@@ -27,6 +28,49 @@ static id<MTL4CounterHeap> m4_stamps;
 static uint64_t m4_hz;
 static unsigned long m4_commits, m4_feedbacks, m4_dispatches, m4_barriers;
 static double m4_feedback_us;   // the last run by the queue's own feedback: a cross-check of the timestamps
+
+static id<MTLComputePipelineState> m4_end;   // the end mark: see m4_run
+static id<MTL4ArgumentTable> m4_end_table;
+static id<MTLBuffer> m4_mark;                // word 0 what the GPU wrote last, word 64 what this commit has to write
+static unsigned long m4_no_mark;             // DCAP_TEST_NO_MARK=N: commit N does not write its mark (test of the check)
+static const char *m4_what = "copy";         // what the commit runs, for the error line
+static double m4_began;                      // unix time of the first use of the GPU
+#define M4_EX_RESTART 4                      // the GPU did not finish the work, restarted, or nobody can say
+
+// GPU restarts of the whole machine since m4_open, from the kernel log (tools/runkit/lib/runkit_gpurestart.py): the
+// number, or -1 when the log cannot say. The queue's own feedback carries no error when the kernel restarts the GPU.
+static int m4_restarts(char *line, size_t n)
+{
+    const char *lib = getenv("DCAP_RUNKIT_LIB") ?: DCAP_RUNKIT_LIB, *cmd = getenv("DCAP_GPU_LOG_COMMAND") ?: "";
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"];
+    NSString *look = @"import sys, time\nsys.path.insert(0, sys.argv[1])\nimport runkit_gpurestart as g\ntime.sleep(1)\n"
+         "r = g.look(float(sys.argv[2]), time.time(), sys.argv[3] or None, timeout=60)\n"
+         "print(-1 if r is None else r[0], g.words(*(r or (None, []))))";
+    t.arguments = @[@"python3", @"-I", @"-c", look, [NSString stringWithUTF8String:lib], [NSString stringWithFormat:@"%.3f", m4_began], [NSString stringWithUTF8String:cmd]];
+    NSPipe *p = [NSPipe pipe];
+    t.standardOutput = p;
+    snprintf(line, n, "gpu_restarts=not known");
+    if (![t launchAndReturnError:nil]) return -1;
+    NSData *d = [p.fileHandleForReading readDataToEndOfFile];
+    [t waitUntilExit];
+    NSString *s = [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    NSRange sp = [s rangeOfString:@" "];
+    if (t.terminationStatus || sp.location == NSNotFound) return -1;
+    snprintf(line, n, "%s", [s substringFromIndex:sp.location + 1].UTF8String);
+    return s.intValue;
+}
+
+// Ends the program with no result unless the GPU ran through: call it before anything is reported.
+static void m4_ran_through(void)
+{
+    char line[256];
+    int n = m4_restarts(line, sizeof line);
+    fprintf(stderr, "ended\t%lu of %lu commits wrote their end mark\t%s\n", m4_feedbacks, m4_commits, line);
+    if (!n) return;
+    fprintf(stderr, "dcap-replay: error: %s: every output and time of this run is void\n", n < 0 ? "the kernel log cannot say whether the GPU restarted" : "the GPU restarted during the run");
+    exit(M4_EX_RESTART);
+}
 
 static void m4_die(const char *what, NSError *e) { fprintf(stderr, "dcap-replay: error: %s: %s\n", what, e.localizedDescription.UTF8String ?: "?"); exit(1); }
 
@@ -46,8 +90,25 @@ static void m4_open(void)
     hd.type = MTL4CounterHeapTypeTimestamp; hd.count = 2;
     m4_stamps = [dev newCounterHeapWithDescriptor:hd error:&e];
     if (!m4_stamps) m4_die("counter heap", e);
+    m4_began = [NSDate date].timeIntervalSince1970;
+    id<MTLLibrary> el = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void dcap_end(device uint *w [[buffer(0)]]) { w[0] = w[64]; }" options:nil error:&e];
+    m4_end = el ? [dev newComputePipelineStateWithFunction:[el newFunctionWithName:@"dcap_end"] error:&e] : nil;
+    if (!m4_end) m4_die("the end mark's kernel", e);
+    m4_mark = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    td.maxBufferBindCount = 1;
+    m4_end_table = [dev newArgumentTableWithDescriptor:td error:&e];
+    if (!m4_end_table) m4_die("argument table", e);
+    [m4_end_table setAddress:m4_mark.gpuAddress atIndex:0];
+    MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
+    id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:rd error:&e];
+    if (!rs) m4_die("residency set", e);
+    [rs addAllocation:m4_mark];
+    [rs commit];
+    [queue addResidencySet:rs];
     m4_hz = [dev queryTimestampFrequency];
     if (!m4_hz) m4_die("timestamp frequency is 0", nil);
+    m4_no_mark = strtoul(getenv("DCAP_TEST_NO_MARK") ?: "0", NULL, 10);
 }
 
 static id<MTLResidencySet> m4_resident(NSArray *allocations)
@@ -76,6 +137,16 @@ static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeComma
     body(c);
     [c endEncoding];
     [cb writeTimestampIntoHeap:m4_stamps atIndex:1];
+    // The end mark, outside the timed part and behind everything above: a commit cut by a fault does not write it.
+    volatile uint32_t *mark = m4_mark.contents;
+    uint32_t want = (uint32_t)m4_commits + 1;
+    mark[0] = 0; mark[64] = want;
+    id<MTL4ComputeCommandEncoder> z = [cb computeCommandEncoder];
+    [z barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+    [z setArgumentTable:m4_end_table];
+    [z setComputePipelineState:m4_end];
+    if (want != m4_no_mark) [z dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [z endEncoding];
     [cb endCommandBuffer];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSError *err = nil; __block double fb_us = 0;
@@ -85,7 +156,13 @@ static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeComma
     m4_commits++;
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC))) m4_die("no feedback from the Metal 4 queue in 60 s", nil);
     m4_feedbacks++;
-    if (err) m4_die("command buffer failed", err);
+    if (err || mark[0] != want) {
+        char line[256];
+        m4_restarts(line, sizeof line);
+        fprintf(stderr, "dcap-replay: error: commit %u (%s) did not run to its end: end mark %u, feedback error %s, %s. No result.\n",
+                want, m4_what, mark[0], err ? err.localizedDescription.UTF8String : "none", line);
+        exit(M4_EX_RESTART);
+    }
     m4_feedback_us = fb_us;
     NSData *d = [m4_stamps resolveCounterRange:NSMakeRange(0, 2)];
     if (d.length < 2 * sizeof(MTL4TimestampHeapEntry)) m4_die("timestamps not resolved", nil);
