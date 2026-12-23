@@ -27,7 +27,7 @@ Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append 
 | 24 | A wait that ended by a timeout has no waker; the trace names the thread that was on the core | `runkit-critpath` (section 24) | `--selftest` |
 | 25 | A loop that waits for all N workers belongs to the last one, not to each in turn | `runkit-critpath` (section 25) | `--selftest` |
 | 26 | A synthetic compute bench whose threads all write the same texels measures contention, not the shader | doc (section 26) | n/a |
-| 27 | Judge a small code change by counted work per kind, never by the total instruction count | doc (section 27) | n/a |
+| 27 | A gain too small to time is judged by counted work, kind by kind, never by the total | `runkit-verdict work` (section 27) | `test_work.py` |
 | 28 | Time a small dispatch both overlapped and in series; the two can differ several times over | doc (section 28) | n/a |
 | 29 | Threads against processes are compared behind one start gate that both sides see; an in-process barrier aligns threads only | doc (section 29) | n/a |
 | 30 | A mutant control proves the mutant is what ran: best one binary, fault switched by an environment variable | doc (section 30) | n/a |

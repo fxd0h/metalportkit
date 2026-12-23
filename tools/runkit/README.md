@@ -21,7 +21,7 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 | `runkit-liftgaps` | Merge unresolved indirect targets into a relift list. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-windows` | Label per-window counter deviations OK/PAIRED/START/REAL. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-trigger` | Capture frame = scene event + N, per log. See [lessons](../../docs/runkit/lessons.md). |
-| `runkit-verdict` | Black check over all planes; frame limiter label. See [lessons](../../docs/runkit/lessons.md). |
+| `runkit-verdict` | `work BEFORE AFTER`: what a fix is worth from counted work, before any timing (two files, or two folders for a set). Black check over all planes; frame limiter label. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-fingerprint` | Cache key over cache-affecting inputs only (also `lockkey LOCKFILE`: external crates only), each with evidence. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-ab-read` | Read an in-run A/B: a flips TSV (epoch, key, value) plus a log of periodic metric lines (configurable regex); per-segment and per-arm n/mean/median, windows that straddle a flip (plus settle seconds) dropped, ABBA pairing. `--selftest`. |
 | `runkit-thermal` | `wait` until macOS thermal pressure is Nominal (timeout), `snap` pressure + cluster frequencies + CPU/GPU power into a TSV per run, `compare` two arms and say THERMAL-CONFOUNDED when pressure or the P-cluster frequency differ beyond a threshold. Needs passwordless `sudo powermetrics`. `--selftest`. |
