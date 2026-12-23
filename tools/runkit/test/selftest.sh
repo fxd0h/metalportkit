@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=567
+  DECLARED=569
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -851,6 +851,10 @@ if want lsof; then
   eq "lint: find / is RK006, also quoted and over ssh" "$("$B/runkit" doctor --scripts "$L/find.sh" | grep -c ' RK006 ')" 3
   eq "lint: lsof without -p or a time limit is RK007" "$("$B/runkit" doctor --scripts "$L/lsof.sh" | grep -c ' RK007 ')" 3
   "$B/runkit" doctor --scripts "$L/fine.sh" >/dev/null; ok "lint: bounded find and lsof, and words about them, pass" $?
+  printf '%s\n' 'ssh host \' '  "cd x; lockf -k /tmp/l nice -n 10 $*"' 'ssh host nohup "$@"' 'ssh "$H" "timeout 60 env A=1 ${@}"' 'ssh host "runkit run --cores 4 -- $*"' > "$L/remote.sh"  # runkit-lint: ok (test data)
+  printf '%s\n' 'ssh host "$*"' 'ssh host -- "$@"' "ssh host 'exec nice -n 10 \"\$@\"' _" 'ssh host "sh -c '\''exec nice \"\$@\"'\'' _ $q"' 'ssh host date; nice -n 10 "$@"' 'nice -n 10 "$@"' > "$L/remote-fine.sh"  # runkit-lint: ok (test data)
+  eq "lint: a wrapper in front of the arguments of a remote command is RK008" "$("$B/runkit" doctor --scripts "$L/remote.sh" | grep -c ' RK008 ')" 4
+  "$B/runkit" doctor --scripts "$L/remote-fine.sh" >/dev/null; ok "lint: arguments alone as the remote command, remote variables and local wrappers pass" $?
 fi
 
 if want fifo; then

@@ -4,6 +4,7 @@
 
 ### Added
 
+- runkit doctor --scripts: RK008, a wrapper (nice, env, nohup, timeout, lockf, runkit run) in front of `$*`/`$@` in an ssh command, where the remote shell lets everything after the first `;` run outside it.
 - ringtrace: producers that start at the same moment on one stale object no longer both take it over: the claim is a compare-and-swap of the header state, the others wait and then share the winner's object. Two that create a fresh object together no longer fail on its size.
 - `ringtrace-collect`: `--stale-secs` (an object left by a process that produced nothing is waited out and taken over),
   `--flush-ms` (a live reader sees data), and SIGTERM/SIGINT finish the file.
