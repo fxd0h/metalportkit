@@ -11,6 +11,13 @@ ok() { # ok NAME CONDITION-EXIT-STATUS
 }
 want() { [ -z "$only" ] || [[ $1 == *$only* ]]; }
 eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
+nsub=0
+suite() { # suite NAME COMMAND...: another suite as one check; when it fails, its failed tests and assertions are printed
+  local name=$1 log rc; shift; nsub=$((nsub + 1)); log=$T/suite-$nsub.log
+  "$@" >"$log" 2>&1; rc=$?
+  ok "$name" $rc
+  [ $rc = 0 ] || { echo "  | exit $rc, whole log: $log"; bash "$ROOT/../lib/show-failure.sh" "$log"; }
+}
 
 # ---------------------------------------------------------------- heavy: process-group timeout
 if want heavy; then
@@ -310,9 +317,7 @@ if want switch; then
   eq "switches: inventory exit 1 when anything is off" $rc 1
   "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
   # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
-  py=$(command -v python3); out=$(MPK_TEST_DIR=$T "$py" "$ROOT/test/test_experiment.py" 2>&1); rc=$?
-  eq "switch registry v2 + experiment engine suite ($(echo "$out" | grep -E '^Ran ' | head -1))" $rc 0
-  [ $rc = 0 ] || echo "$out" | tail -20
+  py=$(command -v python3); suite "switch registry v2 + experiment engine suite" env MPK_TEST_DIR="$T" "$py" "$ROOT/test/test_experiment.py"
   unset MPK_RUNKIT_SWITCHES_LEDGER MPK_RUNKIT_SWITCHES_PREFIX
 fi
 
@@ -629,13 +634,20 @@ PY
   eq "queue: a real job held long with nobody waiting is silent" "$("$R" jobs --report)" ""
   "$R" wait --report --timeout 1 >/dev/null; eq "queue: wait --report times out with 75 when there is nothing" $? 75
   out=$("$R" start --class check --slots 1 -- true); JW=$(jid "$out")
-  "$R" wait --report --timeout 20 > "$Q/wait.out"; eq "queue: wait --report ends at the first report" $? 0
+  # What the holder really got, measured beside the report: a loaded machine gives a busy loop less than a core.
+  cpu_at() { echo "$(python3 -c 'import time; print(time.time())') $(ps -o time= -p "$(jf "$JS" pid)" | awk -F: '{s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s}')"; }
+  c0=$(cpu_at)
+  "$R" wait --report --timeout 60 > "$Q/wait.out"; eq "queue: wait --report ends at the first report" $? 0
+  c1=$(cpu_at)
   grep -q "QUEUE job $JS .*cores=[01]\.[0-9]*, no output since it started; 1 waiting: $JW" "$Q/wait.out"; ok "queue: it names the holder, its cores and the waiter" $?
-  awk -F'cores=' '/QUEUE/{split($2,a,","); exit !(a[1]>=0.3)}' "$Q/wait.out"; ok "queue: cores are the CPU really used" $?
+  got=$(awk -F'cores=' '/QUEUE/{split($2,a,","); print a[1]; exit}' "$Q/wait.out")
+  echo "$c0 $c1 $got" | awk '{rate = ($4 - $2) / ($3 - $1); floor = rate / 2 < 0.3 ? rate / 2 : 0.3; printf "  | cores=%s, measured beside it %.2f\n", $5, rate; exit !($5 > 0 && $5 >= floor)}'; ok "queue: cores are the CPU really used" $?
   "$R" jobs | grep -q "QUEUE job $JS "; ok "queue: jobs shows it" $?
   "$R" jobs | tail -1 | grep -q '^JOBS queued=1 '; ok "queue: the JOBS summary stays the last line" $?
   "$R" jobs --report --json | python3 -I -c 'import json,sys; x=json.loads(sys.stdin.readline()); sys.exit(0 if x["id"]==sys.argv[1] and x["waiting"][0]["id"]==sys.argv[2] else 1)' "$JS" "$JW"; ok "queue: --report --json" $?
-  "$R" jobs --watch --every 0.2 > "$Q/watch.out" & wp=$!; sleep 4; kill $wp; wait $wp 2>/dev/null
+  "$R" jobs --watch --every 0.2 > "$Q/watch.out" & wp=$!; end=$((SECONDS + 60))
+  while [ $SECONDS -lt $end ] && ! grep -q "QUEUE job $JS " "$Q/watch.out"; do sleep 0.2; done
+  sleep 4; kill $wp; wait $wp 2>/dev/null      # several more intervals: it must not say it again
   eq "queue: watch says it once inside the interval" "$(grep -c "QUEUE job $JS " "$Q/watch.out")" 1
   eq "queue: the waiting job says it once in its log" "$(grep -c "waiting: QUEUE job $JS " "$MPK_RUNKIT_HOME/jobs/$JW.log")" 1
   eq "queue: report only, the holder still runs" "$(jf "$JS" state)" running
@@ -824,9 +836,22 @@ if want lint || want doctor; then
   "$R" doctor --scripts "$L/rk4a.sh" | grep -q RK004; ok "lint: if pgrep -f >/dev/null is RK004" $?
   "$R" doctor --scripts "$L/rk4b.sh" | grep -q RK004; ok "lint: pgrep -f in && { || } guard is RK004" $?
   # runkit running: by argv[0] basename, never by command text
-  mkdir -p "$T/rr"; cp /usr/bin/yes "$T/rr/fakeapp"; codesign -f -s - "$T/rr/fakeapp" >/dev/null 2>&1
-  "$T/rr/fakeapp" run >/dev/null & fp=$!; sleep 0.5
-  "$R" running --name fakeapp --args ' run( |$)' --quiet; eq "running: real fakeapp run is found" $? 0
+  # The program is compiled here: a re-signed copy of a system binary (arm64e) is killed at launch by some macOS versions.
+  mkdir -p "$T/rr"; printf '#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n' > "$T/rr/fakeapp.c"
+  cc -o "$T/rr/fakeapp" "$T/rr/fakeapp.c" 2>"$T/rr/build.txt"; codesign -f -s - "$T/rr/fakeapp" >"$T/rr/sign.txt" 2>&1; signed=$?
+  "$T/rr/fakeapp" run >/dev/null 2>"$T/rr/run.txt" & fp=$!
+  found=1; end=$((SECONDS + 30))   # a new program's first launch is checked by the system: slow on a loaded machine
+  while [ $SECONDS -lt $end ] && kill -0 $fp 2>/dev/null; do
+    "$R" running --name fakeapp --args ' run( |$)' --quiet && { found=0; break; }
+    sleep 0.2
+  done
+  eq "running: real fakeapp run is found" $found 0
+  if [ $found != 0 ]; then
+    echo "  | process: $(ps -o pid=,stat=,etime=,comm= -p $fp 2>&1 || echo gone)"
+    kill -0 $fp 2>/dev/null || { wait $fp; echo "  | it exited with $?"; }
+    echo "  | codesign rc=$signed $(cat "$T/rr/sign.txt"); verify: $(codesign -v -vv "$T/rr/fakeapp" 2>&1)"
+    cat "$T/rr/build.txt" "$T/rr/run.txt" | sed 's/^/  | /'
+  fi
   bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3
   "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
@@ -874,20 +899,24 @@ if want quiet; then
   printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sAC Power%s"; else echo " powermode 0"; fi\n' "'" "'" > "$Q/bin/pmset"
   printf '#!/bin/sh\ncase "$*" in *state=*) echo "1 Ss /sbin/init";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
   qrun | grep -q 'MACHINE power source=ac mode=automatic stuck_exiting=0'; ok "quiet: on the charger with nothing stuck there is no WARN" $?
+  # a loaded machine: the two pmset calls alone outlast the window. The window must still be sampled, and refuse.
+  printf '#!/bin/sh\nsleep 0.5\n' > "$Q/bin/pmset"
+  PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.2 --quiet-interval 0.05 --quiet-max-wait 0.3 --gpu-max 2 --probe 'echo gpu=50 cpu=0' -- true >/dev/null 2>&1
+  eq "quiet: a window shorter than the machine checks still takes a sample" $? 75
 fi
 
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
-  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
+  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=388
+DECLARED=389
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
-if want lessons; then MPK_RUNKIT_TEST_DIR=$T python3 "$ROOT/test/test_lessons.py" >/dev/null 2>&1; ok "lessons unit tests" $?; fi
+if want lessons; then suite "lessons unit tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_lessons.py"; fi
 
 echo "runkit selftest: $pass passed, $fail failed (work dir $T)"
 [ "$fail" = 0 ]

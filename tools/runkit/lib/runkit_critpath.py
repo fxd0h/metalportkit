@@ -6,7 +6,7 @@
   runkit-critpath waste DIR --frames N|--fps F [--config FILE] [...]    exact partition of the wall time (waste -h)
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
-  runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace
+  runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
   runkit-critpath --selftest
 
 Input of the chain: the `thread-state` table exported with
@@ -916,12 +916,13 @@ def cmd_threads(argv):
     a, t0 = thread_counts(pid, lib), time.monotonic()
     time.sleep(secs)
     b, w = thread_counts(pid, lib), time.monotonic() - t0
-    names, out = {}, []
+    names, out, uncounted = {}, [], False
     for t in b:
         for l, (x, y) in enumerate(zip(a.get(t, ("", []))[1], b[t][1])):
             ins, cyc, cpu, nj = (q - p for p, q in zip(x, y))
             ns = cpu * tb[0] / tb[1]
             if ns < 1e5 or not cyc:
+                uncounted = uncounted or ns >= 1e5
                 continue
             if l not in names:
                 s = ctypes.create_string_buffer(40)
@@ -929,6 +930,10 @@ def cmd_threads(argv):
                 names[l] = s.value.decode() or "?"
             out.append("0x%x\t%s\t%s\t%.1f\t%.3f\t%.3f\t%.2f\t%.2f\t%.2f" % (t, b[t][0], names[l], ns / 1e6 / w, ins / 1e9 / w, cyc / 1e9 / w,
                                                                           ins / cyc, cyc / ns, nj / 1e9 / w))
+    if not out and uncounted:
+        sys.stderr.write("runkit-critpath: pid %d ran but the kernel counted no cycles: this machine has no performance counters "
+                         "(a virtual machine?)\n" % pid)
+        return mpk_exit.ENVIRONMENT
     if not out:
         raise BadInput("no counts of a running thread for pid %d (gone, idle or not yours)" % pid)
     print("tid\tname\tlevel\tcpu_ms_per_s\tGinstr_per_s\tGcycles_per_s\tIPC\tGHz\tW\n" + "\n".join(out))
@@ -1202,8 +1207,14 @@ def selftest_tools(t):
         finally:
             p.kill()
             p.wait()
-        v = out.splitlines()[-1].split("\t")
-        assert rc == 0 and float(v[4]) > 0 and .3 < float(v[7]) < 10, out
+        if rc == mpk_exit.ENVIRONMENT and "no performance counters" in out:
+            # the kernel's counts stay at 0 in a virtual machine: the refusal is the right answer there and only there
+            vm = subprocess.run(["sysctl", "-n", "kern.hv_vmm_present"], capture_output=True, text=True).stdout.strip()
+            assert vm == "1", "no cycle counts on real hardware: " + out
+            print("threads: no performance counters in this virtual machine, the refusal is checked instead of the counts")
+        else:
+            v = out.splitlines()[-1].split("\t")
+            assert rc == 0 and float(v[4]) > 0 and .3 < float(v[7]) < 10, "threads: rc=%s\n%s" % (rc, out)
         assert quiet(["threads", str(p.pid), "0.1"])[0] == 3, "a dead pid must fail"
 
 
