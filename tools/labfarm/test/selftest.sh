@@ -2,7 +2,7 @@
 # labfarm selftest: simulates a farm with localhost and directories. Machines "a" and "c" use the local transport; machine "b"
 # uses the ssh transport through a shim that runs the command locally, so the ssh and rsync-over-ssh code paths are exercised.
 # Needs: python3, rsync, perl, git. Work dir: $MPK_MPK_TEST_DIR or scratch/selftest-<pid> in this directory (git-ignored).
-# Usage: test/selftest.sh [name-filter]   (filters: inventory run timing pipeline ci coord config incremental)
+# Usage: test/selftest.sh [name-filter]   (filters: inventory runkit run timing pipeline ci coord config incremental)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); L=$ROOT/bin/labfarm
 T=${MPK_MPK_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"/{a,b,c,src}
 export MPK_HOME=$T/home MPK_CONFIG=$T/metalportkit.toml MPK_LABFARM_SSH_BIN=$T/fakessh MPK_RUNKIT_HOME=$T/home/runkit; unset MPK_RUNKIT_CONFIG
@@ -68,6 +68,20 @@ if want inventory; then
   eq "pick build -> a (first in priority order)" "$($L pick build)" a
   eq "pick with role test -> b" "$($L pick build --role test)" b
   eq "pick: nobody allows 'nothing'" "$(rc $L pick nothing)" 1
+fi
+
+# ---------------------------------------------------------------- runkit on a machine by its name
+if want runkit; then
+  sed -e 's/^\[labfarm.machines.c\]/runkit_env = { MPK_RUNKIT_HOME = "'"${T//\//\\/}"'\/rkhome-b" }\n&/' "$T/metalportkit.toml" > "$T/rk.toml"
+  LR="env MPK_CONFIG=$T/rk.toml $L runkit"
+  $LR b -- queue --json | grep -q '"registry": "'"$T/rkhome-b/jobs"; ok "runkit over ssh: reads the registry set in runkit_env" $?
+  id=$($LR b --kind build --cwd "$T/src" -- start --json --class check --name "two words" -- sh -c 'echo "a  b"; pwd; exit 3' | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+  out=$($LR b -- job "$id" --json --wait 20)
+  echo "$out" | grep -q '"exit_code": 3' && echo "$out" | grep -q '"a  b"' && echo "$out" | grep -q '/src"'; ok "runkit over ssh: a job keeps its quoting, directory and exit code" $?
+  eq "runkit: a kind the machine denies -> 78" "$(rc $LR b --kind timing -- start --class measured -- true)" 78
+  eq "runkit: no other command passes" "$(rc $LR b -- wait x)" 78
+  eq "runkit: an unknown machine is refused" "$(rc $LR nowhere -- queue)" "$(rc $L can nowhere build)"
+  $L claims list --json >/dev/null; ok "claims list --json" $?
 fi
 
 # ---------------------------------------------------------------- run: sync, jobs by memory, locks

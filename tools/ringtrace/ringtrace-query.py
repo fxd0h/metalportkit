@@ -21,7 +21,7 @@ Implicit columns: _t_ns (since the first record), _ring, _frame (the number of t
 event, on any ring; -1 after the last one). Schemas come from the trace's meta lines `schema.<id>=...` that
 ringtrace::event! writes. Needs `zstd` on the PATH and numpy.
 """
-import argparse, importlib.util, math, os, re, sys
+import argparse, importlib.util, json, math, os, re, sys
 import numpy as np
 
 _here = os.path.dirname(os.path.realpath(__file__))
@@ -148,6 +148,7 @@ def main():
     ap.add_argument("--sort")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--csv", action="store_true")
+    ap.add_argument("--json", action="store_true", help="one JSON object: columns and rows (the cells as printed), or the events with --describe")
     ap.add_argument("--schema")
     ap.add_argument("--after")
     ap.add_argument("--window-s", type=float)
@@ -163,6 +164,14 @@ def main():
     drops = sum(int(m.group(1)) for m in re.finditer(r"\bdrops=(\d+)", foot))
     if r is None:
         print("no records")
+        return
+    if a.json and (a.describe or not schemas):
+        ev = []
+        for sid, (name, fields) in sorted(schemas.items()):
+            cols, _, _, bad = decode(r, sid, fields)
+            ev.append({"id": "0x%x" % sid, "name": name, "events": len(next(iter(cols.values()))) if cols else int((r["id"] == sid).sum()),
+                       "incomplete": bad, "fields": ["%s:%s" % f for f in fields]})
+        print(json.dumps({"format": "ringtrace.events", "version": 1, "events": ev, "records": len(r["ts"]), "ring_drops": drops if foot else None}))
         return
     if a.describe or not schemas:
         if not schemas:
@@ -262,6 +271,10 @@ def main():
         rows.sort(key=lambda x: -x[len(gf)])
         if a.limit:
             rows = rows[:a.limit]
+        if a.json:
+            print(json.dumps({"format": "ringtrace.query", "version": 1, "event": name, "columns": gf + ["count"] + ["%s_%s" % (op, f) for op, f in aggs], "rows": rows,
+                              "matched": nrows, "groups": len(cnt), "incomplete": bad, "ring_drops": drops if foot else None}))
+            return
         print(sep.join(gf + ["count"] + ["%s_%s" % (op, f) for op, f in aggs]))
         for row in rows:
             print(sep.join(str(x) for x in row))
@@ -282,6 +295,10 @@ def main():
             idx = idx[::-1]
     if a.limit:
         idx = idx[:a.limit]
+    if a.json:
+        print(json.dumps({"format": "ringtrace.query", "version": 1, "event": name, "columns": show, "rows": [[fmt(cols[f][i], types[f]) for f in show] for i in idx],
+                          "matched": nrows, "incomplete": bad, "ring_drops": drops if foot else None}))
+        return
     print(sep.join(show))
     for i in idx:
         print(sep.join(fmt(cols[f][i], types[f]) for f in show))

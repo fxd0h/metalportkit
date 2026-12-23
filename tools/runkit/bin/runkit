@@ -5,10 +5,14 @@
   runkit wait   --pid N | --done FILE | --job ID [--timeout S]     the only way to wait (never `pgrep -f` in a loop)
   runkit jobs   [--all] [--json] [--ack-lost]                      queued / running / lost / finished
   runkit jobs relaunch ID                                          run a job again from its RECORDED command, cwd and env
+  runkit quiet  [--json]                       may a measured run start here now, and if not, what is in the way
+  runkit plan   [--for timing|gpu|cpu] -- CMD  which class and slots CMD should be queued with, and why
+  runkit queue  [--json]                       what runs, what waits and why, what was lost, what ended in the last hour
+  runkit job ID [--wait S] [--tail N] [--json] one job: state, result, end of its output
   runkit build  ...   DEPRECATED: forwards to `labfarm build` (routing + verified artefacts)
   runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
   runkit run    [options] -- CMD...   same as runkit-heavy (foreground, registered)
-  runkit running --name N [--args RE]   is program N running? by argv[0] basename, never by command text
+  runkit running --name N [--args RE] [--json]   is program N running? by argv[0] basename, never by command text
 Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
@@ -90,6 +94,9 @@ def main(argv):
         return J.cmd_wait(rest)
     if c == "jobs":
         return J.cmd_jobs(rest)
+    if c in ("quiet", "plan", "queue", "job"):
+        import runkit_advise
+        return runkit_advise.main(c, rest)
     if c == "build":
         # Moved to labfarm (placing work on machines is labfarm's job, ARCHITECTURE.md 2). Forwarded as a process.
         lf = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "labfarm", "bin", "labfarm"))

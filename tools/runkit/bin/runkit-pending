@@ -3,7 +3,7 @@
 
   runkit-pending add JOB OUT MARKER [HOW] [NEXT]   register: JOB name, OUT file the job writes, MARKER = ERE that
                                                    appears in OUT when the job finished, HOW it was queued, NEXT = what to do with the result
-  runkit-pending check                             one line per job: DONE | QUEUED/RUNNING | LOST (and WAITING never remains)
+  runkit-pending check [--json]                    one line per job: DONE | QUEUED/RUNNING | LOST (and WAITING never remains)
   runkit-pending list                              the raw table
   runkit-pending done JOB                          drop the row
 
@@ -12,7 +12,7 @@ re-queued writes a new file next to the old one); otherwise QUEUED/RUNNING when 
 the output directory's name or the job name exists; otherwise LOST (it neither finished nor is alive: re-queue it).
 Config: pending.registry (default $MPK_RUNKIT_HOME/pending-jobs.tsv), pending.requeue_glob (default "*requeue*.out").
 Exit code of `check`: 0 when nothing is LOST, 1 otherwise."""
-import glob, os, re, subprocess, sys
+import glob, json, os, re, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
@@ -70,11 +70,15 @@ def main(a):
     if c == "list":
         print(HDR); [print("\t".join(r)) for r in rows()]; return 0
     if c == "check":
-        lost = 0
+        lost, js, found = 0, "--json" in a, []
         for job, out, marker, how, nxt in rows():
             st, src = state(job, out, marker)
             lost += st == "LOST"
-            print("%-18s %-15s %s" % (job, st, src))
+            found.append(dict(job=job, state=st, output=src, how=how, next=nxt))
+            if not js:
+                print("%-18s %-15s %s" % (job, st, src))
+        if js:
+            print(json.dumps({"format": "runkit.pending", "version": 1, "jobs": found, "lost": lost, "registry": REG}))
         return 1 if lost else 0
     print(__doc__); return 2
 

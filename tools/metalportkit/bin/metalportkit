@@ -2,10 +2,12 @@
 """metalportkit: the umbrella command.
 
   metalportkit doctor [--json] [--prefix DIR]   check every dependency, version and installed tool; say how to fix
+  metalportkit commands [--json] [WORD...]      every command of this checkout with its first line; WORDs filter by its whole help
   metalportkit version
 
 doctor ends with `DOCTOR verdict=PASS|WARN|FAIL ok=N warn=N fail=N`. Exit 0 for PASS and WARN, 1 for FAIL
 (something required is missing), 2 for usage."""
+import ast
 import json
 import os
 import re
@@ -208,6 +210,56 @@ def doctor(argv):
     return mpk_exit.NEGATIVE if n["fail"] else mpk_exit.OK
 
 
+def about_of(p):
+    """The help text of a command as one line. A bash command is read (its header comment), never run: some take no -h."""
+    with open(p, encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    if lines and "bash" in lines[0]:
+        head = []
+        for l in lines[1:]:
+            if not l.startswith("#"):
+                break
+            head.append(l.lstrip("# "))
+        lib = re.search(r"see (lib/\w+\.py)", " ".join(head))    # a two-line wrapper: the text is in the module
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(p))), lib.group(1)) if lib else ""
+        if os.path.isfile(lib):
+            with open(lib, errors="replace") as f:
+                doc = ast.get_docstring(ast.parse(f.read()))
+            if doc:
+                return " ".join(l.strip() for l in doc.splitlines() if l.strip())
+        return " ".join(head)
+    out = run([sys.executable, p, "-h"], stdin="")[1].splitlines()
+    if out and out[0].startswith("usage:"):                 # argparse prints its usage block first: skip it
+        out = out[out.index("") + 1:] if "" in out else out
+    return " ".join(l.strip() for l in out if l.strip())
+
+
+def commands(argv):
+    js, words = "--json" in argv, [w.lower() for w in argv if w != "--json"]
+    found = []
+    for d in ("runkit/bin", "labfarm/bin", "framediff/bin", "revfacts/bin", "ringtrace", "metalportkit/bin"):
+        full = os.path.join(ROOT, "tools", d)
+        for n in sorted(os.listdir(full)):
+            p = os.path.join(full, n)
+            if not os.path.isfile(p) or not (os.access(p, os.X_OK) or n.endswith(".py")) or n.endswith((".sh", ".pyc", ".toml", ".md")):
+                continue
+            text = about_of(p)
+            has = lambda w, s: re.search(r"(\b|_)" + re.escape(w), s.lower())
+            hit = sum(1 for w in words if has(w, n + " " + text))
+            named = sum(1 for w in words if has(w, n))
+            if not words or hit:
+                about = re.match(re.escape(n.replace(".py", "")) + r"(?:\.py)?: (.+?)(?:\. |\.$|  |$)", text)
+                found.append((-hit, -named, n, p, (about.group(1) if about else text).replace(n + ": ", "", 1)[:200]))
+    found.sort(key=lambda x: x[:3])
+    if js:
+        print(json.dumps({"format": "mpk.commands", "version": 1, "words": words, "commands": [
+            {"name": n, "about": a, "path": p, "matched_words": -h} for h, _, n, p, a in found]}))
+    else:
+        for h, _, n, p, a in found:
+            print("%-22s %s" % (n, a))
+    return mpk_exit.OK if found else mpk_exit.NEGATIVE
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -215,6 +267,8 @@ def main(argv):
     if argv[0] == "--version" or argv[0] == "version":
         print("metalportkit " + VERSION)
         return 0
+    if argv[0] == "commands":
+        return commands(argv[1:])
     if argv[0] == "doctor":
         return doctor(argv[1:])
     sys.stderr.write("metalportkit: unknown command %s (try --help)\n" % argv[0])

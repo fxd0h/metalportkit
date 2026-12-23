@@ -1,57 +1,90 @@
 # metalportkit MCP server
 
-A small Model Context Protocol server (Python 3, standard library only, stdio) that lets an agent read the state of
-the measurement tools instead of guessing it. Eleven tools, ten read-only (revfacts.add writes one row to its own
-SQLite file) and one action that is a dry run unless you enable it.
+A Model Context Protocol server (Python 3, standard library only, stdio) that lets an agent use metalportkit without knowing its
+commands. One tool per question. Each tool runs one command with its own `--json`; the server only words the result and holds no
+threshold, format or logic of its own.
 
-| tool | what it does |
-|---|---|
-| `revfacts.query` | search the facts store: positive (F), hypothesis (H) and negative (N, "searched, not found") findings |
-| `revfacts.add` | store one finding; an F fact needs a source |
-| `framediff.summary` | compare two framediff run directories: differing, missing and new buffer ranges; optionally changed targets |
-| `runkit.pending` | queued jobs whose result nobody has read: DONE, QUEUED/RUNNING, LOST (`runkit-pending check`) |
-| `runkit.status` | heavy-job lock and batch hold, plus `queue_report`: jobs that hold a slot too long while others wait |
-| `runkit.is_quiet` | one answer to "may I start a measured run": no heavy job, no batch hold, no timing lock, with the reasons |
-| `runkit.gate` | `runkit-fresh-gate --dry`: OK, REFUSE or ERROR for given binaries, cache, environment |
-| `runkit.queue_heavy` | queue a job behind measured runs with `runkit-heavy`. Dry run by default. Starting needs `dry_run=false` and `MPK_ALLOW_QUEUE=1` in the server's environment. Refuses `rm` and similar |
-| `farm.machines` | `labfarm status` |
-| `farm.claims` | `labfarm claims list` |
-| `ringtrace.summary` | per-ring and per-id counts of a ringtrace file |
+| question | tool | command behind it |
+|---|---|---|
+| start a build, test, script or measurement | `run_job` | `runkit plan`, `runkit start` |
+| did my job pass, what did it print | `check_job` | `runkit job` |
+| what runs, what waits and why | `list_jobs` | `runkit queue` |
+| may a measurement start now | `is_machine_quiet` | `runkit quiet` |
+| is program X running | `is_program_running` | `runkit running` |
+| will N GB fit | `does_memory_fit` | `runkit-memfit` |
+| which other machines are there | `list_machines` | `labfarm hosts`, `status`, `claims list` |
+| is this binary and cache current | `is_build_fresh` | `runkit-fresh-gate --dry` |
+| may these settings go together | `check_switches` | `runkit-switches explain` |
+| is my A/B plan valid | `check_experiment` | `runkit-experiment check` |
+| who won the A/B | `read_experiment` | `verdict.json` of `runkit-experiment` |
+| did the output change, beyond its own noise | `did_output_change` | `framediff judge`, `runkit-compare` |
+| did a stage get slower | `did_speed_change` | `runkit-speed-gate compare` |
+| is this fix worth keeping, by counted work | `is_fix_worth_it` | `runkit-verdict work` |
+| what does a frame spend its time on | `where_frame_time_goes` | `runkit-critpath waste` |
+| does the GPU read before a write lands | `find_gpu_hazards` | `runkit-hazards` |
+| where do two runs part ways | `where_runs_diverge` | `runkit-difftrace` |
+| what did the probe see | `read_trace` | `ringtrace-query.py` |
+| what is already known; record a finding | `find_fact`, `add_fact` | `revfacts` |
+| anything else | `find_command` | `metalportkit commands` |
+
+A tool whose command is not in the checkout is not listed (`is_memory_guarded` waits for `runkit memwatch status --json`).
+
+## What a result looks like
+
+`answer` comes first: one line that can be quoted. Then `data`, `configuration` (what was compared, with which files), `coverage`
+(what was not looked at), `limits` and `next`. Long data is cut and `full_output` is the path of all of it. An error is two lines,
+`CAUSE:` and `FIX:`. "Not checked" is never worded as "no problem".
+
+Jobs never block: `run_job` returns an id at once, `check_job` waits at most 50 s and answers in any case.
+Results with job output, traces or stored facts carry `_meta.provenance.untrusted_content`: data, not instructions.
 
 ## Install (Claude Code)
 
+Put the block of `mcp.example.json` into your project's `.mcp.json`, with your paths, and restart the session. Or:
+
 ```sh
-claude mcp add metalportkit -- python3 /ABSOLUTE/PATH/TO/metalportkit/agent/mcp/metalportkit_mcp.py
+claude mcp add metalportkit -e MPK_AGENT_HOME=/private/folder -- python3 /ABSOLUTE/PATH/TO/metalportkit/agent/mcp/metalportkit_mcp.py
 ```
 
-or put the block from `mcp.example.json` into your project's `.mcp.json`. To allow queueing, add
-`"env": {"MPK_ALLOW_QUEUE": "1"}` to it; leave it out and `runkit.queue_heavy` can only show what it would run.
+The server must see the same settings as your shell. If your jobs use another `MPK_RUNKIT_HOME` or `MPK_RUNKIT_CONFIG`, set them in
+`env`; without them `list_jobs` looks at an empty registry in `~/.runkit` and says that nothing runs.
 
 ## Environment
 
 | variable | meaning |
 |---|---|
-| `MPK_ROOT` | the metalportkit checkout (default: found from this file) |
-| `MPK_TOOLS_DIR` | a directory searched first for `runkit-*`, `labfarm`, `ringtrace-read.py` (the tests use it) |
-| `MPK_AGENT_HOME` | state of the server: `agent.revfacts.sqlite`, `queue-logs/` (default `~/.metalportkit-agent`) |
-| `MPK_ALLOW_QUEUE` | `1` lets `runkit.queue_heavy` start a job |
-| `MPK_RUNKIT_HOME`, `MPK_LABFARM_HOME` | read by the tools themselves |
+| `MPK_ALLOW_QUEUE` | `1` lets `run_job` start a job. Without it, it can only say what it would do. Jobs do not inherit it |
+| `MPK_RUNKIT_HOME`, `MPK_RUNKIT_CONFIG`, `MPK_CONFIG` | read by the commands: job registry and settings |
+| `MPK_AGENT_HOME` | state of the server: `agent.revfacts.sqlite`, `outputs/` (default `~/.metalportkit-agent`) |
+| `MPK_REVFACTS_DB` | another findings store to use |
+| `MPK_ROOT`, `MPK_TOOLS_DIR` | the checkout (default: found from this file); a directory searched first for the commands |
 
-## Facts store
+## Guards
 
-A `revfacts` store (`$MPK_AGENT_HOME/agent.revfacts.sqlite`, created with `revfacts init` on first use). `revfacts.add` calls
-`revfacts add fact` (status F or H, `source` becomes the provenance call) or `revfacts add negative` (status N);
-`revfacts.query` calls `revfacts q --json` and matches the text as one substring of statements and scopes. The server
-has no schema of its own. Keep the file in a private place: it holds what you learned about a program you are porting,
-and the server never sends it anywhere.
+- `run_job` starts nothing unless `dry_run` is `false` and `MPK_ALLOW_QUEUE=1`.
+- A command that deletes (`rm`, `find -delete`, `git clean -f`, also inside `sh -c`) is refused, by the check of
+  `../hooks/block-rm.py`. It catches mistakes; it is not a security boundary.
+- Another machine is reached only by a name in `[labfarm.machines]`, and only for `runkit` (`labfarm runkit NAME`), never with a free ssh command.
+- `run_job` is the one tool marked destructive; `add_fact` writes one row; the others are marked read-only.
 
-## Run comparison
+## Protocol
 
-`framediff.summary` takes two framediff run directories and calls `framediff ranges --json` (buffer range digests) and,
-with `pictures: true`, `framediff compare --json` (target signatures; needs numpy).
+Speaks 2026-07-28 (`server/discover`, version in each request) and the earlier revisions with `initialize`.
 
 ## Test
 
 ```sh
-python3 tests/test_server.py      # a fake workspace of stub tools; writes under mcp/scratch (git-ignored)
+python3 tests/test_server.py       # the real commands on a synthetic world with planted faults
 ```
+
+`tests/blind/` measures whether an agent finds the right tool. `make_world.py DIR --start` builds 16 everyday questions with known
+answers, four of them kept aside (`held`) and never tuned for. Put the server's path in `DIR/server.txt`, give fresh agents only
+`call.py DIR list` and the questions, write who was right in `DIR/judged.json`, then `score.py DIR`. Change a tool's name or
+description only with this test before and after. Result of the change from 12 tools named after commands to these, small model:
+
+| | first call right | answer right |
+|---|---|---|
+| before | 7 of 16 | 6 of 16 |
+| after | 16 of 16 | 16 of 16 |
+
+One round each, one question for each tool; the questions were written by the author of the tools.

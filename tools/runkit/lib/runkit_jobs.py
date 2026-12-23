@@ -1241,7 +1241,7 @@ if __name__ == "__main__":
 
 
 # ----------------------------------------------------------------------------------------------- running
-RUNNING_USAGE = """runkit running --name NAME [--args REGEX] [--quiet]
+RUNNING_USAGE = """runkit running --name NAME [--args REGEX] [--quiet | --json]
   Is a program running? Matches the BASENAME OF ARGV[0] exactly (and REGEX against the rest of its arguments), so a
   shell, an agent or a script whose command line merely CONTAINS the text never matches (the `pgrep -f` trap).
   Exit 0 = running (pids on stdout unless --quiet), 1 = not running, 2 = usage."""
@@ -1272,10 +1272,12 @@ def running_pids(name, args_re=None, table=None):
 
 def cmd_running(argv):
     name = args_re = None
-    quiet = False
+    quiet = as_json = False
     i = 0
     while i < len(argv):
         a = argv[i]
+        if a == "--json":
+            as_json = True; i += 1; continue
         if a == "--name" and i + 1 < len(argv):
             name = argv[i + 1]; i += 2; continue
         if a == "--args" and i + 1 < len(argv):
@@ -1288,6 +1290,9 @@ def cmd_running(argv):
         sys.stdout.write(RUNNING_USAGE + "\n")
         return 2
     pids = running_pids(name, args_re)
+    if as_json:
+        print(json.dumps({"format": "runkit.running", "version": 1, "name": name, "args": args_re or "", "running": bool(pids), "pids": pids}))
+        return 0 if pids else 1
     if pids and not quiet:
         sys.stdout.write(" ".join(str(p) for p in pids) + "\n")
     return 0 if pids else 1

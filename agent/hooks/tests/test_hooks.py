@@ -40,7 +40,7 @@ class T(unittest.TestCase):
             os.rename(p, p + ".off.%d" % len(os.listdir(WS)))
 
     def test_block_rm(self):
-        for c in ["rm -rf build", "sudo rm x", "cd a && rm -f b", "nice -n 19 rm x", "find . -name '*.o' -delete", "find . -exec rm {} +",
+        for c in ["rm -rf build", "sudo bash -lc 'rm x'", "sudo rm x", "cd a && rm -f b", "nice -n 19 rm x", "find . -name '*.o' -delete", "find . -exec rm {} +",
                   "bash -c 'cd a; rm x'", "ls | xargs rm", "git clean -fd", "FOO=1 rm x", "/bin/rm x"]:
             rc, _, err = hook("block-rm.py", c)
             self.assertEqual(rc, 2, c)

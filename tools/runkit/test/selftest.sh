@@ -308,6 +308,9 @@ if want switch; then
   echo "$inv" | grep -q '^NO-READER *APP_F'; ok "switches: inventory flags a ledger name that is not in the code at all" $?
   echo "$inv" | grep -q '^ok *APP_A readers=1'; ok "switches: inventory counts a reader" $?
   eq "switches: inventory exit 1 when anything is off" $rc 1
+  out=$("$B/runkit-switches" explain APP_A=0 APP_B=1 APP_NOPE=1); eq "switches explain: conflict and unknown = exit 1" $? 1
+  echo "$out" | grep -q '"conflict": true' && echo "$out" | grep -q '"unknown": \["APP_NOPE"\]'; ok "switches explain: names both in JSON" $?
+  "$B/runkit-switches" explain APP_A=1 APP_B=1 | grep -q '"conflict": false'; ok "switches explain: no conflict is said" $?
   "$B/runkit-switches" status APP_B | grep -q 'note=y'; ok "switches: status prints the row" $?
   # registry v2 + the experiment engine: their own suite (test/test_experiment.py, one line per test there)
   py=$(command -v python3); out=$(MPK_TEST_DIR=$T "$py" "$ROOT/test/test_experiment.py" 2>&1); rc=$?
@@ -828,6 +831,7 @@ if want lint || want doctor; then
   "$T/rr/fakeapp" run >/dev/null & fp=$!; sleep 0.5
   "$R" running --name fakeapp --args ' run( |$)' --quiet; eq "running: real fakeapp run is found" $? 0
   bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3
+  "$R" running --name fakeapp --json | grep -q '"running": false'; ok "running --json" $?
   "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
   "$R" running >/dev/null; eq "running: no --name is usage (2)" $? 2
@@ -882,7 +886,7 @@ if want selftests17; then
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=388
+DECLARED=392
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi

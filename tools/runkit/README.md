@@ -302,6 +302,15 @@ runkit doctor --scripts ~/work/scripts                  # lint your scripts for 
 
 `runkit wait` is the only way to wait: do not write `while pgrep -f ...; do sleep; done` (the lint says so).
 
+**Questions with one answer** (read only, `--json` for programs; the MCP server uses these):
+
+```sh
+runkit quiet                    # may a measured run start now, else every reason. Exit 0 yes, 1 no
+runkit queue                    # what runs, what waits and behind which job, what is lost, what ended in the last hour
+runkit job ID --wait 20 --tail 30   # state, exit code and last output lines of one job; exit 3: no such job
+runkit plan --for auto|timing|gpu|cpu -- CMD   # the class and slots for CMD, and why; starts nothing
+```
+
 **Queue report.** One job can stop a queue while looking healthy: a single thread at full CPU is never idle. So the queue reports
 a job that has held the lock or a slot for `hold_min` while a job behind it has waited `wait_min`: minutes held, cores really used
 (CPU time over 1 s), last output, class, who waits and for how long, and the queued exclusive job when one closes the queue to
@@ -315,8 +324,8 @@ runkit wait --report            # ends at the first report: wakes up a script or
 ```
 
 `[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s).
-Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `runkit.status` has it
-in `queue_report`. Last output is seen in the `--out` file or in stdout/stderr when they are files; through a terminal or a pipe it
+Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `list_jobs` has it
+in `holders_too_long`. Last output is seen in the `--out` file or in stdout/stderr when they are files; through a terminal or a pipe it
 is "not visible". It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
 another machine run it there (`runkit-ssh HOST runkit jobs --report`).
 
