@@ -759,17 +759,6 @@ if want drain; then
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
 fi
 
-if want relaunch; then
-  # a caller that goes away (a dropped connection) must not lose the queued job
-  export MPK_RUNKIT_HEAVY_POLL=0.2
-  "$R" start -- sleep 3 >/dev/null; sleep 0.5; rm -f "$T/gone-ran"
-  python3 -c 'import os,subprocess,sys
-r,w=os.pipe(); os.close(r)
-subprocess.run(sys.argv[1:], stdout=w, stderr=w)' "$B/runkit-heavy" -- touch "$T/gone-ran"
-  [ -e "$T/gone-ran" ]; ok "a queued job whose caller's pipe is closed waits and runs" $?
-  unset MPK_RUNKIT_HEAVY_POLL
-fi
-
 if want prio; then
   # priority: a low-priority waiter queued first must not take the slot before a high-priority one
   export MPK_RUNKIT_HEAVY_POLL=0.2
@@ -884,6 +873,14 @@ if want build; then
 fi
 
 if want relaunch; then
+  # a caller that goes away (a dropped connection) must not lose the queued job
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  "$R" start -- sleep 3 >/dev/null; sleep 0.5; rm -f "$T/gone-ran"
+  python3 -c 'import os,subprocess,sys
+r,w=os.pipe(); os.close(r)
+subprocess.run(sys.argv[1:], stdout=w, stderr=w)' "$B/runkit-heavy" -- touch "$T/gone-ran"
+  [ -e "$T/gone-ran" ]; ok "a queued job whose caller's pipe is closed waits and runs" $?
+  unset MPK_RUNKIT_HEAVY_POLL
   W=$T/relaunch-cwd; mkdir -p "$W"
   out=$(cd "$W" && RELAUNCH_PROBE="v a l ue" OTHER_PROBE=2 "$R" start -- bash -c 'echo "$RELAUNCH_PROBE|$OTHER_PROBE|$PWD" '"> $T/relaunch.out"); JR=$(jid "$out")
   "$R" wait --job "$JR" --timeout 20 >/dev/null; cp "$T/relaunch.out" "$T/relaunch.first"; rm -f "$T/relaunch.out"
