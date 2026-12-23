@@ -635,11 +635,12 @@ int main(int argc, char **argv)
             fclose(sy_out); fwrite(text, 1, len, stdout);
             return r;
         }
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave]] [--zero-unmapped] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave] [--steady MS]] [--zero-unmapped] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
         NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
         int timing = 0, n = 20, oracle = 0, interleave = 0, repeat = 1;
+        double steady = 0;
         for (int i = 2; i < argc; i++) {
             if ((!strcmp(argv[i], "--msl") || !strcmp(argv[i], "--lib")) && i + 1 < argc) {
                 NSNumber *is_lib = @(!strcmp(argv[i], "--lib"));
@@ -651,6 +652,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--json") && i + 1 < argc) json = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--time")) timing = 1;
+            else if (!strcmp(argv[i], "--steady") && i + 1 < argc) steady = atof(argv[++i]);
             else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = MAX(1, atoi(argv[++i]));
             else if (!strcmp(argv[i], "--zero-unmapped")) zero_unmapped = 1;
             else if (!strcmp(argv[i], "--relocate-data")) relocate_data_v = 1;
@@ -735,15 +737,21 @@ int main(int argc, char **argv)
             NSMutableArray<NSString *> *order = [NSMutableArray new];   // the timed runs as they happened
             // One block per variant, or all variants in turn; two warm-up rounds either way.
             NSUInteger blocks = mixed ? 1 : ps.count;
+            // --steady: the inputs are put back once and not before every run (--repeat already runs copies over each other's output), so no uploads
+            // and no pauses lie between the runs, and each starts behind a filler of about that many ms, the same work for all.
+            NSMutableArray<NSNumber *> *fills = [NSMutableArray new];
+            if (steady > 0) { m4_fill_open(); reset(); m4_steady = steady; m4_fill_size(); }
             for (NSUInteger bl = 0; bl < blocks; bl++)
                 for (int k = 0; k < n + 2; k++)
                     for (NSUInteger w = mixed ? 0 : bl; w < (mixed ? ps.count : bl + 1); w++) {
-                        reset();
+                        if (!(steady > 0)) reset();
                         double t = run(ps[w]);
                         if (k < 2) continue;
+                        if (steady > 0) [fills addObject:@(m4_fill_us)];
                         [us[w] addObject:@(t)];
                         [order addObject:names[w]];
                     }
+            m4_steady = 0;
             // ratios first: median() sorts its argument, which would break the pairing by round
             NSMutableArray<NSNumber *> *ratio = [NSMutableArray new];
             for (NSUInteger w = 0; w < ps.count; w++) {
@@ -755,11 +763,12 @@ int main(int argc, char **argv)
             NSMutableDictionary *tm = [NSMutableDictionary new];
             for (NSUInteger w = 0; w < ps.count; w++) {
                 NSMutableArray *v = [us[w] mutableCopy];
-                NSMutableDictionary *row = [@{ @"n": @(n), @"median_us": @(median(v, 0.5)), @"p10_us": @(median(v, 0.1)), @"p90_us": @(median(v, 0.9)) } mutableCopy];
+                NSMutableDictionary *row = [@{ @"n": @(n), @"median_us": @(median(v, 0.5)), @"p10_us": @(median(v, 0.1)), @"p90_us": @(median(v, 0.9)), @"us": us[w] } mutableCopy];
                 if (mixed && w) row[@"ratio_to_reference"] = ratio[w];
                 tm[names[w]] = row;
             }
             rep[@"time"] = tm;
+            if (steady > 0) rep[@"steady"] = @{ @"asked_ms": @(steady), @"filler_groups": @(m4_fill_groups), @"filler_p10_us": @(median(fills, 0.1)), @"filler_median_us": @(median(fills, 0.5)), @"filler_p90_us": @(median(fills, 0.9)) };
             if (mixed) rep[@"time_order"] = [order subarrayWithRange:NSMakeRange(0, MIN(order.count, 2 * ps.count))];
         }
         rep[@"queue"] = @{ @"api": @"MTL4", @"class": NSStringFromClass([(id)queue class]), @"commits": @(m4_commits), @"feedback": @(m4_feedbacks) };

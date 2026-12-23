@@ -39,7 +39,10 @@ A candidate is MSL source (`--msl`) or a compiled library (`--lib`); without `--
 the captured one, or its only function. Both options repeat. With more than one candidate, or with `--interleave`, the timing runs
 one of each in turn (A B C A B C...), so that a clock change lands on every variant, and reports the median per-round ratio to the
 captured program. `--repeat K` times K overlapping copies of the dispatch in one encoder (a dispatch of a few groups is too short
-to time alone); outputs are still compared after a single one. `candidates` in the report has one comparison per candidate (`candidate` stays the first).
+to time alone); outputs are still compared after a single one. `--steady MS` starts every timed run
+behind MS ms of plain arithmetic in the same command buffer, outside the timestamps, and puts the inputs back once instead of before
+every run: after a pause the GPU's clock is low, and a dispatch of 0.3 ms measures the ramp. The report has every sample (`us`).
+`candidates` in the report has one comparison per candidate (`candidate` stays the first).
 Buffers are compared as f32 words, textures per channel (f32/f16 formats in ulp, others in bytes).
 
 ## Metal 4 only

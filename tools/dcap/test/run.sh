@@ -111,6 +111,8 @@ print(("PASS" if "time_order" not in json.load(open(w + "/time.json")) else "FAI
 PY
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --interleave --json "$work/inter2.json" >/dev/null; check $? 0 "--interleave with one candidate"
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --repeat 64 --json "$work/repeat.json" >/dev/null; check $? 0 "--repeat, outputs equal"
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 6 --repeat 64 --steady 2 --json "$work/steady.json" >/dev/null; check $? 0 "--steady, outputs equal"
+python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); s=r['steady']; t=r['time']; assert 1000 < s['filler_median_us'] < 8000, s; assert all(len(t[k]['us'])==6 and min(t[k]['us']) < 1000 for k in ('reference','candidate')), t" "$work/steady.json"; check $? 0 "--steady: the filler takes about what was asked and is not in the times"
 python3 - "$work/inter2.json" "$work/repeat.json" <<'PY'; check $? 0 "--repeat 64 dispatches 64 at a time in the timed rounds only"
 import json, sys
 one, many = (json.load(open(p)) for p in sys.argv[1:])

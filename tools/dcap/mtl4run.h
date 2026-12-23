@@ -19,6 +19,7 @@
 #import <objc/runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 static id<MTLDevice> dev;
 static id<MTL4CommandQueue> queue;
@@ -89,7 +90,7 @@ static void m4_open(void)
     m4_table = [dev newArgumentTableWithDescriptor:td error:&e];
     if (!m4_table) m4_die("argument table", e);
     MTL4CounterHeapDescriptor *hd = [MTL4CounterHeapDescriptor new];
-    hd.type = MTL4CounterHeapTypeTimestamp; hd.count = 2;
+    hd.type = MTL4CounterHeapTypeTimestamp; hd.count = 3;
     m4_stamps = [dev newCounterHeapWithDescriptor:hd error:&e];
     if (!m4_stamps) m4_die("counter heap", e);
     m4_began = [NSDate date].timeIntervalSince1970;
@@ -114,6 +115,40 @@ static void m4_open(void)
     m4_no_mark = strtoul(getenv("DCAP_TEST_NO_MARK") ?: "0", NULL, 10);
 }
 
+// m4_steady > 0: every m4_run of `m4_what` "the dispatch" starts with that many ms of plain arithmetic in the same command buffer, before the first
+// timestamp: after a pause the GPU's clock is low and rises during the first milliseconds, and a dispatch of 0.3 ms measures the ramp.
+static double m4_steady;
+static id<MTLComputePipelineState> m4_fill;
+static unsigned m4_fill_groups = 256;
+static double m4_fill_us;                    // the last filler by its own timestamps
+static void m4_fill_open(void)
+{
+    NSError *e = nil;
+    id<MTLLibrary> l = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void dcap_fill(device uint *w [[buffer(0)]], uint i [[thread_position_in_grid]]) { float x = float(i & 1023) * 1e-3f + 0.5f;\n"
+        "  for (uint k = 0; k < 4096; k++) x = fma(x, 0.9999f, 0.0001f * float(k & 7)); if (x == 12345.0f) w[128] = 1; }" options:nil error:&e];
+    m4_fill = l ? [dev newComputePipelineStateWithFunction:[l newFunctionWithName:@"dcap_fill"] error:&e] : nil;
+    if (!m4_fill) m4_die("the filler's kernel", e);
+}
+
+static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeCommandEncoder>));
+// The filler's size, found under its own load and then left alone: every timed run gets the same work before it. Four rounds of 11 runs, each
+// round corrected by its median: on a busy GPU a single run can say anything, longer by another program's slice or shorter by a late first stamp.
+// Never more than 20,000 groups, some 16 ms on an M5 Max.
+static int m4_by_size(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+static void m4_fill_size(void)
+{
+    const char *was = m4_what;
+    m4_what = "the dispatch";
+    for (int k = 0; k < 4; k++) {
+        double v[11];
+        for (int i = 0; i < 11; i++) { m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) { (void)c; }); v[i] = m4_fill_us; }
+        qsort(v, 11, sizeof *v, m4_by_size);
+        m4_fill_groups = (unsigned)MIN(20000.0, MAX(1.0, m4_fill_groups * MIN(16.0, m4_steady * 1e3 / v[5])));
+    }
+    m4_what = was;
+}
+
 static id<MTLResidencySet> m4_resident(NSArray *allocations)
 {
     MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
@@ -130,10 +165,20 @@ static id<MTLResidencySet> m4_resident(NSArray *allocations)
 static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeCommandEncoder>))
 {
     [m4_alloc reset];
-    [m4_stamps invalidateCounterRange:NSMakeRange(0, 2)];
+    [m4_stamps invalidateCounterRange:NSMakeRange(0, 3)];
+    int fill = m4_steady > 0 && !strcmp(m4_what, "the dispatch");
     id<MTL4CommandBuffer> cb = [dev newCommandBuffer];
     [cb beginCommandBufferWithAllocator:m4_alloc];
     if (extra) [cb useResidencySet:extra];
+    if (fill) {
+        [cb writeTimestampIntoHeap:m4_stamps atIndex:2];
+        id<MTL4ComputeCommandEncoder> f = [cb computeCommandEncoder];
+        [f barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
+        [f setArgumentTable:m4_end_table];
+        [f setComputePipelineState:m4_fill];
+        [f dispatchThreadgroups:MTLSizeMake(m4_fill_groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [f endEncoding];
+    }
     [cb writeTimestampIntoHeap:m4_stamps atIndex:0];
     id<MTL4ComputeCommandEncoder> c = [cb computeCommandEncoder];
     [c barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
@@ -169,10 +214,14 @@ static double m4_run(id<MTLResidencySet> extra, void (^body)(id<MTL4ComputeComma
         exit(M4_EX_RESTART);
     }
     m4_feedback_us = fb_us;
-    NSData *d = [m4_stamps resolveCounterRange:NSMakeRange(0, 2)];
+    NSData *d = [m4_stamps resolveCounterRange:NSMakeRange(0, fill ? 3 : 2)];
     if (d.length < 2 * sizeof(MTL4TimestampHeapEntry)) m4_die("timestamps not resolved", nil);
     const MTL4TimestampHeapEntry *t = d.bytes;
-    if (!t[0].timestamp || t[1].timestamp <= t[0].timestamp) m4_die("timestamps are empty or not in order", nil);
+    if (!t[0].timestamp || t[1].timestamp < t[0].timestamp || (!fill && t[1].timestamp == t[0].timestamp)) m4_die("timestamps are empty or not in order", nil);
+    if (fill) {
+        if (d.length < 3 * sizeof *t || !t[2].timestamp || t[0].timestamp <= t[2].timestamp) m4_die("the filler's timestamps are empty or not in order", nil);
+        m4_fill_us = (double)(t[0].timestamp - t[2].timestamp) * 1e6 / (double)m4_hz;
+    }
     return (double)(t[1].timestamp - t[0].timestamp) * 1e6 / (double)m4_hz;
 }
 
