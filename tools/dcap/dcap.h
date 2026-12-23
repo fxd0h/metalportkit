@@ -3,7 +3,7 @@
 // their entries or root pointers name, every texture a heap entry names, with all its levels and slices, the samplers),
 // copied on the GPU timeline right BEFORE the dispatch, and the same buffers and writable textures right AFTER it.
 // The replayer (dcap-replay.m) loads a bundle, runs the pipeline again and compares with the captured outputs.
-// Header only, Objective-C with ARC. Generic: no project names, paths or hashes; the caller passes them.
+// Header only (this file and static-samplers.h), Objective-C with ARC. Generic: no project names, paths or hashes; the caller passes them.
 //
 // Binding model assumed (MSC default): buffer 0 = resource heap (24-byte entries {gpu address, texture resource id,
 // metadata}), buffer 1 = sampler heap (entries {sampler resource id, 0, lod bias}), buffer 2 = top-level argument buffer
@@ -13,7 +13,10 @@
 //   dcap_init(spec, out_dir, cap_mb)            once, before resources are made; spec grammar: README.md
 //   dcap_note_object(obj)                      for every buffer/texture handed out (only when dcap_armed_v)
 //   dcap_note_sampler(rid, fields[13])         for every sampler state (only when dcap_armed_v)
+//   dcap_note_source(handle, id)  the source program of the pipeline (goes into the manifest; a replay checks candidates by it)
 //   dcap_note_pipeline(handle, dxil, len, ir)  for every compute pipeline (only when dcap_armed_v)
+//   dcap_note_static_samplers(handle, offset, count)   where the program's table of static samplers is named in the top-level
+//                                              arguments; not needed when `ir` is a converter's file (its reflection says it)
 //   dcap_forget(handle)                        when a pipeline handle is released
 //   dcap_present()                             once per presented frame
 //   DcapJob *j = dcap_match(pipeline handle)   per dispatch, only when dcap_armed_v; nil = not this one
@@ -33,6 +36,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "static-samplers.h"
 
 #define DCAP_MAX_GROUPS 16
 #define DCAP_MAX_TOKENS 512
@@ -57,6 +61,7 @@ static long long dcap_cap_bytes;
 static _Atomic long dcap_frame_v;
 static _Atomic int dcap_pending, dcap_written;
 static os_unfair_lock dcap_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber *, NSString *> *dcap_sources;     // pipeline handle -> the backend's name of the program it was made from
 static NSMutableDictionary<NSNumber *, NSDictionary *> *dcap_pipes;   // pipeline handle -> {group, fnv, dxil, ir}
 static NSMapTable<NSNumber *, id<MTLTexture>> *dcap_textures;          // resource id -> texture (weak)
 static NSMapTable<NSNumber *, id<MTLBuffer>> *dcap_buffers;            // gpu address -> buffer (weak)
@@ -115,7 +120,7 @@ static int dcap_init(const char *spec, const char *dir, long long cap_mb)
     if (!dcap_ngroups) return 0;
     snprintf(dcap_dir, sizeof dcap_dir, "%s", dir && *dir ? dir : ".");
     dcap_cap_bytes = (cap_mb > 0 ? cap_mb : 24576) << 20;
-    dcap_pipes = [NSMutableDictionary new];
+    dcap_pipes = [NSMutableDictionary new]; dcap_sources = [NSMutableDictionary new];
     dcap_textures = [NSMapTable strongToWeakObjectsMapTable];
     dcap_buffers = [NSMapTable strongToWeakObjectsMapTable];
     dcap_samplers = [NSMutableDictionary new];
@@ -192,16 +197,36 @@ static void dcap_note_pipeline_ex(uint64_t handle, const void *dxil, size_t len,
 }
 
 // For a program that has no DXIL (tests, other front ends): `key` stands for the DXIL in the group match.
+// Which program of the source a pipeline was made from (a hash of the title's own bytes, say). The hash of the converted code changes with every version
+// of the translator, and a label can name a whole family; this is what a replay holds a candidate against.
+static void dcap_note_source(uint64_t handle, const char *source)
+{
+    if (!dcap_armed_v || !handle || !source || !*source) return;
+    NSString *s = [NSString stringWithUTF8String:source];
+    os_unfair_lock_lock(&dcap_lock);
+    dcap_sources[@(handle)] = s;
+    os_unfair_lock_unlock(&dcap_lock);
+}
 static void dcap_note_pipeline(uint64_t handle, const void *dxil, size_t len, NSString *ir)
 {
     dcap_note_pipeline_ex(handle, dxil, len, ir, nil);
+}
+
+static NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *dcap_statics;   // pipeline handle -> offset, count
+static void dcap_note_static_samplers(uint64_t handle, long offset, long count)
+{
+    if (!dcap_armed_v || !handle || count <= 0) return;
+    os_unfair_lock_lock(&dcap_lock);
+    if (!dcap_statics) dcap_statics = [NSMutableDictionary new];
+    dcap_statics[@(handle)] = @[@(offset), @(count)];
+    os_unfair_lock_unlock(&dcap_lock);
 }
 
 static void dcap_forget(uint64_t handle)
 {
     if (!dcap_armed_v) return;
     os_unfair_lock_lock(&dcap_lock);
-    [dcap_pipes removeObjectForKey:@(handle)];
+    [dcap_pipes removeObjectForKey:@(handle)]; [dcap_sources removeObjectForKey:@(handle)];
     os_unfair_lock_unlock(&dcap_lock);
 }
 
@@ -273,7 +298,7 @@ static NSUInteger dcap_slices(id<MTLTexture> t)
 @property(strong) NSMutableArray<DcapBuf *> *bufs;
 @property(strong) NSMutableArray<DcapTex *> *texs;
 @property(strong) NSMutableDictionary *samplers, *unmapped;
-@property NSInteger heap_index, sampler_index;
+@property NSInteger heap_index, sampler_index, static_at, static_n;
 @property uint64_t stage_bytes;
 @property double t0;
 @property(strong) id staging;              // Metal 4: the residency set of the copies
@@ -300,7 +325,14 @@ static DcapJob *dcap_match(uint64_t pipeline)
     j.label = [NSString stringWithUTF8String:G->label];
     j.fnv = d[@"fnv"]; j.dxil = d[@"dxil"]; j.ir = d[@"ir"]; j.entry = d[@"entry"];
     j.pipeline = pipeline;
-    j.heap_index = j.sampler_index = -1;
+    j.heap_index = j.sampler_index = j.static_at = -1;
+    os_unfair_lock_lock(&dcap_lock);
+    NSArray<NSNumber *> *st = dcap_statics[@(pipeline)];
+    os_unfair_lock_unlock(&dcap_lock);
+    long sa = -1, sn = 0;
+    if (st) { sa = st[0].longValue; sn = st[1].longValue; }
+    else if (j.ir.length && ![j.ir hasSuffix:@".metal"]) dcap_static_layout([NSData dataWithContentsOfFile:j.ir], &sa, &sn);
+    j.static_at = sa; j.static_n = sn;
     j.t0 = dcap_now();
     atomic_fetch_add(&dcap_pending, 1);
     fprintf(stderr, "dcap: capturing %s dispatch %ld (pipeline fnv %s) at present %ld\n", G->label, n, j.fnv.UTF8String, j.frame);
@@ -419,7 +451,6 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
             if (f1) {
                 id<MTLTexture> t = [tex_known objectForKey:@(f1)];
                 if (t) dcap_add_tex(j, tindex, bindex, t);
-                else if (smp_known[@(f1)]) j.samplers[@(f1)] = smp_known[@(f1)];
                 else { un_f1++; if (un_ex.count < 8) [un_ex addObject:[NSString stringWithFormat:@"heap[%llu].f1=0x%llx", k, f1]]; }
             }
         }
@@ -468,8 +499,22 @@ static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers,
             }
         }
     }
+    // The static samplers: a table behind a root pointer, in no heap. A sampler that the caller never described is counted and named.
+    long un_st = 0;
+    if (j.static_at >= 0 && (size_t)j.static_at + 8 <= tlab_len) {
+        uint64_t v; memcpy(&v, (const uint8_t *)tlab + j.static_at, 8);
+        long i = v ? dcap_find(r, nr, v) : -1;
+        const uint8_t *t = i >= 0 && r[i].b.storageMode != MTLStorageModePrivate ? (const uint8_t *)r[i].b.contents + (v - r[i].gpu) : NULL;
+        if (!t || r[i].gpu + r[i].len - v < 24ull * (uint64_t)j.static_n) { un_st = j.static_n; [un_ex addObject:[NSString stringWithFormat:@"root+%ld=0x%llx (static samplers)", (long)j.static_at, v]]; }
+        else for (long k = 0; k < j.static_n; k++) {
+            uint64_t s; memcpy(&s, t + 24 * k, 8);
+            if (smp_known[@(s)]) j.samplers[@(s)] = smp_known[@(s)];
+            else { un_st++; [un_ex addObject:[NSString stringWithFormat:@"static sampler %ld=0x%llx", k, s]]; }
+        }
+        if (un_st) fprintf(stderr, "dcap: %s: %ld of %ld static samplers are not described: the replay will need the program's root signature\n", j.label.UTF8String, un_st, (long)j.static_n);
+    }
     free(r);
-    j.unmapped = [@{ @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"data_buffers": @(data_bufs),
+    j.unmapped = [@{ @"static_samplers": @(un_st), @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"data_buffers": @(data_bufs),
                      @"examples": un_ex } mutableCopy];
 
     // Staging: sizes first, against the cap (before + after).
@@ -581,6 +626,10 @@ static void dcap_write(DcapJob *j, NSString *dir)
     m[@"format"] = @"dcap"; m[@"version"] = @1;
     m[@"label"] = j.label; m[@"nth"] = @(j.nth); m[@"present"] = @(j.frame); m[@"fnv"] = j.fnv;
     NSMutableDictionary *pipe = [@{ @"handle": [NSString stringWithFormat:@"0x%llx", j.pipeline], @"entry": j.entry ?: @"" } mutableCopy];
+    os_unfair_lock_lock(&dcap_lock);
+    NSString *source = dcap_sources[@(j.pipeline)];
+    os_unfair_lock_unlock(&dcap_lock);
+    if (source) pipe[@"source"] = source;
     if (j.dxil.length) { [j.dxil writeToFile:[dir stringByAppendingPathComponent:@"pipeline.dxil"] atomically:NO]; pipe[@"dxil"] = @"pipeline.dxil"; }
     if (j.ir.length) {
         NSString *ext = [j.ir hasSuffix:@".metal"] ? @"pipeline.metal" : @"pipeline.ir";
@@ -602,6 +651,7 @@ static void dcap_write(DcapJob *j, NSString *dir)
         disp[@"groups"] = g;
         disp[@"indirect"] = @YES;
     } else disp[@"groups"] = @[@[@(j.gx), @(j.gy), @(j.gz)]];
+    if (j.static_at >= 0) disp[@"static_samplers"] = @{ @"root": @(j.static_at), @"count": @(j.static_n) };
     m[@"dispatch"] = disp;
 
     static uint8_t zero[DCAP_ZERO_CHUNK];

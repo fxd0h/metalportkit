@@ -28,13 +28,13 @@ static float sy_ch(const uint8_t *p, size_t j, int half) { return half ? (float)
 
 static int synthetic(int argc, char **argv)
 {
-    int tx = 8, ty = 4, gx = 1, gy = 1, K = 1, N = 20, seed = 1, serial = 0, bk = 1, ud = 8, w = SY_W, h = SY_W, half = 0, m = 0, special = 0;
+    int tx = 8, ty = 4, tz = 1, gx = 1, gy = 1, K = 1, N = 20, seed = 1, serial = 0, bk = 1, ud = 8, w = SY_W, h = SY_W, half = 0, m = 0, special = 0;
     const char *dump = NULL; char *spec[32];
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : ""; char f[16] = ""; int ok = 1;
         if (!strcmp(a, "--serial")) { serial = 1; continue; }
         if (a[0] != '-') { if (m == 32 || !strchr(a, '=')) { fprintf(stderr, "dcap-replay: error: bad program %s\n", a); return 1; } spec[m++] = argv[i]; continue; }
-        if (!strcmp(a, "--threads")) ok = sscanf(v, "%d,%d", &tx, &ty) == 2;
+        if (!strcmp(a, "--threads")) ok = sscanf(v, "%d,%d,%d", &tx, &ty, &tz) >= 2 && tz > 0;
         else if (!strcmp(a, "--groups")) ok = sscanf(v, "%d,%d", &gx, &gy) == 2;
         else if (!strcmp(a, "--repeat")) ok = (K = atoi(v)) > 0;
         else if (!strcmp(a, "--n")) ok = sscanf(v, "%d", &N) == 1 && N >= 0 && N <= 256;
@@ -94,7 +94,7 @@ static int synthetic(int argc, char **argv)
             m4_bind(c, p, heap.gpuAddress, sh.gpuAddress, top.gpuAddress);
             for (int i = 0; i < k; i++) {
                 if (serial && i) m4_order(c);
-                if (!j) [c dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(tx, ty, 1)];
+                if (!j) [c dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(tx, ty, tz)];
                 else if (j < 0) [c dispatchThreadgroups:MTLSizeMake(gx / -j, 1, 1) threadsPerThreadgroup:MTLSizeMake(-32 * j, 1, 1)];
                 else [c dispatchThreads:MTLSizeMake(gx * 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32 * j, 1, 1)];
                 m4_dispatches++;
