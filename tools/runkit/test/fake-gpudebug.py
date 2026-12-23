@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for gpudebug(1) for the `runkit-gpucap profile` test: synthetic answers in the shape of the real tool's
---json output. FAKE_PROFILE: none (the trace has no profile: one is collected), embedded, unsupported."""
+--json output. MPK_FAKE_PROFILE: none (the trace has no profile: one is collected), embedded, unsupported."""
 import json
 import os
 import sys
@@ -18,14 +18,14 @@ def main(a):
     if "-t" in a:
         print("Session 7 created.\n" + json.dumps({"summary": "synthetic"}))
         return 0
-    mode = os.environ.get("FAKE_PROFILE", "none")
-    state = os.path.join(os.environ["FAKE_STATE"], "loaded")
+    mode = os.environ.get("MPK_FAKE_PROFILE", "none")
+    state = os.path.join(os.environ["MPK_FAKE_STATE"], "loaded")
     for cmd in sys.stdin.read().splitlines():
         loaded = os.path.exists(state)
         if cmd == "profile":
             ans = {"sessions": 1 if mode == "embedded" else 0, "state": "loaded" if loaded else "not_loaded"}
         elif cmd in ("profile load", "profile run") or cmd.startswith("profile run "):
-            open(os.path.join(os.environ["FAKE_STATE"], "cmds"), "a").write(cmd + "\n")
+            open(os.path.join(os.environ["MPK_FAKE_STATE"], "cmds"), "a").write(cmd + "\n")
             if mode == "unsupported":
                 ans = "error: profiling needs a newer GPU"
             else:

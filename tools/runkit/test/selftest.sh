@@ -840,7 +840,7 @@ fi
 if want gpuprof; then
   P=$T/gpuprof; mkdir -p "$P/a" "$P/b" "$P/c"
   printf '#!/bin/sh\nexec python3 "%s/test/fake-gpudebug.py" "$@"\n' "$ROOT" > "$P/gpudebug"; chmod +x "$P/gpudebug"
-  gp() { FAKE_STATE=$1 MPK_GPUDEBUG=$P/gpudebug "$B/runkit-gpucap" profile "$P/x.gputrace" --out "$1/out" "${@:2}" 2>&1; }
+  gp() { MPK_FAKE_STATE=$1 MPK_GPUDEBUG=$P/gpudebug "$B/runkit-gpucap" profile "$P/x.gputrace" --out "$1/out" "${@:2}" 2>&1; }
   col() { awk -F'\t' -v s="$2" -v c="$3" 'NR==1{for(i=1;i<=NF;i++)h[$i]=i; next} $1==s{print $h[c]}' "$1/out/shaders.tsv"; }
   gp "$P/a" > "$P/a.txt"; eq "gpucap profile: exit 0" $? 0
   eq "gpucap profile: a trace without a profile gets one collected" "$(cat "$P/a/cmds")" "profile run"
@@ -849,8 +849,8 @@ if want gpuprof; then
   eq "gpucap profile: an absent figure is empty, not 0" "[$(col "$P/a" vert0 cost_pct)][$(col "$P/a" vert0 spilled_bytes)]" "[][]"
   eq "gpucap profile: a figure without a column of its own is kept" "$(col "$P/a" frag0 Wait)" "4"
   grep -q 'shaders=3 cost_pct_sum=91.8 with_spill=1' "$P/a.txt"; ok "gpucap profile: summary line" $?
-  FAKE_PROFILE=embedded gp "$P/b" >/dev/null; eq "gpucap profile: an embedded profile is loaded, not replayed" "$(cat "$P/b/cmds")" "profile load"
-  FAKE_PROFILE=unsupported gp "$P/c" >/dev/null; eq "gpucap profile: no profile is exit 3" $? 3
+  MPK_FAKE_PROFILE=embedded gp "$P/b" >/dev/null; eq "gpucap profile: an embedded profile is loaded, not replayed" "$(cat "$P/b/cmds")" "profile load"
+  MPK_FAKE_PROFILE=unsupported gp "$P/c" >/dev/null; eq "gpucap profile: no profile is exit 3" $? 3
   [ ! -e "$P/c/out/shaders.tsv" ]; ok "gpucap profile: no profile writes no table" $?
 fi
 
