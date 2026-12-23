@@ -391,16 +391,19 @@ static id<MTLComputePipelineState> reference(void)
 }
 
 // One run: the dispatch alone in a command buffer. Returns GPU microseconds.
+// `times`: the whole dispatch that often in one encoder, with nothing between the copies, as many small dispatches of one
+// pass overlap. For timing a dispatch too short to time; every copy writes the same values.
+static int times = 1;
 static double run(id<MTLComputePipelineState> p)
 {
     return m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) {
         long hi = [M[@"dispatch"][@"heap"] longValue], si = [M[@"dispatch"][@"sampler_heap"] longValue];
         m4_bind(c, p, hi >= 0 ? B[hi].b.gpuAddress : 0, si >= 0 ? B[si].b.gpuAddress : 0, tlab.gpuAddress);
         int any = 0;
-        for (NSArray *g in groups) {
+        for (int k = 0; k < times; k++) for (NSArray *g in groups) {
             MTLSize s = MTLSizeMake([g[0] unsignedLongValue], [g[1] unsignedLongValue], [g[2] unsignedLongValue]);
             if (!s.width || !s.height || !s.depth) continue;
-            if (any++) m4_order(c);
+            if (any++ && times == 1) m4_order(c);
             [c dispatchThreadgroups:s threadsPerThreadgroup:threads];
             m4_dispatches++;
         }
@@ -574,11 +577,11 @@ int main(int argc, char **argv)
 {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "--synthetic")) { m4_open(); return synthetic(argc, argv); }
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--interleave]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--repeat K] [--interleave]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
         NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
-        int timing = 0, n = 20, oracle = 0, interleave = 0;
+        int timing = 0, n = 20, oracle = 0, interleave = 0, repeat = 1;
         for (int i = 2; i < argc; i++) {
             if ((!strcmp(argv[i], "--msl") || !strcmp(argv[i], "--lib")) && i + 1 < argc) {
                 NSNumber *is_lib = @(!strcmp(argv[i], "--lib"));
@@ -590,6 +593,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--json") && i + 1 < argc) json = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--n") && i + 1 < argc) n = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--time")) timing = 1;
+            else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = MAX(1, atoi(argv[++i]));
             else if (!strcmp(argv[i], "--relocate-data")) relocate_data_v = 1;
             else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--gfx10-oracle")) oracle = 1;
@@ -654,6 +658,9 @@ int main(int argc, char **argv)
         drop(r1);
         // 3. timing. Names: reference, candidate, candidate2, ...
         if (timing) {
+            if (repeat > 1 && groups.count > 1) die("%s", @"--repeat needs a bundle of one dispatch");
+            times = repeat;
+            rep[@"repeat"] = @(repeat);
             NSMutableArray<NSString *> *names = [NSMutableArray arrayWithObject:@"reference"];
             NSMutableArray<id<MTLComputePipelineState>> *ps = [NSMutableArray arrayWithObject:ref];
             for (NSUInteger k = 0; k < cands.count; k++) {

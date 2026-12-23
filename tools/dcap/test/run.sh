@@ -93,6 +93,12 @@ print(("PASS" if [c["equal"] for c in r["candidates"]] == [True, False] else "FA
 print(("PASS" if "time_order" not in json.load(open(w + "/time.json")) else "FAIL") + " one candidate without --interleave is timed as before")
 PY
 $R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --interleave --json "$work/inter2.json" >/dev/null; check $? 0 "--interleave with one candidate"
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --repeat 64 --json "$work/repeat.json" >/dev/null; check $? 0 "--repeat, outputs equal"
+python3 - "$work/inter2.json" "$work/repeat.json" <<'PY'; check $? 0 "--repeat 64 dispatches 64 at a time in the timed rounds only"
+import json, sys
+one, many = (json.load(open(p)) for p in sys.argv[1:])
+sys.exit(not (one["repeat"] == 1 and many["repeat"] == 64 and many["queue"]["commits"] == one["queue"]["commits"] and many["time"]["reference"]["n"] == 2))
+PY
 python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); print(('PASS' if r['time_order']==['reference','candidate']*2 else 'FAIL')+' --interleave order is A B A B')" "$work/inter2.json"
 # A metallib as candidate (needs the Metal toolchain to build one).
 if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcrun metal -o "$work/ulp.metallib" "$here/candidate-ulp.metal" 2>/dev/null; then
