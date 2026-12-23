@@ -74,5 +74,5 @@ then interleaved times. Exit 2 if an output differs. The branches taken are not 
 `tools/dcap/test/run.sh WORK_DIR` (needs a Metal GPU): direct and indirect capture of a synthetic program between work
 that changes its inputs and clobbers its outputs; MATCH; positive controls (tampered input -> MISMATCH, 1-ulp candidate
 -> ulp 1); timing n=20.
-`tools/dcap/test/fault.sh WORK_DIR` makes a real GPU fault (a kernel that reads an address no buffer holds): it can restart the GPU of the whole machine, so
-run it alone.
+`tools/dcap/test/fault.sh WORK_DIR` makes a real GPU fault (a copy into a depth-stencil texture that is not resident) and checks that it is
+reported as a restart. It restarts the GPU of the whole machine, so run it alone.

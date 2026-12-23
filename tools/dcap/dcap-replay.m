@@ -132,9 +132,10 @@ static MTLBlitOption plane_opt(MTLPixelFormat f, NSUInteger plane)
     return MTLBlitOptionNone;
 }
 
-static void run_blit(id<MTLBuffer> staging, void (^body)(id<MTL4ComputeCommandEncoder>))
+// The texture too: load() uploads before the residency set of everything is on the queue, and a copy to a texture that is not resident is a fault.
+static void run_blit(id<MTLBuffer> staging, id<MTLTexture> t, void (^body)(id<MTL4ComputeCommandEncoder>))
 {
-    m4_run(m4_resident(@[staging]), body);
+    m4_run(m4_resident(@[staging, t]), body);
 }
 
 // Uploads `which` (@"before" or @"after") data of root texture i.
@@ -152,7 +153,7 @@ static void tex_upload(long i, NSString *which)
                  [s[@"level"] description].UTF8String, [s[@"slice"] description].UTF8String, [s[@"plane"] description].UTF8String,
                  [s[@"w"] description].UTF8String, [s[@"h"] description].UTF8String, [s[@"d"] description].UTF8String);
         m4_what = what;
-        run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
+        run_blit(st, T[i].t, ^(id<MTL4ComputeCommandEncoder> b) {
             [b copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:[s[@"bytes_per_row"] unsignedLongValue]
                 sourceBytesPerImage:[s[@"bytes_per_image"] unsignedLongValue]
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
@@ -167,7 +168,7 @@ static NSData *tex_read(long i, NSDictionary *s)
 {
     NSUInteger n = [s[@"bytes_per_image"] unsignedLongValue] * [s[@"d"] unsignedLongValue];
     id<MTLBuffer> st = [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
-    run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
+    run_blit(st, T[i].t, ^(id<MTL4ComputeCommandEncoder> b) {
         [b copyFromTexture:T[i].t sourceSlice:[s[@"slice"] unsignedLongValue] sourceLevel:[s[@"level"] unsignedLongValue]
               sourceOrigin:MTLOriginMake(0, 0, 0)
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
