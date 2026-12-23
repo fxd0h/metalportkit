@@ -69,7 +69,7 @@ Heap entries and root pointers of a capture that name nothing in it would be add
 
     OUT/dcap-replay --synthetic a=A.metallib b=B.metallib --threads 8,4 --groups 80,45 --repeat 8 --n 24 --seed 58
 
-Compiled programs of the converter's binding model on made-up inputs (`synthetic-inputs.h` lists the options): the output of each against the first,
+Compiled programs of the converter's binding model on made-up inputs (`synthetic-inputs.h` lists the options; `--threads` takes X,Y or X,Y,Z): the output of each against the first,
 then interleaved times. Exit 2 if an output differs. The branches taken are not the captured program's: check that the seed enters the loops.
 
 ## Test

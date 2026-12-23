@@ -86,7 +86,7 @@ static uint64_t reloc(uint64_t a, int *ok)
 typedef struct { uint32_t buf; uint64_t off, old, val; } dpatch;
 static dpatch *P; static uint64_t nP, capP;
 static int relocate_data_v;
-static NSString *dump_dir;   // --dump DIR: the reference's written texture subresources (raw, as captured)
+static NSString *dump_dir;   // --dump DIR: the reference's written texture subresources (raw, as captured), and each candidate's that differ from them (.candN)
 static void patch_apply(void)
 {
     for (uint64_t k = 0; k < nP; k++) memcpy((uint8_t *)B[P[k].buf].b.contents + P[k].off, &P[k].val, 8);
@@ -713,6 +713,12 @@ int main(int argc, char **argv)
             int ceq;
             NSMutableDictionary *r = [compare(c, &r1, &ceq) mutableCopy];
             if (!ceq) rc = 2;
+            if (dump_dir) for (NSUInteger q = 0; q < c.tex.count; q++) {   // what differs from the captured program's
+                NSArray *t = c.tex[q]; NSDictionary *sub = t[1];
+                if ([t[2] isEqual:r1.tex[q][2]]) continue;
+                [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.cand%lu",
+                                   t[0], sub[@"level"], sub[@"slice"], sub[@"plane"], (unsigned long)k + 1]] atomically:NO];
+            }
             drop(c);
             if (k == 0) rep[@"candidate"] = [r copy];
             r[@"file"] = [variants[k][@"path"] lastPathComponent];

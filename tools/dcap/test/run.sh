@@ -164,6 +164,13 @@ if xcrun metal -o "$work/syn.metallib" "$here/synthetic-inputs.metal" 2>/dev/nul
     $R --synthetic a="$work/syn.metallib" b="$work/syn-wrong.metallib" --groups 4,4 --n 0 --texture $tx > "$work/syn-wrong.txt"; check $? 2 "synthetic $tx: injected wrong output -> exit 2"
     check "$(sed -n 's/^out	b .*texels_differ=\([0-9]*\)	buffer_bytes_differ=\([0-9]*\).*/\1 \2/p' "$work/syn-wrong.txt" | awk '{print $1, ($2>0)}')" "1 1" "synthetic $tx: exactly the wrong texel and its buffer word"
   done
+  # --threads X,Y,Z: the second layer of threads writes texels of its own, so 512 only when the third number reaches the dispatch.
+  xcrun metal -DDEPTH=1 -o "$work/syn-z.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
+  for z in 1:256 2:512; do
+    $R --synthetic a="$work/syn-z.metallib" --groups 4,4 --n 0 --threads 4,4,${z%:*} > "$work/syn-z.txt"
+    check "$(sed -n 's/^out	a .*texels_written=\([0-9]*\).*/\1/p' "$work/syn-z.txt")" ${z#*:} "synthetic: --threads 4,4,${z%:*} writes ${z#*:} texels"
+  done
+  $R --synthetic a="$work/syn.metallib" --groups 4,4 --n 0 --threads 8,4,0 >/dev/null 2>&1 && zrc=0 || zrc=1; check $zrc 1 "synthetic: --threads with a depth of 0 is refused"
   # --special reaches a NaN test: a build that may assume "no NaN" differs with it, and only with it.
   xcrun metal -fno-fast-math -DNANTEST=1 -o "$work/nan-keep.metallib" "$here/synthetic-inputs.metal" 2>/dev/null && xcrun metal -ffast-math -DNANTEST=1 -o "$work/nan-drop.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
   $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 >/dev/null; check $? 0 "NaN test removed, plain inputs -> equal"
