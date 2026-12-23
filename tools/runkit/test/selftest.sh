@@ -417,7 +417,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want silent || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -574,36 +574,80 @@ if want idle; then
   eq "a job that keeps writing output is not idle" $? 0
 fi
 
-if want silent; then
+if want queue; then
   export MPK_RUNKIT_HEAVY_POLL=0.2
-  Si=$T/silent; mkdir -p "$Si"; : > "$Si/w.err"
-  # a CPU-bound job with no output: never idle, but silent
-  out=$("$R" start --class check --slots 1 --silent-min 0.03 --idle-min 0.03 -- bash -c 'while :; do :; done'); JS=$(jid "$out"); sleep 4
-  "$R" jobs | grep "$JS" | grep -q 'SILENT: holds its slot, silent for'; ok "silent: jobs reports a busy job that says nothing" $?
-  eq "silent: the same job is not idle (CPU counts as activity)" "$(jf "$JS" idle)" ""
+  Q=$T/queue; mkdir -p "$Q"
+  # the rule on injected records: a job of one thread held 13 min, four jobs behind it, one of them exclusive
+  cat > "$Q/rule.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import runkit_jobs as J
+T = 10000.0
+def rec(i, state, cls, held=0, waited=0, excl=False, **kw):
+    r = dict(id=i, cmd=["job-" + i], name="", exclusive=excl, queued_at=T - waited, started_at=T - held, pid=1,
+             output_visible=True, output_at=None, **{"class": cls})
+    r.update(kw)
+    return r, state
+holder = rec("h", "running", "build", held=780)
+behind = [rec("w1", "queued", "build", waited=600), rec("x", "queued", "measured", waited=500, excl=True),
+          rec("w2", "queued", "check", waited=300), rec("w3", "queued", "build", waited=200)]
+run = lambda recs: J.queue_report(recs, T, 360.0, 120.0)
+what = sys.argv[2]
+r = run([holder] + behind)
+if what == "alone":
+    print(len(run([holder])))
+elif what == "short":
+    print(len(run([rec("h", "running", "build", held=200)] + behind)))
+elif what == "fresh":
+    print(len(run([holder, rec("w", "queued", "build", waited=30)])))
+elif what == "case":
+    print(len(r), r[0]["id"], int(r[0]["held_s"]), r[0]["class"], ",".join(q["id"] for q in r[0]["waiting"]), r[0]["blocking_exclusive"])
+elif what == "class":
+    other = [rec("w", "queued", "check", waited=600)]
+    print(len(run([holder] + other)), len(run([rec("h", "running", "heavy", held=780, excl=True)] + other)))
+elif what == "again":
+    said = {}
+    print(*[len(J.due(r, said, t, 900.0)) for t in (T, T + 60, T + 899, T + 900)])
+elif what == "off":
+    print(len(J.queue_report([holder] + behind, T, 0.0, 120.0)))
+elif what == "line":
+    r[0]["cores"] = 0.97
+    print(J.report_line(r[0]))
+PY
+  qr() { python3 -I "$Q/rule.py" "$ROOT" "$1"; }
+  eq "queue: held long with nobody waiting is not reported" "$(qr alone)" 0
+  eq "queue: a short hold is not reported" "$(qr short)" 0
+  eq "queue: a job that has only just queued does not count as waiting" "$(qr fresh)" 0
+  eq "queue: the case: one report, all four waiters, the exclusive one named" "$(qr case)" "1 h 780 build w1,x,w2,w3 x"
+  eq "queue: another class waits behind an exclusive holder, not behind a slot holder" "$(qr class)" "0 1"
+  eq "queue: said once, then again only after the interval" "$(qr again)" "1 0 0 1"
+  eq "queue: hold_min 0 turns it off" "$(qr off)" 0
+  qr line | grep -q 'QUEUE job h (job-h) class=build has held its slot 13 min, cores=0.97, no output since it started; 4 waiting: .*x (class=measured exclusive) 8.3 min.*exclusive job x is queued'; ok "queue: the line says time, cores, output, waiters and the exclusive job" $?
+  # real jobs, short limits
+  export MPK_RUNKIT_JOBS_HOLD_MIN=0.03 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 MPK_RUNKIT_JOBS_WATCH_EVERY=0.3
+  out=$("$R" start --class check --slots 1 -- bash -c 'while :; do :; done'); JS=$(jid "$out"); sleep 3
+  eq "queue: a real job held long with nobody waiting is silent" "$("$R" jobs --report)" ""
+  "$R" wait --report --timeout 1 >/dev/null; eq "queue: wait --report times out with 75 when there is nothing" $? 75
   out=$("$R" start --class check --slots 1 -- true); JW=$(jid "$out")
-  echo "$out" | grep -q "held=\"slot held by job $JS .*silent for"; ok "silent: start of a queued job names the silent holder" $?
-  "$R" jobs | grep "$JW" | grep -q "slot held by job $JS .*silent for"; ok "silent: jobs names the holder on the waiting job's line" $?
-  "$R" wait --job "$JW" --timeout 3 >/dev/null 2>"$Si/w.err"
-  grep -q "slot held by job $JS .*silent for" "$MPK_RUNKIT_HOME/jobs/$JW.log"; ok "silent: the waiting job says who holds the slot" $?
-  grep -q "slot held by job $JS" "$Si/w.err"; ok "silent: runkit wait passes it on to stderr" $?
-  eq "silent: reported only, the holder still runs" "$(jf "$JS" state)" running
+  "$R" wait --report --timeout 20 > "$Q/wait.out"; eq "queue: wait --report ends at the first report" $? 0
+  grep -q "QUEUE job $JS .*cores=[01]\.[0-9]*, no output since it started; 1 waiting: $JW" "$Q/wait.out"; ok "queue: it names the holder, its cores and the waiter" $?
+  awk -F'cores=' '/QUEUE/{split($2,a,","); exit !(a[1]>=0.3)}' "$Q/wait.out"; ok "queue: cores are the CPU really used" $?
+  "$R" jobs | grep -q "QUEUE job $JS "; ok "queue: jobs shows it" $?
+  "$R" jobs | tail -1 | grep -q '^JOBS queued=1 '; ok "queue: the JOBS summary stays the last line" $?
+  "$R" jobs --report --json | python3 -I -c 'import json,sys; x=json.loads(sys.stdin.readline()); sys.exit(0 if x["id"]==sys.argv[1] and x["waiting"][0]["id"]==sys.argv[2] else 1)' "$JS" "$JW"; ok "queue: --report --json" $?
+  "$R" jobs --watch --every 0.2 > "$Q/watch.out" & wp=$!; sleep 4; kill $wp; wait $wp 2>/dev/null
+  eq "queue: watch says it once inside the interval" "$(grep -c "QUEUE job $JS " "$Q/watch.out")" 1
+  eq "queue: the waiting job says it once in its log" "$(grep -c "waiting: QUEUE job $JS " "$MPK_RUNKIT_HOME/jobs/$JW.log")" 1
+  eq "queue: report only, the holder still runs" "$(jf "$JS" state)" running
   killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; "$R" jobs --ack-lost >/dev/null
-  # a job that keeps writing is not silent; 0 turns the report off
-  out=$("$R" start --silent-min 0.04 -- bash -c 'while :; do echo tick; sleep 0.5; done'); JT=$(jid "$out"); sleep 4
-  "$R" jobs | grep "$JT" | grep -q SILENT; [ $? -ne 0 ]; ok "silent: a job that writes is not reported" $?
-  killjob "$JT"; "$R" jobs --ack-lost >/dev/null
-  out=$("$R" start --silent-min 0 -- sleep 20); JZ=$(jid "$out"); sleep 1
-  "$R" jobs | grep "$JZ" | grep -q SILENT; [ $? -ne 0 ]; ok "silent: --silent-min 0 reports nothing" $?
-  killjob "$JZ"; "$R" jobs --ack-lost >/dev/null
-  # foreground runkit-heavy: a file as stdout is watched; a pipe cannot be, and the report says so
-  "$B/runkit-heavy" --silent-min 0.03 --name to-file -- sleep 6 > "$Si/fg.out" 2>&1 & f1=$!; sleep 4
-  "$R" jobs | grep 'sleep 6' | grep -q 'silent for'; ok "silent: runkit-heavy redirected to a file is watched" $?
-  wait $f1
-  ( "$B/runkit-heavy" --silent-min 0.03 -- sleep 6 2>&1 | cat >/dev/null ) & f2=$!; sleep 4
-  "$R" jobs | grep 'sleep 6' | grep -q 'output not visible'; ok "silent: through a pipe the report says the output is not visible" $?
-  wait $f2
-  unset MPK_RUNKIT_HEAVY_POLL
+  # last output: a file is watched, a pipe cannot be
+  "$B/runkit-heavy" --class check --slots 2 -- bash -c 'echo hello; sleep 9' > "$Q/fg.out" 2>&1 & f1=$!
+  ( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1
+  "$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)
+  echo "$out" | grep -q 'echo hello.*last output .* ago'; ok "queue: last output of a job redirected to a file" $?
+  echo "$out" | grep -q 'sleep 9.*output not visible'; ok "queue: through a pipe the report says the output is not visible" $?
+  wait $f1 $f2
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_JOBS_HOLD_MIN MPK_RUNKIT_JOBS_WAIT_MIN MPK_RUNKIT_JOBS_WATCH_EVERY
 fi
 
 if want cap; then
@@ -838,7 +882,7 @@ if want selftests17; then
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=378
+DECLARED=388
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi

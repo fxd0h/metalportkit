@@ -302,13 +302,23 @@ runkit doctor --scripts ~/work/scripts                  # lint your scripts for 
 
 `runkit wait` is the only way to wait: do not write `while pgrep -f ...; do sleep; done` (the lint says so).
 
-**Silent holders.** The idle watchdog cannot catch a job that computes without a word: CPU time counts as activity, and so
-does any sampling wrapper around the job that uses CPU itself. So a second signal is reported: a running job with no output for
-`--silent-min` minutes (default 10, `[jobs] silent_min`, 0 = off) is shown as `SILENT` by `runkit jobs`, and every job waiting
-behind it prints `slot held by job ID (...), silent for N min` (again after each further period; `runkit wait --job` passes it on to
-stderr). It is a report: nothing is killed. Output is seen in the `--out` file (`runkit start` always has one) or in the supervisor's
-stdout and stderr when they are files. A terminal or a pipe cannot be watched from outside, so there the report says how long the job
-has run and that its output is not visible.
+**Queue report.** One job can stop a queue while looking healthy: a single thread at full CPU is never idle. So the queue reports
+a job that has held the lock or a slot for `hold_min` while a job behind it has waited `wait_min`: minutes held, cores really used
+(CPU time over 1 s), last output, class, who waits and for how long, and the queued exclusive job when one closes the queue to
+everything after it.
+
+```sh
+runkit jobs                     # the lines appear above the JOBS summary
+runkit jobs --report [--json]   # only them (for scripts); reads, changes nothing
+runkit jobs --watch             # each report as it appears, again only after again_min
+runkit wait --report            # ends at the first report: wakes up a script or an agent
+```
+
+`[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s).
+Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `runkit.status` has it
+in `queue_report`. Last output is seen in the `--out` file or in stdout/stderr when they are files; through a terminal or a pipe it
+is "not visible". It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
+another machine run it there (`runkit-ssh HOST runkit jobs --report`).
 
 **Return codes.** A job's own status and the tool's are never mixed up: `wait --job` prints
 `JOB id state=finished outcome=failed rc=75 exit=75`; `rc` is what the job returned, empty when it never ran or was killed.
@@ -364,7 +374,7 @@ Only the pieces that stand alone are included, and the self-test is the evidence
 
 ## Tests
 
-`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, silent, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
+`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, queue, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
 throw-away git repository; every fail-closed path of the gate has a seeded failure that must refuse. The number of checks is the selftest's
 last line (`runkit selftest: N passed, 0 failed`); CI prints it, no document repeats it.
 It waits for real timeouts, so it takes about a minute. `tools/test-install-dash.sh` runs the installer's prompt and a dry run under dash with no terminal. It leaves its work directory under `scratch/`.

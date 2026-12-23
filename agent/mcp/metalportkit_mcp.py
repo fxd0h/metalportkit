@@ -182,9 +182,24 @@ def timing_free():
     return None, r  # the tool could not tell (no config, error): unknown, not held
 
 
+def queue_report():
+    """(reports, error) from `runkit jobs --report --json` on this machine."""
+    r = tool_run("runkit", ["jobs", "--report", "--json"])
+    if r["exit"] != 0:
+        return None, r["output"][:300]
+    try:
+        return [json.loads(l) for l in r["output"].splitlines() if l.startswith("{")], None
+    except ValueError as ex:
+        return None, "unreadable report: %s" % ex
+
+
 def runkit_status(a):
     free, r = lock_free()
-    return {"heavy_lock_free": free, "heavy_lock_detail": r["output"], "batch_hold": hold_state()}
+    reports, err = queue_report()
+    out = {"heavy_lock_free": free, "heavy_lock_detail": r["output"], "batch_hold": hold_state(), "queue_report": reports}
+    if err:
+        out["queue_report_error"] = err       # null is "not known", never "nothing to report"
+    return out
 
 
 def runkit_is_quiet(a):
@@ -297,7 +312,7 @@ TOOLS = {
     "framediff.summary": (framediff_summary, "Compare two framediff run directories (`framediff ranges --json`; with pictures=true also `framediff compare --json`, which needs numpy).",
         dict(S(ref={"type": "string"}, cand={"type": "string"}, pictures={"type": "boolean"}), required=["ref", "cand"])),
     "runkit.pending": (runkit_pending, "Queued jobs whose result nobody has read: DONE, QUEUED/RUNNING or LOST.", S()),
-    "runkit.status": (runkit_status, "State of the heavy-job lock and the batch hold file.", S()),
+    "runkit.status": (runkit_status, "State of the heavy-job lock and the batch hold file, and queue_report: each job that has held a slot too long while others wait (minutes, cores used, last output, who waits). Stops nothing.", S()),
     "runkit.is_quiet": (runkit_is_quiet, "Is the machine quiet for a measured run: no heavy job, no batch hold, no timing lock.", S()),
     "runkit.gate": (runkit_gate, "Dry-run the freshness gate: binary has the required fixes, cache has the key, variables are known. Never starts anything.",
         dict(S(bins={"type": "array", "items": {"type": "string"}}, cache={"type": "string"}, env={"type": "string"}, config={"type": "string"}))),

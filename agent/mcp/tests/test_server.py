@@ -9,6 +9,7 @@ REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 STUBS = {
     "runkit-heavy-wait": '#!/bin/sh\n[ -f "$FAKE/heavy-busy" ] && exit 75\nexit 0\n',
+    "runkit": '#!/bin/sh\necho \'{"format": "runkit-queue-report", "id": "j1", "held_s": 780}\'\n',
     "runkit-pending": '#!/bin/sh\necho "job1 DONE"\necho "job2 LOST"\nexit 1\n',
     "runkit-fresh-gate": '#!/bin/sh\necho "args: $*"\n[ -f "$FAKE/gate-refuse" ] && { echo "refuse: stale cache"; exit 78; }\nexit 0\n',
     "runkit-heavy": '#!/bin/sh\necho "heavy ran: $*" > "$FAKE/heavy-ran"\n',
@@ -117,6 +118,8 @@ class T(unittest.TestCase):
         self.flag("heavy-busy", False); self.flag("timing-held", True)
         self.assertFalse(self.s.call("runkit.is_quiet")[1]["quiet"])
         self.flag("timing-held", False)
+        r = self.s.call("runkit.status")[1]
+        self.assertEqual([x["id"] for x in r["queue_report"]], ["j1"])
         r = self.s.call("runkit.pending")[1]
         self.assertEqual(r["exit"], 1); self.assertIn("LOST", r["output"])
         self.assertIn("m1", self.s.call("farm.machines")[1]["output"])

@@ -140,3 +140,9 @@ mutant built after the source had been restored "passed", and it was the unchang
 environment variable: nothing is rebuilt between the two runs, and the program prints a line when it takes the faulty path, which the control
 requires. When the fault has to be compiled in, verify the artefact itself (a marker string that only the mutant has, or a hash that differs
 from the clean build) before the result counts.
+
+## 31. Split a corpus test into parts inside one slot (doc only)
+A test that walks a large corpus on one thread holds its queue slot for as long as one thread needs, while the other cores are free and every
+job behind it waits. Split the cases into parts that run at the same time inside the job's one slot (by index modulo the part count, or by
+file), and check that the parts together ran the same number of cases as before. One such test went from about 26 min to 3 min 24 s with the
+same cases. A part that fails must fail the whole job.
