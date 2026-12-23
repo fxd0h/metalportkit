@@ -32,5 +32,16 @@ rc=0; out=$("${q[@]}" -e lookup_call --after 0x7777 2>&1) || rc=$?
 [ $rc = 4 ] && grep -q "window start #1 missing: VOID" <<<"$out" || fail "--after absent -> exit 4" "$rc $out"
 n=$("${q[@]}" -e lookup_call --after lookup_call --window-s 0 --fields obj 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
 [ "$n" = 1 ] || fail "--window-s 0 keeps only the start" "$n"
-echo "PASS ringtrace-query (describe, where, box, group, agg, nan, frame, csv, after/window)"
+all=$("${q[@]}" -e lookup_call --group caller --agg sum:obj,max:obj 2>/dev/null | sed -n 2p)
+frames=$("${q[@]}" -e lookup_call --group caller --per 0x2 2>&1 >/dev/null | sed -n 's/^# per 0x2: divided by //p')
+[ "${frames:-0}" -gt 1 ] || fail "--per counts the marks" "$frames"
+out=$("${q[@]}" -e lookup_call --group caller --agg sum:obj,max:obj --per 0x2 2>/dev/null | sed -n 2p)
+want=$(awk -v n="$frames" 'BEGIN{OFS="\t"}{print $1, sprintf("%.9g",$2/n), sprintf("%.9g",$3/n), $4}' <<<"$all")
+[ "$out" = "$want" ] || fail "--per divides count and sum, not max" "$out" "$want"
+rc=0; out=$("${q[@]}" -e lookup_call --group caller --per 0x7777 2>&1) || rc=$?
+[ $rc = 4 ] && grep -q VOID <<<"$out" || fail "--per absent -> exit 4" "$rc $out"
+out=$("${q[@]}" -e lookup_call --hex obj --fields obj --where 'obj==10' 2>/dev/null | tail -1)
+[ "$out" = 0xa ] || fail "--hex" "$out"
+if "${q[@]}" -e lookup_call --hex x --limit 1 >/dev/null 2>&1; then fail "--hex on a float is refused"; fi
+echo "PASS ringtrace-query (describe, where, box, group, agg, nan, frame, csv, after/window, per, hex)"
 mv "$d" "$base/discard-rt-query-$$" 2>/dev/null || true
