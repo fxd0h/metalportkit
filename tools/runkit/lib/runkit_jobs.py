@@ -819,7 +819,8 @@ def _execute(job, foreground, pfx, adm, stop):
         if stop["sig"]:
             return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
         why = "" if outer else adm.try_admit()
-        if not job["ready"] or why != (last or ""):
+        # ready = "start may report": an admitted job is ready when it is running, not in the gap before (start said queued)
+        if why and (not job["ready"] or why != (last or "")):
             job.set(ready=True, waiting=str(why), waiting_for=getattr(why, "ids", []), expected_start=getattr(why, "start", None),
                     fix=getattr(why, "fix", ""))
         if getattr(why, "never", False):
@@ -874,7 +875,9 @@ def _execute(job, foreground, pfx, adm, stop):
         keep.started()
         job.set(kept=keep.record())
     watch = Watch(job, p.pid, wired0, light, pfx)
-    job.set(state="running", pid=p.pid, pid_start=sched.start_of(p.pid), pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
+    seen = output_targets(job)
+    job.set(ready=True, state="running", pid=p.pid, pid_start=sched.start_of(p.pid), pgid=pgid, started_at=now(), waiting="",
+            waiting_for=[], expected_start=None, fix="", output_visible=bool(seen), output_at=None)
     grace = float(os.environ.get("MPK_RUNKIT_HEAVY_GRACE", "5"))
     cap = job["cap_s"]
     idle_s = (job["idle_min"] or 0) * 60.0
