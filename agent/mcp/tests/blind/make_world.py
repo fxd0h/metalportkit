@@ -29,17 +29,17 @@ def sh(*argv, **kw):
     return r.stdout.strip()
 
 
-def env_of(w, busy):
+def env_of(w, busy, wired=30000):
     return {"MPK_RUNKIT_HOME": os.path.join(w, "state-busy" if busy else "state-idle"), "MPK_RUNKIT_CONFIG": os.path.join(w, "runkit.toml"),
             "MPK_AGENT_HOME": os.path.join(w, "agent-home"), "MPK_ALLOW_QUEUE": "1", "MPK_CONFIG": os.path.join(w, "runkit.toml"),
-            "MPK_RUNKIT_MEM_FAKE": "memsize_mb=65536 wired_mb=30000 avail_mb=30000 gpu_limit_mb=49152 gpu_inuse_mb=2000"}
+            "MPK_RUNKIT_MEM_FAKE": "memsize_mb=65536 wired_mb=%d avail_mb=%d gpu_limit_mb=49152 gpu_inuse_mb=2000" % (wired, 60000 - wired)}
 
 
 def build(w):
     p = lambda *x: os.path.join(w, *x)
     os.makedirs(w)
     # ---- outputs: pass03 is noise, pass07 and pass19 really changed
-    for run in ("base1", "base2", "base3", "changed"):
+    for run in ("base1", "base2", "base3", "changed", "mine"):
         rows = []
         for i in range(24):
             d = "d%03d" % i
@@ -92,6 +92,7 @@ def build(w):
         git("commit", "-q", "-m", msg)
         shas.append(git("rev-parse", "HEAD"))
     app = put(p("bins", "app-%s" % shas[0][:8], "app"), "#!/bin/sh\necho app\n", 0o755)
+    app2 = put(p("bins", "app-%s" % shas[1][:8], "app"), "#!/bin/sh\necho app\n", 0o755)
     put(p("required-fixes.txt"), "%s fix: clamp the light index\n" % shas[1][:10])
     put(p("app-cache", "keys", "00112233445566aa"), "x")
     put(p("switches.tsv"), "name\tstatus\tconflict_rules\nAPP_FAST_PATH\tCONFIG\tAPP_FAST_PATH=1|APP_SAFE_MODE=1\nAPP_SAFE_MODE\tCONFIG\t-\nAPP_OLD\tDEAD\t-\n")
@@ -137,10 +138,10 @@ poll = 1
     for s, scope, c in (("allocates the staging ring: size in the second argument, returns 0 when full", "function 0x140012340", "F"),
                         ("probably frees the staging ring", "function 0x140012900", "H")):
         sh(sys.executable, rf, "--db", db, "add", "fact", "--json", s, "--scope", scope, "--tool", "agent-kit", "--call", "disassembly", "--confidence", c)
-    env = {k: "busy" if k in ("T01", "T02") else "idle" for k in ("T%02d" % i for i in range(1, 17))}
+    env = {k: "busy" if k in ("T01", "T02") else "idle" for k in ("T%02d" % i for i in range(1, 21))}
     q = json.load(open(os.path.join(HERE, "tasks.json")))
-    fill = lambda s: s.replace("{W}", w).replace("{APP}", app)
-    put(p("tasks.json"), json.dumps([dict(id=t["id"], ask=fill(t["ask"]), env=env_of(w, env[t["id"]] == "busy")) for t in q], indent=1))
+    fill = lambda s: s.replace("{W}", w).replace("{APP}", app).replace("{APP2}", app2)
+    put(p("tasks.json"), json.dumps([dict(id=t["id"], ask=fill(t["ask"]), env=env_of(w, env[t["id"]] == "busy", 56000 if t["id"] == "T17" else 30000)) for t in q], indent=1))
     put(p("answers.json"), json.dumps({t["id"]: dict(right=t["right"], tool=t["tool"], old_tool=t["old_tool"], held=t.get("held", False)) for t in q}, indent=1))
     os.makedirs(p("log"))
     for b in ("state-busy", "state-idle"):
@@ -153,7 +154,9 @@ def start(w):
     sh(sys.executable, rk, "start", "--name", "translate-all", "--class", "measured", "--timeout", LIVE_S, "--", "/bin/sleep", LIVE_S, env=e)
     sh(sys.executable, rk, "start", "--name", "unit-suite", "--class", "check", "--slots", "2", "--timeout", LIVE_S, "--", "/bin/echo", "unit-suite", env=e)
     a = subprocess.Popen(["/bin/bash", "-c", "exec -a blobserver /bin/sleep " + LIVE_S], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    put(os.path.join(w, "live.json"), json.dumps({"blobserver": a.pid}))
+    # not the program: a shell that only has its name in its text
+    b = subprocess.Popen(["/bin/bash", "-c", ": wait until tictactoe run ends; exec -a waiter-of-tictactoe /bin/sleep " + LIVE_S], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    put(os.path.join(w, "live.json"), json.dumps({"blobserver": a.pid, "waiter": b.pid}))
 
 
 def stop(w):

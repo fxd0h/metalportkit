@@ -12,8 +12,6 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import runkit_jobs as J
 
 BIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin")
-BUILDS = {"cargo", "make", "gmake", "ninja", "cmake", "xcodebuild", "swift", "swiftc", "clang", "clang++", "gcc", "g++", "cc", "c++",
-          "rustc", "go", "meson", "bazel", "gradle", "npm", "pnpm", "yarn"}
 
 
 def _tool(name, *args, **kw):
@@ -56,8 +54,16 @@ def brief(r, st, note):
         d["pid"] = r.get("pid")
     if st == "queued":
         d["waits_for"] = note or "nothing: it is about to start"
+        d["waiting_for"], d["fit"] = r.get("waiting_for") or [], bool(r.get("fit"))
+        d["expected_start"] = J.sched.at(r["expected_start"]) if r.get("expected_start") else "unknown"
     elif note:
         d["note"] = note
+    if J.fix_of(r, st):
+        d["fix"] = J.fix_of(r, st)
+    if r.get("reserve"):
+        d["reserved_mb"] = r["reserve"]["mem"] // J.mem.MIB
+    if (r.get("use") or {}).get("peak"):
+        d["peak_mb"] = r["use"]["peak"] // J.mem.MIB
     if st in J.FINAL:
         d.update(outcome=r.get("outcome"), exit_code=r.get("rc"), wrapper_exit=r.get("exit"))
     return d
@@ -81,7 +87,9 @@ def queue():
             out["finished_last_hour"].append(d)
     # a reason such as "a slot job holds the lock" does not say which one: name what can be in the way
     for q in out["queued"]:
-        q["behind"] = [_title(x) for x in out["running"] if q["exclusive"] or x["exclusive"] or x["class"] == q["class"]]
+        ids = q.pop("waiting_for")
+        q["behind"] = [_title(x) for x in out["running"] + out["queued"] if x["id"] in ids] if ids else \
+            [] if q["fit"] else [_title(x) for x in out["running"] if q["exclusive"] or x["exclusive"] or x["class"] == q["class"]]
     out["holders_too_long"] = [J.report_line(x) for x in J.current_report()]
     rc, txt, err = _tool("runkit-pending", "check", "--json")
     try:
@@ -132,28 +140,13 @@ def quiet():
 # ------------------------------------------------------------------ plan
 def plan(cmd, want="auto"):
     out = {"format": "runkit.plan", "version": 1, "command": cmd}
-    name = os.path.basename(cmd[0])
-    text = " ".join(cmd)
+    p = J.sched.profile(J.sched.kind_of(cmd), J.sched.machine())
+    basis = "what this kind of job needed in %d earlier run(s): %s MB" % (p["n"], p["peak_mb"]) if p and p.get("n") else \
+        "first run of this kind: reserves the memory you give (else a careful share) until it is measured"
+    how = "runs alone, when the others have ended" if want == "timing" else "starts when its memory and cores fit beside the jobs that run"
+    out.update(job_for=want, basis=basis, options=["--class", want], how=how, accepts_need=True)
     if want == "auto":
-        kind, basis = "cpu", "nothing says that it is a measurement or uses the GPU"
-    else:
-        kind, basis = want, "asked for"
-    try:
-        import runkit_sched
-        fit = set(runkit_sched.CLASSES)
-    except ImportError:
-        fit = set()
-    if kind in fit:
-        opts, how = ["--class", kind], ("runs alone" if kind == "timing" else "starts when its memory and cores fit beside the others")
-    elif kind == "timing":
-        opts, how = ["--class", "measured"], "runs alone: everything else on this machine waits"
-    else:
-        cls = "gpu" if kind == "gpu" else "build" if name in BUILDS and "test" not in cmd else "test" if re.search(r"\btest|pytest|suite", text) else "check"
-        n = 1 if kind == "gpu" else int(J.conf("plan", "slots", 2))
-        opts, how = ["--class", cls, "--slots", str(n)], "runs beside at most %d other job(s) of class %s, never beside a measured run" % (n - 1, cls)
-    out.update(job_for=kind, basis=basis, options=opts, how=how, accepts_need=kind in fit)
-    if want == "auto":
-        out["note"] = "if you will compare its times, ask for timing; if it uses the GPU, ask for gpu"
+        out["note"] = "if you will compare its times, ask for timing: only that runs alone"
     return out
 
 

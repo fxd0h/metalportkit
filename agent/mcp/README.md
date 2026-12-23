@@ -77,8 +77,8 @@ Speaks 2026-07-28 (`server/discover`, version in each request) and the earlier r
 python3 tests/test_server.py       # the real commands on a synthetic world with planted faults
 ```
 
-`tests/blind/` measures whether an agent finds the right tool. `make_world.py DIR --start` builds 16 everyday questions with known
-answers, four of them kept aside (`held`) and never tuned for. Put the server's path in `DIR/server.txt`, give fresh agents only
+`tests/blind/` measures whether an agent finds the right tool. `make_world.py DIR --start` builds 20 everyday questions with known
+answers, eight of them kept aside (`held`) and never tuned for; four of those (`asked_by`) are questions that agents asked at work. Put the server's path in `DIR/server.txt`, give fresh agents only
 `call.py DIR list` and the questions, write who was right in `DIR/judged.json`, then `score.py DIR`. Change a tool's name or
 description only with this test before and after. Result of the change from 12 tools named after commands to these, small model:
 

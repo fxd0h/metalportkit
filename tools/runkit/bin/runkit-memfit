@@ -31,7 +31,10 @@ def main():
         snap["wired"] = w["wired"] + sum(r["wired"] for r in running)
         snap["gpu_inuse"] = w["gpu"] + sum(r["wired"] for r in running if r["uses_gpu"])
     ok, why, d = m.fits(snap, need)
-    if "--json" in a:
+    if "--json" in a:           # not part of the verdict: wired memory can push other programs out, a queued job does not
+        st = J.sched.settings()
+        _, running, w = J.decision_state(st, note_base=False)
+        d["memory_room_mb"] = J.sched.room(w, running, st)["memory"] // m.MIB
         print(json.dumps(dict(ok=ok, reason=why, **d)))
     else:
         print("RUNKIT-MEMFIT %s: %s" % ("ok" if ok else "REFUSE", why), file=sys.stderr)

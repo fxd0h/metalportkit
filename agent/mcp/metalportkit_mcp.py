@@ -247,18 +247,12 @@ def run_job(a):
         opts += ["--name", str(a["name"])]
     if a.get("timeout_min"):
         opts += ["--timeout", str(int(float(a["timeout_min"]) * 60))]
-    fit = None
     if a.get("need_gb"):
         mb = int(float(a["need_gb"]) * 1024)
-        if plan.get("accepts_need"):
-            opts += ["--need-mb", str(mb)]
-        elif not a.get("machine"):
-            fit = run_json("runkit-memfit", ["--need-mb", str(mb), "--json"], ok=(0, 75))
+        opts += ["--need-mb", str(mb)]
     typed = "runkit start %s -- %s" % (" ".join(shlex.quote(x) for x in opts), " ".join(shlex.quote(x) for x in argv))
     data = {"command": line, "queued_as": plan["job_for"], "because": plan["basis"], "how": plan["how"]}
     conf = {"machine": a.get("machine") or "this machine", "cwd": cwd or (os.getcwd() if not a.get("machine") else "the login directory"), "env": env, "same_as": typed}
-    if fit and not fit["ok"]:
-        raise ToolError("not started: %s GB do not fit now: %s" % (a["need_gb"], fit["reason"]), "list_jobs shows what holds the machine; start it when that ends, or lower need_gb")
     if a.get("dry_run", True) is not False:
         q = runkit(a, ["quiet", "--json"])
         data["in_the_way_now"] = q["reasons"]
@@ -267,15 +261,17 @@ def run_job(a):
     if os.environ.get("MPK_ALLOW_QUEUE") != "1":
         raise ToolError("this server may not start jobs: MPK_ALLOW_QUEUE is not 1 in its environment", "only the user can change that, in the MCP entry of metalportkit. "
                         "Tell the user, or ask them to run: %s" % typed)
-    r = runkit(a, ["start", "--json"] + opts + ["--"] + argv, ok=(0, 6, 7), cwd=cwd, env=dict(env, MPK_ALLOW_QUEUE="") if not a.get("machine") else env,
-               kind={"timing": "timing"}.get(plan["job_for"], "build"))
+    r = runkit(a, ["start", "--json"] + opts + ["--"] + argv, ok=(0, 6, 7, 78), cwd=cwd, env=dict(env, MPK_ALLOW_QUEUE="") if not a.get("machine") else env,
+               kind={"timing": "timing", "gpu": "gpu"}.get(plan["job_for"], "build"))
     st = r["state"]
     data.update(job_id=r["id"], state=st, output=r.get("out"))
     if st == "queued":
         data["waits_for"] = r.get("waiting") or "its turn"
+        data["waiting_for"], t = r.get("waiting_for") or [], r.get("expected_start")
+        data["expected_start"] = time.strftime("%H:%M:%S", time.localtime(t)) if t else "unknown"
     if st == "lost" or r.get("outcome") in ("refused", "exec-failed"):
-        raise ToolError("the job %s did not start: %s" % (r["id"], r.get("reason") or r.get("note")), "check that the command exists and that cwd is right; list_jobs shows the queue")
-    return result("Job %s is %s on %s%s." % (r["id"], st, where(a), ", waiting for: %s" % data["waits_for"] if st == "queued" else ""), data, conf,
+        raise ToolError("the job %s did not start: %s" % (r["id"], r.get("reason") or r.get("note")), r.get("fix") or "check that the command exists and that cwd is right; list_jobs shows the queue")
+    return result("Job %s is %s on %s%s." % (r["id"], st, where(a), ", it waits by itself: %s; expected start %s" % (data["waits_for"], data["expected_start"]) if st == "queued" else ""), data, conf,
                   limits=plan.get("note"), next='check_job {"job_id": "%s"%s} gives its result and output; no sleep loop is needed' % (r["id"], ', "machine": "%s"' % a["machine"] if a.get("machine") else ""))
 
 
@@ -294,11 +290,11 @@ def check_job(a):
         ans = "Job %s (%s) %s after %d s%s." % (jid, nm, "finished well (exit code 0)" if good else "FAILED", d.get("ran_s", 0),
                                               "" if good else ": %s%s" % ("exit code %s" % d["exit_code"] if d.get("exit_code") is not None else d.get("outcome"), "; " + d["note"] if d.get("note") else ""))
         if not good:
-            nxt = "the reason is usually in output_tail; more lines: check_job with lines=200"
+            nxt = d.get("fix") or "the reason is usually in output_tail; more lines: check_job with lines=200"
     elif st == "lost":
         ans, nxt = "Job %s (%s) is LOST: %s." % (jid, nm, d.get("note")), "it will never finish: start it again with run_job"
     elif st == "queued":
-        ans, nxt = "Job %s (%s) has not started: it waits %d s for: %s." % (jid, nm, d["waited_s"], d["waits_for"]), "call check_job again later; list_jobs names what is in front"
+        ans, nxt = "Job %s (%s) has not started: it has waited %d s: %s; expected start %s." % (jid, nm, d["waited_s"], d["waits_for"], d["expected_start"]), "call check_job again later; list_jobs names what is in front"
     else:
         ans, nxt = "Job %s (%s) is still running, %d s so far." % (jid, nm, d.get("ran_s", 0)), "call check_job again (each call waits up to wait_s seconds), or do other work first"
     if d.get("output") and d.get("output_tail") is None:
@@ -366,6 +362,8 @@ def does_memory_fit(a):
     r = run_json("runkit-memfit", ["--need-mb", str(int(gb * 1024)), "--json"], ok=(0, 75))
     room = min(r["system_room_mb"], r["gpu_room_mb"]) / 1024.0
     ans = "%s: %s GB %s now; there is room for %.1f GB." % ("Yes" if r["ok"] else "No", num(gb), "fit" if r["ok"] else "do not fit", max(0, room))
+    if r["ok"] and r["need_mb"] > r["memory_room_mb"]:
+        ans += " But only %.1f GB are free without pushing other programs out: a job started with run_job waits until it is enough." % max(0, r["memory_room_mb"] / 1024.0)
     return result(ans, clean(r), limits="wired (GPU) memory, the kind that cannot be paged out; the machine's safety floor of %.1f GB is already taken off" % (r["floor_mb"] / 1024.0),
                   next=None if r["ok"] else "list_jobs shows what is running; or ask for less")
 
@@ -728,11 +726,11 @@ READ = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, 
 FAR = dict(READ, openWorldHint=True)
 # name: (function, title, description, properties, required, annotations, (command, text it must hold, or a module beside it as lib/X.py, or ""))
 TOOLS = {
-    "run_job": (run_job, "Start a job", "Start any command in the background: a build, a test run, a script, a measurement. It is queued so that it does not disturb measurements or overload the machine, and returns at once with a job id; read the result with check_job. Never deletes. dry_run=true only says what would happen.",
+    "run_job": (run_job, "Start a job", "Start any command in the background: a build, a test run, a script, a measurement. It starts as soon as its memory and cores fit beside the jobs that run, else it waits by itself and says for what. Returns at once with a job id; read the result with check_job. Never deletes. dry_run=true only says what would happen.",
                 {"command": P(STR, "the command as you would type it in a shell"), "dry_run": P(BOOL, "false starts it; true (also when left out) starts nothing"),
-                 "job_for": P(STR, "timing = its times will be compared, so it must run alone; gpu = uses the GPU; cpu = build, test, analysis; auto = cpu unless known better", enum=["auto", "timing", "gpu", "cpu"]),
+                 "job_for": P(STR, "timing = its times will be compared, so it must run alone; anything else: auto (gpu or cpu if you know it)", enum=["auto", "timing", "gpu", "cpu"]),
                  "cwd": P(STR, "directory to run in"), "env": {"type": "object", "additionalProperties": STR, "description": "extra environment variables"}, "name": P(STR, "a short name for the queue"),
-                 "need_gb": P(NUM, "memory it needs, if you know"), "timeout_min": P(NUM, "stop it after this many minutes"), "machine": MACHINE},
+                 "need_gb": P(NUM, "memory it needs at its peak, if you know; used until this kind of job has been measured once"), "timeout_min": P(NUM, "stop it after this many minutes"), "machine": MACHINE},
                 ["command", "dry_run"], {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}, ("runkit", "plan")),
     "check_job": (check_job, "Result of a job", "The state, exit code and last output lines of one job. Waits up to wait_s seconds for it to end, then answers in any case; call again if it still runs.",
                   {"job_id": P(STR, "from run_job or list_jobs"), "wait_s": P(NUM, "0 to %d, default 20" % MAX_WAIT), "lines": P(INT, "output lines, default 40"), "machine": MACHINE}, ["job_id"], FAR, ("runkit", "job ID")),

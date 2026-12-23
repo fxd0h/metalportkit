@@ -46,10 +46,11 @@ class T(unittest.TestCase):
         cls.w = w = os.path.join(SCRATCH, "w-%d-%d" % (os.getpid(), time.time()))
         subprocess.run([sys.executable, MAKE, w, "--start"], check=True, stdout=subprocess.DEVNULL)
         with open(os.path.join(w, "tasks.json")) as f:
-            tasks = {t["id"]: t["env"] for t in json.load(f)}
+            q = json.load(f)
+        tasks, cls.ask = {t["id"]: t["env"] for t in q}, {t["id"]: t["ask"] for t in q}
         cls.env = tasks["T03"]
         cls.idle, cls.busy = Server(cls.env), Server(tasks["T01"])
-        cls.app = os.path.join(w, "bins", os.listdir(os.path.join(w, "bins"))[0], "app")
+        cls.app = next(p for p in (os.path.join(w, "bins", d, "app") for d in os.listdir(os.path.join(w, "bins"))) if p in cls.ask["T07"])
 
     @classmethod
     def tearDownClass(cls):
@@ -151,6 +152,26 @@ class T(unittest.TestCase):
         self.says(self.idle.call("list_jobs"), "ended in the last hour")
         self.assertIn(jid, json.dumps(self.idle.call("list_jobs")["data"]["finished_last_hour"]))
 
+    def test_too_large_waits_and_says_for_what(self):
+        """64 GB machine (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself."""
+        w = self.p("state-fit")
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=w))
+        try:
+            small = [s.call("run_job", command=["/bin/sleep", "8"], dry_run=False, name="small-%d" % i, need_gb=4, job_for="gpu")["data"] for i in (1, 2)]
+            self.assertEqual([x["state"] for x in small], ["running"] * 2, small)
+            r = self.says(s.call("run_job", command="echo large-ran", dry_run=False, name="large", need_gb=20, job_for="gpu"), "waits by itself")
+            large = r["data"]
+            self.assertEqual(large["state"], "queued")
+            self.assertTrue(set(large["waiting_for"]) & {x["job_id"] for x in small}, large)
+            self.says(s.call("list_jobs"), "2 running", "large", "waits behind small-")
+            tiny = s.call("run_job", command="echo tiny", dry_run=False, name="tiny", need_gb=0.1)["data"]
+            self.assertIn(tiny["state"], ("running", "finished"), "a job that fits passes the one that waits")
+            r = s.call("check_job", job_id=large["job_id"], wait_s=45)
+            self.says(r, "finished well")
+            self.assertEqual(r["data"]["output_tail"], ["large-ran"])
+        finally:
+            s.close()
+
     def test_running_job_does_not_block(self):
         jid = self.idle.call("run_job", command=["/bin/sleep", "4"], dry_run=False)["data"]["job_id"]
         t0 = time.time()
@@ -185,7 +206,7 @@ class T(unittest.TestCase):
         jobs = self.p("state-idle", "jobs")
         self.assertNotIn("never-started", "".join(self.read("state-idle", "jobs", f) for f in os.listdir(jobs)) if os.path.isdir(jobs) else "")
         self.assertTrue(before <= set(os.listdir(self.p("state-idle"))))
-        self.fails(self.idle.call("run_job", command="echo big", dry_run=False, need_gb=60), "not started")
+        self.fails(self.idle.call("run_job", command="echo big", dry_run=False, need_gb=60), "did not start", "FIX: ")
 
     def test_job_does_not_inherit_the_permission(self):
         jid = self.idle.call("run_job", command='echo "allow=[$MPK_ALLOW_QUEUE]"', dry_run=False)["data"]["job_id"]
@@ -203,7 +224,8 @@ class T(unittest.TestCase):
         self.assertIn(json.loads(self.read("live.json"))["blobserver"], r["data"]["pids"])          # another world may run one too
         self.says(self.idle.call("is_program_running", name="blobserver-2"), "No, ")
         self.says(self.idle.call("does_memory_fit", need_gb=40), "No: 40 GB", "28.3")
-        self.says(self.idle.call("does_memory_fit", need_gb=20), "Yes: 20 GB")
+        self.says(self.idle.call("does_memory_fit", need_gb=10), "Yes: 10 GB")
+        self.says(self.idle.call("does_memory_fit", need_gb=28.2), "Yes: 28.2 GB", "waits until")
         self.says(self.idle.call("list_machines"), "No other machine")
 
     # ---- before a run
@@ -265,6 +287,10 @@ class T(unittest.TestCase):
         self.says(self.idle.call("is_fix_worth_it", before=b, after=a, output_equal_proof="digests", made_by="build:x"), "Not by the counts")
         self.says(self.idle.call("is_fix_worth_it", before=a, after=b), "Not decided", "Missing")
         self.assertTrue(r["coverage"])
+        up = self.write("instructions\t190\nload\t70\nspill_store\t0\n", "work", "c.tsv")
+        for want, kw in (("POTENTIAL", dict(before=a, after=b, output_equal_proof="d", made_by="experiment:x")), ("TIME-DECIDES", dict(before=a, after=up, output_equal_proof="d", made_by="build:x")),
+                         ("REJECT", dict(before=a, after=b, output_differs_proof="d", made_by="build:x")), ("NOT-ENOUGH-DATA", dict(before=a, after=b))):
+            self.assertEqual(self.idle.call("is_fix_worth_it", **kw)["data"]["verdict"], want)
 
     # ---- causes
     def test_frame(self):
