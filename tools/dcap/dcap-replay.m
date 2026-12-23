@@ -1,4 +1,4 @@
-// dcap-replay: runs a dcap bundle (dcap.h) again on Metal.
+// dcap-replay: runs a dcap bundle (dcap.h) again, on a Metal 4 queue only (mtl4run.h).
 //   dcap-replay BUNDLE                       match: the captured pipeline on the captured inputs == the captured outputs
 //   dcap-replay BUNDLE --msl F [--entry E]   candidate: F's kernel vs the captured pipeline, bit-exact or ulp per channel
 //   dcap-replay BUNDLE --lib F.metallib [--entry E]   candidate from a compiled library (no --entry: the captured
@@ -8,17 +8,17 @@
 //       One candidate: all reference runs, then all candidate runs. --interleave, or more than one candidate: one run
 //       of each in turn (A B A B), with the median of the per-round ratio to the reference.
 //   dcap-replay BUNDLE --gfx10-oracle       not adapted (exit 3, says why)
+//   dcap-replay --synthetic ...              no bundle: compiled programs on made-up inputs (synthetic-inputs.h)
 // --json OUT writes the report as JSON too. Exit: 0 match/equal, 2 mismatch, 1 error, 3 unsupported.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "mtl4run.h"
 
 static NSString *bundle;
 static NSDictionary *M;
-static id<MTLDevice> dev;
-static id<MTLCommandQueue> queue;
 
 static void die(const char *fmt, NSString *s) { fprintf(stderr, "dcap-replay: "); fprintf(stderr, fmt, s.UTF8String); fprintf(stderr, "\n"); exit(1); }
 static uint64_t hex(id v) { return [v isKindOfClass:[NSString class]] ? strtoull([v UTF8String], NULL, 0) : [v unsignedLongLongValue]; }
@@ -120,15 +120,9 @@ static MTLBlitOption plane_opt(MTLPixelFormat f, NSUInteger plane)
     return MTLBlitOptionNone;
 }
 
-static void run_blit(void (^body)(id<MTLBlitCommandEncoder>))
+static void run_blit(id<MTLBuffer> staging, void (^body)(id<MTL4ComputeCommandEncoder>))
 {
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-    body(b);
-    [b endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    if (cb.status != MTLCommandBufferStatusCompleted) die("blit failed: %s", cb.error.localizedDescription);
+    m4_run(m4_resident(@[staging]), body);
 }
 
 // Uploads `which` (@"before" or @"after") data of root texture i.
@@ -141,7 +135,7 @@ static void tex_upload(long i, NSString *which)
         NSData *d = file(f);
         if (!d) continue;
         id<MTLBuffer> st = [dev newBufferWithBytes:d.bytes length:d.length options:MTLResourceStorageModeShared];
-        run_blit(^(id<MTLBlitCommandEncoder> b) {
+        run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
             [b copyFromBuffer:st sourceOffset:0 sourceBytesPerRow:[s[@"bytes_per_row"] unsignedLongValue]
                 sourceBytesPerImage:[s[@"bytes_per_image"] unsignedLongValue]
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
@@ -155,7 +149,7 @@ static NSData *tex_read(long i, NSDictionary *s)
 {
     NSUInteger n = [s[@"bytes_per_image"] unsignedLongValue] * [s[@"d"] unsignedLongValue];
     id<MTLBuffer> st = [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
-    run_blit(^(id<MTLBlitCommandEncoder> b) {
+    run_blit(st, ^(id<MTL4ComputeCommandEncoder> b) {
         [b copyFromTexture:T[i].t sourceSlice:[s[@"slice"] unsignedLongValue] sourceLevel:[s[@"level"] unsignedLongValue]
               sourceOrigin:MTLOriginMake(0, 0, 0)
                 sourceSize:MTLSizeMake([s[@"w"] unsignedLongValue], [s[@"h"] unsignedLongValue], [s[@"d"] unsignedLongValue])
@@ -399,22 +393,18 @@ static id<MTLComputePipelineState> reference(void)
 // One run: the dispatch alone in a command buffer. Returns GPU microseconds.
 static double run(id<MTLComputePipelineState> p)
 {
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLComputeCommandEncoder> c = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
-    [c setComputePipelineState:p];
-    long hi = [M[@"dispatch"][@"heap"] longValue], si = [M[@"dispatch"][@"sampler_heap"] longValue];
-    if (hi >= 0) [c setBuffer:B[hi].b offset:0 atIndex:0];
-    if (si >= 0) [c setBuffer:B[si].b offset:0 atIndex:1];
-    [c setBuffer:tlab offset:0 atIndex:2];
-    for (NSArray *g in groups) {
-        MTLSize s = MTLSizeMake([g[0] unsignedLongValue], [g[1] unsignedLongValue], [g[2] unsignedLongValue]);
-        if (s.width && s.height && s.depth) [c dispatchThreadgroups:s threadsPerThreadgroup:threads];
-    }
-    [c endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    if (cb.status != MTLCommandBufferStatusCompleted) die("dispatch failed: %s", cb.error.localizedDescription);
-    return (cb.GPUEndTime - cb.GPUStartTime) * 1e6;
+    return m4_run(nil, ^(id<MTL4ComputeCommandEncoder> c) {
+        long hi = [M[@"dispatch"][@"heap"] longValue], si = [M[@"dispatch"][@"sampler_heap"] longValue];
+        m4_bind(c, p, hi >= 0 ? B[hi].b.gpuAddress : 0, si >= 0 ? B[si].b.gpuAddress : 0, tlab.gpuAddress);
+        int any = 0;
+        for (NSArray *g in groups) {
+            MTLSize s = MTLSizeMake([g[0] unsignedLongValue], [g[1] unsignedLongValue], [g[2] unsignedLongValue]);
+            if (!s.width || !s.height || !s.depth) continue;
+            if (any++) m4_order(c);
+            [c dispatchThreadgroups:s threadsPerThreadgroup:threads];
+            m4_dispatches++;
+        }
+    });
 }
 
 // Restores inputs: dirty buffer pages and writable textures.
@@ -578,9 +568,12 @@ static double median(NSMutableArray<NSNumber *> *v, double q)
     return v.count ? [v[(NSUInteger)MIN((double)v.count - 1, floor(q * (double)(v.count - 1) + 0.5))] doubleValue] : 0;
 }
 
+#include "synthetic-inputs.h"
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
+        if (argc > 1 && !strcmp(argv[1], "--synthetic")) { m4_open(); return synthetic(argc, argv); }
         if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--msl F | --lib F.metallib [--entry E]]... [--time [--n N] [--interleave]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
@@ -610,9 +603,7 @@ int main(int argc, char **argv)
             return 3;
         }
         if (n < 1) n = 1;
-        dev = MTLCreateSystemDefaultDevice();
-        queue = [dev newCommandQueue];
-        if (!dev || !queue) die("%s", @"no Metal device");
+        m4_open();
         load();
         NSMutableDictionary *rep = [@{ @"bundle": bundle, @"device": dev.name, @"label": M[@"label"] ?: @"", @"fnv": M[@"fnv"] ?: @"",
                                        @"relocated_words": @(relocated), @"heap_f0_not_relocated": @(unrelocated_heap),
@@ -702,6 +693,8 @@ int main(int argc, char **argv)
             rep[@"time"] = tm;
             if (mixed) rep[@"time_order"] = [order subarrayWithRange:NSMakeRange(0, MIN(order.count, 2 * ps.count))];
         }
+        rep[@"queue"] = @{ @"api": @"MTL4", @"class": NSStringFromClass([(id)queue class]), @"commits": @(m4_commits), @"feedback": @(m4_feedbacks) };
+        m4_proof(stderr);
         rep[@"result"] = rc == 0 ? (cands.count ? @"EQUAL" : eq ? @"MATCH" : @"MATCH-WRITES") : @"MISMATCH";
         NSData *out = [NSJSONSerialization dataWithJSONObject:rep options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
         fwrite(out.bytes, 1, out.length, stdout); printf("\n");
