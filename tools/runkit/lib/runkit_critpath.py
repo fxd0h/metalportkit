@@ -901,6 +901,13 @@ def thread_counts(pid, lib):
     return out
 
 
+def process_cpu_ticks(pid, lib):
+    """CPU time of the whole process by proc_pid_rusage (public, and it works where the per-thread counts do not), or None."""
+    import ctypes
+    b = (ctypes.c_uint64 * 12)()            # struct rusage_info_v0: uuid (2 words), user time, system time, ...
+    return b[2] + b[3] if lib.proc_pid_rusage(pid, 0, b) == 0 else None
+
+
 def cmd_threads(argv):
     pos, _ = options(argv, ())
     if len(pos) != 2:
@@ -913,16 +920,17 @@ def cmd_threads(argv):
     lib = ctypes.CDLL(None)
     tb = (ctypes.c_uint32 * 2)()
     lib.mach_timebase_info(tb)
+    c0 = process_cpu_ticks(pid, lib)
     a, t0 = thread_counts(pid, lib), time.monotonic()
     time.sleep(secs)
     b, w = thread_counts(pid, lib), time.monotonic() - t0
-    names, out, uncounted = {}, [], False
+    c1 = process_cpu_ticks(pid, lib)
+    names, out = {}, []
     for t in b:
         for l, (x, y) in enumerate(zip(a.get(t, ("", []))[1], b[t][1])):
             ins, cyc, cpu, nj = (q - p for p, q in zip(x, y))
             ns = cpu * tb[0] / tb[1]
             if ns < 1e5 or not cyc:
-                uncounted = uncounted or ns >= 1e5
                 continue
             if l not in names:
                 s = ctypes.create_string_buffer(40)
@@ -930,9 +938,9 @@ def cmd_threads(argv):
                 names[l] = s.value.decode() or "?"
             out.append("0x%x\t%s\t%s\t%.1f\t%.3f\t%.3f\t%.2f\t%.2f\t%.2f" % (t, b[t][0], names[l], ns / 1e6 / w, ins / 1e9 / w, cyc / 1e9 / w,
                                                                           ins / cyc, cyc / ns, nj / 1e9 / w))
-    if not out and uncounted:
-        sys.stderr.write("runkit-critpath: pid %d ran but the kernel counted no cycles: this machine has no performance counters "
-                         "(a virtual machine?)\n" % pid)
+    if not out and c0 is not None and c1 is not None and (c1 - c0) * tb[0] / tb[1] >= 1e6:
+        sys.stderr.write("runkit-critpath: pid %d ran but the kernel counted nothing for its threads: this machine has no "
+                         "performance counters (a virtual machine?)\n" % pid)
         return mpk_exit.ENVIRONMENT
     if not out:
         raise BadInput("no counts of a running thread for pid %d (gone, idle or not yours)" % pid)
