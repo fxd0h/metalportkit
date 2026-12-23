@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=459
+  DECLARED=468
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -689,12 +689,12 @@ PY
   eq "queue: the waiting job says it once in its log" "$(grep -c "waiting: QUEUE job $JS " "$MPK_RUNKIT_HOME/jobs/$JW.log")" 1
   eq "queue: report only, the holder still runs" "$(jf "$JS" state)" running
   killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; "$R" jobs --ack-lost >/dev/null
-  # last output: a file is watched, a pipe cannot be
+  # last output: a file is watched; for a pipe the copy that runkit keeps
   "$B/runkit-heavy" --class check --slots 2 -- bash -c 'echo hello; sleep 9' > "$Q/fg.out" 2>&1 & f1=$!
   ( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1
   "$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)
   echo "$out" | grep -q 'echo hello.*last output .* ago'; ok "queue: last output of a job redirected to a file" $?
-  echo "$out" | grep -q 'sleep 9.*output not visible'; ok "queue: through a pipe the report says the output is not visible" $?
+  echo "$out" | grep -q 'sleep 9.*no output since it started'; ok "queue: last output of a job in a pipe" $?
   wait $f1 $f2
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_JOBS_HOLD_MIN MPK_RUNKIT_JOBS_WAIT_MIN MPK_RUNKIT_JOBS_WATCH_EVERY
 fi
@@ -946,6 +946,29 @@ fi
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
+fi
+
+# ---------------------------------------------------------------- keep: the output of a job without --out
+if want keep; then
+  export MPK_RUNKIT_HOME=$T/khome MPK_RUNKIT_HEAVY_LOCK=$T/k.lock MPK_RUNKIT_HEAVY_POLL=1; mkdir -p "$MPK_RUNKIT_HOME"
+  H="$B/runkit-heavy --class check --slots 4"; tl() { "$B/runkit" job "$(ls "$MPK_RUNKIT_HOME/jobs" | sed -n 's/^\([0-9-]*[0-9a-f]*\)\.json$/\1/p' | while read -r i; do grep -l "\"name\": \"$1\"" "$MPK_RUNKIT_HOME/jobs/$i.json"; done | head -1 | sed 's/.*\///; s/\.json//')" --json | python3 -I -c 'import json,sys; print("|".join(json.load(sys.stdin)["output_tail"]))'; }
+  seq 1 300000 > "$T/want.txt"
+  $H --name big -- cat "$T/want.txt" 2>/dev/null | cmp -s - "$T/want.txt"; ok "keep: the reader of a pipe gets every byte" $?
+  tl big | grep -q '|299999|300000$'; ok "keep: runkit job shows the last lines" $?
+  eq "keep: stderr stays apart for the caller" "$($H --name two -- bash -c 'echo A; echo B >&2' 2>/dev/null)" A
+  eq "keep: both streams are in the copy" "$(tl two)" "A|B"
+  echo before > "$T/shared.txt"; $H --name file -- echo mine >> "$T/shared.txt" 2>/dev/null; echo after >> "$T/shared.txt"
+  eq "keep: of a file that others write too, only the part of the job" "$(tl file)" mine
+  s=$SECONDS; $H --name endless -- yes 2>/dev/null | head -1 >/dev/null; [ $((SECONDS - s)) -lt 20 ]; ok "keep: a job whose reader goes away ends" $?
+  MPK_RUNKIT_JOBS_KEEP_OUTPUT_MB=1 $H --name cut -- bash -c 'yes 0123456789 | head -c 5000000; echo last' 2>/dev/null | cat >/dev/null
+  f=$(ls -S "$MPK_RUNKIT_HOME"/jobs/*.out | while read -r f; do tail -1 "$f" | grep -q 'last$' && echo "$f"; done | head -1)
+  [ -n "$f" ] && [ "$(wc -c < "$f")" -le 1048576 ]; ok "keep: the copy stays under its limit and holds the end" $?
+  MPK_RUNKIT_JOBS_KEEP_OUTPUT_MB=0 $H --name off -- echo x 2>/dev/null | cat >/dev/null
+  "$B/runkit" jobs --all --json | grep '"name": "off"' | grep -q '"kept": \[\]'; ok "keep: 0 turns it off" $?
+  # the supervisor is killed: the job goes on and its output is still kept
+  $H --name orphan -- bash -c 'sleep 3; echo still-here' 2>/dev/null | cat > "$T/orphan.txt" & sleep 1.5
+  j=$(grep -l '"name": "orphan"' "$MPK_RUNKIT_HOME"/jobs/*.json); kill -9 "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["waiter"])' "$j")"; wait
+  eq "keep: a job whose supervisor is killed still reaches its reader" "$(cat "$T/orphan.txt")" still-here
 fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)

@@ -21,6 +21,7 @@ test = 3600
 idle_min = 20                 # report a job with ~0% CPU (tree) and no output growth for this many minutes (0 = off)
 idle_poll = 10                # seconds between idle samples
 heartbeat = 5                 # seconds between heartbeats written to the job record
+keep_output_mb = 16           # a job without --out that writes to a pipe or a terminal: keep the last MB in jobs/<id>.out (0 = off)
 
 [pending]                     # runkit-pending
 registry = "$MPK_RUNKIT_HOME/pending-jobs.tsv"

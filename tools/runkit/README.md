@@ -375,8 +375,9 @@ runkit wait --report            # ends at the first report: wakes up a script or
 
 `[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s).
 Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `list_jobs` has it
-in `holders_too_long`. Last output is seen in the `--out` file or in stdout/stderr when they are files; through a terminal or a pipe it
-is "not visible". It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
+in `holders_too_long`. Last output is seen in the `--out` file, in stdout/stderr when they are files, and in the copy that runkit keeps
+(`jobs/<id>.out`) when a job without `--out` writes to a pipe or a terminal: its reader gets everything as before, the copy holds the
+end of it, at most `[jobs] keep_output_mb` (16, 0 = off). It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
 another machine run it there (`runkit-ssh HOST runkit jobs --report`).
 
 **Return codes.** A job's own status and the tool's are never mixed up: `wait --job` prints

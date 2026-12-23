@@ -154,7 +154,7 @@ def make_record(a):
         "output_visible": None, "output_at": None, "min_free_mb": a.get("min_free_mb") if a.get("min_free_mb") is not None
         else conf("heavy", "min_free_mb", 1024 if a.get("slots") else 0),
         "wait_max": a.get("wait_max") if a.get("wait_max") is not None else conf("heavy", "wait_max", 7200),
-        "out": a.get("out") or "", "result": a.get("result") or "", "state": "queued", "outcome": "", "reason": "",
+        "out": a.get("out") or "", "kept": [], "result": a.get("result") or "", "state": "queued", "outcome": "", "reason": "",
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
@@ -632,7 +632,7 @@ def mins(s):
 
 def report_line(x):
     last = x["last_output_s"]
-    last = ("output not visible (a terminal or a pipe)" if last == "not visible" else
+    last = ("output not visible" if last == "not visible" else
             "no output since it started" if last is None else "last output %s ago" % mins(last))
     w = x["waiting"]
     line = "QUEUE job %s (%s) class=%s%s has held its %s %s, cores=%s, %s; %d waiting: %s" % (
@@ -654,19 +654,93 @@ def due(reports, said, t, again_s):
 
 
 # ------------------------------------------------------------------ what the supervisor sees of a job's output
-def output_targets(job):
-    """The files where the supervisor can see the job's output: its --out file, else its own stdout/stderr when they
-    are regular files. [] for a terminal or a pipe: nothing can be measured there."""
-    if job["out"]:
-        return [job["out"]]
-    out = []
-    for fd in (1, 2):
+class Keep(object):
+    """The output of a job without --out. A regular file is only noted. A pipe or a terminal gets everything as before,
+    and runkit_tee.py keeps its end (at most [jobs] keep_output_mb, 0 = off) in jobs/<id>.out."""
+
+    def __init__(self, job):
+        self.files, self.kw, self.tee, self.ours, self.log, self.start = [], {}, None, [], "", {}
+        cap, pairs, ends = int(float(conf("jobs", "keep_output_mb", 16)) * 1048576), [], {}
+        for fd in (1, 2):
+            try:
+                st = os.fstat(fd)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                p = fd_path(fd)                     # others may write there too: the part from here on is this job's
+                if p and p not in self.files:
+                    self.files.append(p)
+                    self.start[p] = st.st_size
+                continue
+            if cap <= 0:
+                continue
+            same = (st.st_dev, st.st_ino, st.st_rdev)
+            if same not in ends:                    # 2>&1: one stream, so that the order of the lines stays
+                r, w = pty_like(fd) if os.isatty(fd) else os.pipe()
+                ends[same] = w
+                self.ours += [r, w]
+                pairs.append((r, fd))
+            self.kw["stdout" if fd == 1 else "stderr"] = ends[same]
+        if pairs:
+            log = os.path.join(jobs_dir(), job["id"] + ".out")
+            try:
+                open(log, "ab").close()
+                self.tee = subprocess.Popen([sys.executable, "-I", os.path.join(os.path.dirname(os.path.realpath(__file__)), "runkit_tee.py"),
+                                             log, str(cap)] + ["%d:%d" % x for x in pairs], pass_fds=[x for q in pairs for x in q],
+                                            stdin=subprocess.DEVNULL, start_new_session=True)
+                self.files.insert(0, log)
+                self.log = log
+            except OSError:                         # no copy: the job writes straight to its caller
+                self.kw = {}
+        for x in [r for r, _ in pairs] if self.tee else self.ours:
+            os.close(x)
+        self.ours = list(ends.values()) if self.tee else []
+
+    def started(self):
+        """The job holds the write ends now: let go of ours, so that the copy ends with the job."""
+        for x in self.ours:
+            os.close(x)
+        self.ours = []
+
+    def record(self, ended=False):
+        """For the job's record: [path, first byte, last byte or None], the job's own copy first."""
+        size = lambda p: os.path.getsize(p) if os.path.exists(p) else 0
+        return [[p, self.start.get(p, 0), size(p) if ended and p != self.log else None] for p in self.files]
+
+    def end(self, limit_s=5.0):
+        """Everything the job wrote has reached the caller before runkit returns. A child the job left behind does not hold it."""
+        self.started()
+        if self.tee:
+            try:
+                self.tee.wait(limit_s)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def fd_path(fd):
+    if sys.platform == "darwin":
         try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                out.append(fd)
+            return fcntl.fcntl(fd, 50, b"\0" * 1024).split(b"\0")[0].decode("utf-8", "replace")      # F_GETPATH
         except OSError:
-            pass
-    return out
+            return ""
+    try:
+        return os.readlink("/proc/self/fd/%d" % fd)
+    except OSError:
+        return ""
+
+
+def pty_like(fd):
+    """A terminal of the same size for the job, so that it still sees a terminal. The line ends are left to the real one."""
+    import termios
+    r, w = os.openpty()
+    a = termios.tcgetattr(w)
+    a[1] &= ~termios.OPOST
+    termios.tcsetattr(w, termios.TCSANOW, a)
+    try:
+        fcntl.ioctl(w, termios.TIOCSWINSZ, fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+    except OSError:
+        pass
+    return r, w
 
 
 def output_signature(targets):
@@ -780,15 +854,25 @@ def _execute(job, foreground, pfx, adm, stop):
     if job["out"]:
         outf = open(job["out"], "ab", buffering=0)
         kw = dict(stdin=subprocess.DEVNULL, stdout=outf, stderr=subprocess.STDOUT)
+        keep = None
+    else:
+        keep = Keep(job)
+        kw = keep.kw
+    seen = [job["out"]] if job["out"] else keep.files
+    out_sig = output_signature(seen)            # before the start: a first line written at once counts as output
     try:
         p = subprocess.Popen(job["cmd"], env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
                              start_new_session=True, **kw)
     except OSError as e:
+        if keep:
+            keep.end()
         code = 126 if e.errno == errno.EACCES else 127
         say(pfx, "cannot execute %s: %s" % (job["cmd"][0], e.strerror))
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
     pgid = p.pid
-    seen = output_targets(job)
+    if keep:
+        keep.started()
+        job.set(kept=keep.record())
     watch = Watch(job, p.pid, wired0, light, pfx)
     job.set(state="running", pid=p.pid, pid_start=sched.start_of(p.pid), pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
     grace = float(os.environ.get("MPK_RUNKIT_HEAVY_GRACE", "5"))
@@ -799,7 +883,7 @@ def _execute(job, foreground, pfx, adm, stop):
     prev_cpu, prev_t, prev_out, active_t = None, None, None, time.time()
     verdict = None      # (outcome, exit, reason)
     act = sched.Activity() if idle_s else None
-    out_sig, out_nxt = output_signature(seen), time.time()
+    out_nxt = time.time()
     while p.poll() is None:
         try:
             p.wait(timeout=0.2)
@@ -830,7 +914,7 @@ def _execute(job, foreground, pfx, adm, stop):
             tr = tree_of(rows, p.pid)
             cpu = sum(r[3] for r in rows if r[0] in tr)
             other = act.look(p.pid)
-            osz = os.path.getsize(job["out"]) if job["out"] and os.path.exists(job["out"]) else None
+            osz = output_signature([job["out"] or keep.log])     # only a file of the job alone tells that the job works
             if prev_cpu is None:
                 active_t = t
             else:
@@ -865,11 +949,17 @@ def _execute(job, foreground, pfx, adm, stop):
         say(pfx, verdict[2])
         if outf:
             outf.close()
+        if keep:
+            keep.end(1.0)
+            job.set(kept=keep.record(True))
         return finish(job, verdict[0], verdict[1], verdict[2], sig=None)
     s = p.returncode
     watch.end(s == 0)
     if outf:
         outf.close()
+    if keep:
+        keep.end()
+        job.set(kept=keep.record(True))
     if s < 0:
         return finish(job, "signal", 128 - s, "job died of signal %d" % -s, sig=-s)
     return finish(job, "ok" if s == 0 else "failed", s, "", rc=s)
@@ -1569,7 +1659,7 @@ def cmd_jobs(argv):
         if prune is not None and st in FINAL and t - (r.get("finished_at") or t) > prune * 86400:
             for ext in (".json", ".log", ".out", ".env.json"):
                 p = os.path.join(jobs_dir(), r["id"] + ext)
-                if os.path.exists(p) and (ext != ".out" or r.get("out") == p):
+                if os.path.exists(p) and (ext != ".out" or p in [r.get("out")] + [k[0] for k in r.get("kept") or []]):
                     os.unlink(p)
             continue
         cnt[st] += 1

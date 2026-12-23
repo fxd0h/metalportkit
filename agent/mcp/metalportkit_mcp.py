@@ -305,7 +305,7 @@ def check_job(a):
         d["output_tail"] = []
         cov = "the output file cannot be read"
     elif not d.get("output"):
-        cov = "the job writes to a terminal or a file of its own: its output is not visible here"
+        cov = "its output was not kept (it ran before runkit kept it, or [jobs] keep_output_mb is 0)"
     else:
         cov = "output_tail is the last %d lines of %d bytes; all of it is in the file `output`" % (len(d["output_tail"]), d.get("output_bytes", 0))
     return result(ans, clean(d), coverage=cov, next=nxt, untrusted=True)

@@ -49,7 +49,7 @@ def brief(r, st, note):
     t = J.now()
     end = r.get("finished_at") or t
     d = {"id": r["id"], "name": r.get("name") or "", "title": title_of(r), "state": st, "class": r["class"], "exclusive": bool(r.get("exclusive")),
-         "command": _cmd(r), "waited_s": int((r.get("started_at") or end) - r["queued_at"]), "output": r.get("out") or ""}
+         "command": _cmd(r), "waited_s": int((r.get("started_at") or end) - r["queued_at"]), "output": r.get("out") or kept_of(r)[0]}
     if r.get("started_at"):
         d["ran_s"] = int(end - r["started_at"])
     if st == "running":
@@ -158,13 +158,19 @@ def plan(cmd, want="auto"):
 
 
 # ------------------------------------------------------------------ one job
-def tail_of(path, n, cap=4000):
+def kept_of(r):
+    """[path, first byte, last byte or None] where the output of a job without --out can be read; ["", 0, None]: nowhere."""
+    found = [k for k in r.get("kept") or [] if os.path.isfile(k[0])]
+    return next((k for k in found if (os.path.getsize(k[0]) if k[2] is None else k[2]) > k[1]), found[0] if found else ["", 0, None])
+
+
+def tail_of(path, n, first=0, last=None, cap=4000):
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - 65536))
-            lines = f.read().decode("utf-8", "replace").splitlines()
+            size = max(0, min(f.tell(), last or f.tell()) - first)
+            f.seek(first + max(0, size - 65536))
+            lines = f.read(min(size, 65536)).decode("utf-8", "replace").splitlines()
     except OSError:
         return None, 0
     out = [l if len(l) <= 400 else l[:400] + " ..." for l in lines[-n:]] if n else []
@@ -188,7 +194,7 @@ def job(jid, wait_s, n):
     r = J.read_rec(jid) or r
     d = dict({"format": "runkit.job", "version": 1}, **brief(r, st, note))
     if d["output"]:
-        d["output_tail"], d["output_bytes"] = tail_of(d["output"], n)
+        d["output_tail"], d["output_bytes"] = tail_of(d["output"], n, *([0, None] if r.get("out") else kept_of(r)[1:]))
     return d
 
 
