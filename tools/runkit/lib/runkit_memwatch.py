@@ -17,7 +17,7 @@ Settings ([memwatch] in the config, or MPK_RUNKIT_MEMWATCH_<KEY>; roots in the v
   roots []  high_gb 4  high_pct 15  grace_s 1  min_mb 256  heavy_wired_pct 50  (the floors are [memguard])
 State, under $MPK_RUNKIT_HOME/memwatch/: lock (single instance), state.json (heartbeat, level), watch.log, alerts.log.
 state.json is current only while `heartbeat` is younger than STALE_S; a reader must treat an older one as no watcher."""
-import ctypes
+import fnmatch, ctypes
 import fcntl
 import json
 import os
@@ -49,6 +49,10 @@ Settings and what it may stop: see lib/runkit_memwatch.py. Exit 4: not macOS.
 
 
 # ------------------------------------------------------------------ settings and state
+# never stopped, whatever their folder: shells and remote sessions (they carry other work) and coding agents
+NEVER = ("*/sh", "*/bash", "*/zsh", "*/dash", "*/fish", "*/tmux", "*/ssh", "*/sshd", "*/claude", "*/claude/*")
+
+
 def settings():
     g = lambda k, d: float(cfg.get("memwatch", k, d))
     roots = cfg.get("memwatch", "roots", [])
@@ -65,7 +69,10 @@ def settings():
             refused.append(p)
         else:
             good.append(p)
-    return dict(roots=good, refused_roots=refused, high_gb=g("high_gb", 4), high_pct=g("high_pct", 15),
+    never = cfg.get("memwatch", "never", [])
+    if isinstance(never, str):
+        never = never.split(":")
+    return dict(roots=good, refused_roots=refused, never=list(NEVER) + [str(x) for x in never if str(x).strip()], high_gb=g("high_gb", 4), high_pct=g("high_pct", 15),
                 grace_s=g("grace_s", 1), min_mb=g("min_mb", 256), heavy_wired_pct=g("heavy_wired_pct", 50))
 
 
@@ -192,7 +199,8 @@ def protected_pids():
 def choose(procs, st, uid, skip):
     """-> (victim or None, biggest of all or None). Pure: the decision the tests check."""
     live = sorted((p for p in procs if p.pid not in skip), key=lambda p: -p.size)
-    mine = [p for p in live if is_ours(p, st["roots"], uid) and p.size >= st["min_mb"] * mem.MIB]
+    mine = [p for p in live if is_ours(p, st["roots"], uid) and p.size >= st["min_mb"] * mem.MIB
+            and not any(fnmatch.fnmatch(p.exe, x) for x in st.get("never", NEVER))]
     return (mine[0] if mine else None), (live[0] if live else None)
 
 

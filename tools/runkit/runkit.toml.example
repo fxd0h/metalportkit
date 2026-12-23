@@ -70,6 +70,7 @@ high_gb = 4                   # high mark: unwired headroom below max(high_gb, h
 high_pct = 15
 grace_s = 1                   # SIGTERM, then SIGKILL after this long
 min_mb = 256                  # smaller processes are never stopped: it would not help
+never = []                    # more programs never to stop (patterns on the program's path), besides shells, ssh, tmux, claude
 heavy_wired_pct = 50          # runkit doctor warns about a missing watcher from this much of RAM wired
 
 [memguard]   # runkit-memfit / runkit-guard --wired-guard (lib/runkit_mem.py)

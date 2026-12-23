@@ -268,6 +268,16 @@ class Choice(unittest.TestCase):
         job = self.proc(20, "/Applications/Xcode.app/Contents/Developer/usr/bin/python3", "/work/ours", 500)
         self.assertEqual(W.choose(safe + [job], self.ST, 501, {15})[0].pid, 20)   # a tool inside an IDE is not the IDE
 
+    def test_shells_agents_and_named_programs_are_never_chosen(self):
+        root = self.ST["roots"][0]
+        kept = [self.proc(30, "/bin/zsh", root, 900), self.proc(31, "/opt/agent/share/claude/versions/2.1", root, 4000),
+                self.proc(32, root + "/build/game", root, 9000)]
+        job = self.proc(33, "/usr/local/bin/python3", root, 500)
+        st = dict(self.ST, never=list(W.NEVER) + ["*/game"])
+        self.assertEqual(W.choose(kept + [job], st, 501, set())[0].pid, 33)
+        self.assertIsNone(W.choose(kept, st, 501, set())[0])
+        self.assertEqual(W.choose(kept, dict(self.ST, never=[]), 501, set())[0].pid, 32)     # the control
+
     def test_seeded_applications_by_cwd_is_caught(self):
         app = self.proc(10, "/Applications/Editor.app/Contents/MacOS/Editor", "/work/ours", 9000)
         real, W.NOT_BY_CWD = W.NOT_BY_CWD, ("/nowhere/",)
