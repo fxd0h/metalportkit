@@ -800,7 +800,7 @@ if want shlock; then
   # runkit-lock run --shared: many at once, never beside an exclusive one, a waiting exclusive one goes first
   H=$T/shlock; mkdir -p "$H"; L=$B/runkit-lock; K=$H/gpu.lock
   export MPK_RUNKIT_LOCK_POLL_S=0.1 MPK_RUNKIT_LOCK_REAP_S=1
-  unset MPK_RUNKIT_LOCK_META_DIR RUNKIT_LOCK_META_DIR MPK_RUNKIT_LOCK_DIRS RUNKIT_LOCK_DIRS MPK_RUNKIT_LOCK_NEST
+  for v in MPK_RUNKIT_LOCK_META_DIR MPK_RUNKIT_LOCK_DIRS MPK_RUNKIT_LOCK_NEST; do unset $v ${v#MPK_}; done    # also the names from before the prefix
   hold() { printf 'echo in-%s >> %s/order; while [ ! -e %s/%s ]; do sleep 0.1; done; echo out-%s >> %s/order' $1 "$H" "$H" $1 $1 "$H"; }
   seen() { local i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && return 1; sleep 0.1; done; }
   take() { local n=$1; shift; "${TAKE:-$L}" run --lock "$K" --wait-max 60 "$@" -- bash -c "$(hold $n)" 2>"$H/$n.err" & eval "P_$n=$!"; }
