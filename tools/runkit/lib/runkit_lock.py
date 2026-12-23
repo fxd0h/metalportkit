@@ -300,10 +300,36 @@ def enforce(rec, reason, idle, held, dry=False):
     return victims
 
 
+def who_has(path, limit_s=None):
+    """The pids that have `path` open, or None when nobody could tell. lsof can block for ever behind a process that is
+    stuck in the kernel, and such an lsof may not die when killed, so nothing here waits for it without a limit."""
+    limit_s = float(setting("MPK_RUNKIT_LOCK_LSOF_S", "10")) if limit_s is None else limit_s
+    try:
+        p = subprocess.Popen(["lsof", "-t", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True)
+    except OSError:
+        return None
+    try:
+        out = p.communicate(timeout=limit_s)[0]
+    except subprocess.TimeoutExpired:
+        p.kill()
+        try:
+            p.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass                # it is left behind rather than waited for
+        return None
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+UNKNOWN = "could not tell who has it open"
+
+
 def legacy_holder(path, kind, stall_min, max_min):
     """A lockf/flock holder that predates this tool: no sidecar, find the pid with lsof, ps-based tree."""
-    r = subprocess.run(["lsof", "-t", path], capture_output=True, text=True)
-    pids = [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != os.getpid()]
+    seen = who_has(path)
+    if seen is None:
+        return UNKNOWN          # not "nobody": nothing may be freed or killed on this
+    pids = [x for x in seen if x != os.getpid()]
     if not pids:
         return None
     tab = table()
@@ -352,6 +378,8 @@ def check_lock(lock, dry=False, legacy=None):
     rec = jload(side(lock, ".holder"))
     if rec is None and legacy and not shared:
         rec = legacy_holder(lock, *legacy)
+        if rec == UNKNOWN:
+            return "%s: left as it is" % UNKNOWN
     acts = [check_record(lock, r, dry) for r in ([rec] if rec else []) + shared]
     return " ".join(x for x in acts if x)
 

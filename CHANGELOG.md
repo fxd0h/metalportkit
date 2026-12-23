@@ -7,6 +7,14 @@
 - runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
   with PREFIX. `runkit jobs` says what it waits for, and it holds no other job back meanwhile.
 
+### Fixed
+
+- runkit `--drain-max`: a job that stands aside now gets its turn for sure (every drain given up makes the next twice as
+  long), and several jobs that run alone share one drain and run one after the other.
+- `runkit-lock watchdog`: `lsof` has a time limit (`MPK_RUNKIT_LOCK_LSOF_S`, 10 s); on a timeout it says it could not
+  tell who has the lock open and leaves it.
+- `runkit doctor --scripts`: RK006 (`find /`) and RK007 (`lsof` with neither `-p` nor a time limit).
+
 ### Changed: Metal 4 only (macOS 26)
 
 All GPU work that metalportkit submits goes through Metal 4. There is no Metal 3 path any more.

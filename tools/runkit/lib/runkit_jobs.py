@@ -168,7 +168,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None,
+        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark")),
@@ -509,17 +509,59 @@ class Admission(object):
         finally:
             os.close(fd)
 
+    def drain_group(self):
+        """The waiting jobs with --drain-max that are asking now, this one included, the first in line first. They share
+        one drain: the first one closes the queue, and the others run right after it."""
+        j, fresh = self.job, max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+        others = [r for r in all_recs() if r["id"] != j["id"] and r.get("state") == "queued" and r.get("exclusive")
+                  and r.get("drain_max") and not r.get("mark_wait") and now() - (r.get("heartbeat") or 0) < fresh
+                  and not (r.get("min_free_mb") and free_mb() < r["min_free_mb"]) and classify(r, reap=False)[0] == "queued"]
+        return sorted(others + [j.d], key=lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"]))
+
+    def _give_up_place(self):
+        self._drop("gate")
+        if self.job["fit"]:
+            self.job.set(asking=False, gate=False)      # out of the plan: it holds nobody back
+
     def stand_aside(self):
-        """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside."""
+        """--drain-max: -> '' when this job may take (or keep) its place and close the queue, else why it stands aside.
+        Its turn is sure: every drain it gives up makes the next one twice as long, so in the end it outlasts the jobs
+        that keep refilling the slots."""
         j, t = self.job, now()
-        limit = j["drain_max"]
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside")]
+        group = self.drain_group()
+        lead = group[0]
+        a = j["aside"]
+        if a and a.get("shared") and lead["id"] == j["id"]:
+            j.set(aside=None)
+            a = None
+        alone = any(r.get("exclusive") for r in held)   # one that runs alone runs now: standing aside lets nobody start
+        if lead["id"] != j["id"]:
+            theirs = None if alone else lead.get("aside")
+            mine = dict(since=t, ids=[], after_limit=False, limit=theirs.get("limit"), shared=lead["id"]) if theirs else None
+            if bool(mine) != bool(a) or j["held_since"]:
+                j.set(aside=mine, held_since=None)
+            self._give_up_place()
+            return sched.Why("shares the drain of job %s, which %s" % (
+                lead["id"], "stands aside; others may start" if theirs else "is first in line"), [lead["id"]])
+        if alone:
+            if a or j["held_since"]:
+                j.set(aside=None, held_since=None)
+            return ""
+        n = max(r.get("asides") or 0 for r in group)
+        if a and t - a["since"] >= a["limit"]:          # stood aside as long as a whole drain: the next one is longer
+            a = dict(a, since=t, limit=j["drain_max"] * 2 ** min(n, 20))
+            n += 1
+            j.set(aside=a)
+        if n != j["asides"]:
+            j.set(asides=n)
+        limit = a["limit"] if a else j["drain_max"] * 2 ** min(n, 20)
         left = dict((r["id"], seconds_left(r, t)) for r in held)
         long_ones = sorted((i for i in left if left[i] is not None and left[i] > limit), key=lambda i: -left[i])
-        a = j["aside"]
         if not long_ones:
             if a and a.get("after_limit") and (set(a["ids"]) & set(left) or (not a["ids"] and t - a["since"] < limit)):
+                self._give_up_place()
                 return sched.Why("stands aside (--drain-max %gs passed): tries again when %s ended; others may start" % (
                     limit, ", ".join(a["ids"]) + " has" if a["ids"] else "as long again has"), a["ids"])
             if not (j["held_since"] and t - j["held_since"] >= limit):
@@ -531,10 +573,8 @@ class Admission(object):
             ids = long_ones
             why = "stands aside (--drain-max %gs): %s still runs about %d s; others may start" % (limit, ids[0], left[ids[0]])
         if not a:
-            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones), held_since=None)
-        self._drop("gate")
-        if j["fit"]:
-            j.set(asking=False, gate=False)         # out of the plan: it holds nobody back
+            j.set(aside=dict(since=t, ids=ids, after_limit=not long_ones, limit=limit), held_since=None, asides=n + 1)
+        self._give_up_place()
         return sched.Why(why, ids)
 
     def try_admit(self):
@@ -1362,7 +1402,9 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    too. A mark already in the file counts: name one that only this run can write
   --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
                    may last. When a running job is expected to go on for longer (its own expected time, or the earlier
-                   runs of the same command), or S passes, it gives its place back, others start, and it tries again
+                   runs of the same command), or S passes, it gives its place back, others start, and it tries again,
+                   each time with a drain twice as long, so its turn comes. Several such jobs share one drain and run
+                   one after the other
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)

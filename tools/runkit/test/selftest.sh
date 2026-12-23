@@ -31,7 +31,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=528
+  DECLARED=541
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -759,7 +759,60 @@ if want drain; then
   eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
+  # a sure turn: slots that are refilled all the time must not keep a job that runs alone out for ever
+  W=$T/drain; mkdir -p "$W"; rm -f "$W"/*
+  faulty() { # faulty NAME SED: a copy of the tool with a fault in it; it must differ and still run
+    local w=$W/$1/runkit; rm -rf "$W/$1"; mkdir -p "$w"; cp -R "$ROOT/bin" "$ROOT/lib" "$w/"; cp -R "$ROOT/../lib" "$W/$1/lib"
+    sed "$2" "$ROOT/lib/runkit_jobs.py" > "$w/lib/runkit_jobs.py"; ! cmp -s "$ROOT/lib/runkit_jobs.py" "$w/lib/runkit_jobs.py" && "$w/bin/runkit" jobs >/dev/null 2>&1; [ $? -le 1 ]; }
+  refilled() { # refilled RUNKIT SECONDS: a measured job behind slot jobs of 3 s that keep coming -> its state after SECONDS at most
+    local r=$1 f i M; rm -f "$W/stop" "$W/fed"
+    ( while [ ! -e "$W/stop" ]; do jid "$("$r" start --class check --slots 2 --kind refill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    sleep 2; M=$(jid "$("$r" start --class measured --drain-max 1 -- true)"); "$r" wait --job "$M" --timeout $2 >/dev/null 2>&1
+    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
+  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 30)" finished
+  faulty same 's/2 \*\* min(n, 20)/1/'; ok "drain: the fault of a drain that never grows is in" $?
+  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 12)" queued
+  # one drain for all of them: they run one after the other, before the slot job that came later
+  shared() { # shared RUNKIT -> "what the second says | the order in which they ran"
+    local r=$1 H1 M1 M2 M3 S w; rm -f "$W/order"
+    H1=$(jid "$("$r" start --class check --slots 2 --kind held -- sleep 3)")
+    M1=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m1 >> $W/order; sleep 0.5")"); sleep 0.4
+    M2=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m2 >> $W/order; sleep 0.5")")
+    M3=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m3 >> $W/order; sleep 0.5")")
+    S=$(jid "$("$r" start --class check --slots 2 -- sh -c "echo slot >> $W/order")"); sleep 0.6
+    w=$(jf "$M2" waiting); for i in $H1 $M1 $M2 $M3 $S; do gone $i; done
+    case $w in ("shares the drain of job $M1"*) w=shares ;; (*) w=alone ;; esac
+    echo "$w | $(tr '\n' ' ' < "$W/order")"; }
+  eq "drain: several jobs that run alone share one drain and run one after the other" "$(shared "$R")" "shares | m1 m2 m3 slot "
+  faulty own 's/return sorted(others + \[j.d\], key.*/return [j.d]/'; ok "drain: the fault of a drain of its own is in" $?
+  out=$(shared "$W/own/runkit/bin/runkit")
+  eq "drain: with that fault the second does not share, so the check sees it" "${out%% *} $(echo "${out#*| }" | tr ' ' '\n' | grep -c '^m')" "alone 3"
+  # and when the first stands aside, the others do too: none of them closes the queue in its place
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
+  M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
+  M2=$(jid "$("$R" start --class measured --drain-max 3000 -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  eq "drain: when the first stands aside, one behind it does not close the queue in its place" "$(st "$JB") $(st "$M1") $(st "$M2")" "finished queued queued"
+  stop "$M2" "$M1" "$JH"
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want lsof; then
+  # lsof can block for ever behind a process stuck in the kernel: a time limit, and "could not tell" is not "nobody"
+  W=$T/lsof; mkdir -p "$W/bin"; rm -f "$W"/x.lock*
+  printf '#!/bin/sh\nsleep 8\n' > "$W/bin/lsof"; chmod +x "$W/bin/lsof"; : > "$W/x.lock"
+  t=$(date +%s); out=$(PATH="$W/bin:$PATH" MPK_RUNKIT_LOCK_LSOF_S=1 "$B/runkit-lock" watchdog --legacy "$W/x.lock" 2>&1); rc=$?
+  [ $(( $(date +%s) - t )) -lt 7 ]; ok "lsof: one that hangs does not hang the watchdog" $?
+  eq "lsof: it says it could not tell who has the lock open, and leaves it" "$rc $(echo "$out" | grep -c 'could not tell who has it open: left as it is')" "0 1"
+  printf '#!/bin/sh\nexit 1\n' > "$W/bin/lsof"
+  eq "lsof: one that answers 'nobody' is not reported (the control)" "$(PATH="$W/bin:$PATH" "$B/runkit-lock" watchdog --legacy "$W/x.lock" 2>&1)" ""
+  L=$W/lint; mkdir -p "$L"
+  printf '%s\n' 'find / -name x' 'x=$(find "/" -type f)' "ssh host 'find / -name y'" > "$L/find.sh"
+  printf '%s\n' 'lsof -t /tmp/a' 'sudo /usr/sbin/lsof +D .' "sh -c 'lsof /x'" > "$L/lsof.sh"
+  printf '%s\n' 'find /Users -name x' 'find "$D/" -name x' 'find / -maxdepth 1' 'lsof -p 12' 'lsof -a -p $$ -d cwd' 'timeout 10 lsof -t f' 'echo "never run find / or lsof here"' 'command -v lsof >/dev/null' > "$L/fine.sh"
+  eq "lint: find / is RK006, also quoted and over ssh" "$("$B/runkit" doctor --scripts "$L/find.sh" | grep -c ' RK006 ')" 3
+  eq "lint: lsof without -p or a time limit is RK007" "$("$B/runkit" doctor --scripts "$L/lsof.sh" | grep -c ' RK007 ')" 3
+  "$B/runkit" doctor --scripts "$L/fine.sh" >/dev/null; ok "lint: bounded find and lsof, and words about them, pass" $?
 fi
 
 if want fifo; then
