@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=479
+  DECLARED=485
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -458,7 +458,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -757,6 +757,40 @@ if want drain; then
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want fifo; then
+  # slot tokens go in order of arrival, whatever each waiter's poll is
+  F=$T/fifo; mkdir -p "$F"; rm -f "$F"/*
+  held() { printf 'while [ ! -e %s ]; do sleep 0.1; done' "$1"; }
+  q() { MPK_RUNKIT_HEAVY_POLL=$1 "$R" start --class fifo --slots ${3:-1} -- sh -c "echo $2 >> $F/order; sleep 0.3"; }
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.5 a)"); B1=$(jid "$(q 0.05 b)"); C=$(jid "$(q 0.05 c)")
+  sleep 1; jf "$C" waiting | grep -q 'place 3 of 3 in the queue, behind job '; ok "fifo: the wait line says the place in the queue" $?
+  touch "$F/go"; for x in $A $B1 $C; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: three waiters start in the order they arrived" "$(tr '\n' ' ' < "$F/order")" "a b c "
+  rm -f "$F"/*
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.2 a)"); B1=$(jid "$(q 0.2 b)"); C=$(jid "$(q 0.2 c)")
+  kill -9 "$(jf "$A" waiter)"; touch "$F/go"; for x in $B1 $C; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: a killed first waiter blocks nobody" "$(tr '\n' ' ' < "$F/order")" "b c "
+  rm -f "$F"/*
+  "$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.5 a 1)"); B1=$(jid "$(q 0.05 b 3)"); sleep 1
+  eq "fifo: a job with more --slots does not overtake an older one" "$(jf "$B1" state)" queued
+  touch "$F/go"; for x in $A $B1; do "$R" wait --job $x --timeout 30 >/dev/null; done
+  eq "fifo: then both run, the older first" "$(tr '\n' ' ' < "$F/order")" "a b "
+  rm -f "$F"/*
+  # a job started from inside a slot job of the class does not wait behind those who wait for that job
+  O=$(jid "$("$R" start --class fifo --slots 2 -- sh -c "$(held "$F/in"); '$B/runkit-heavy' --class fifo --slots 2 --wait-max 10 -- touch $F/nested; $(held "$F/go")")")
+  "$R" start --class fifo --slots 2 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5
+  A=$(jid "$(q 0.2 a 1)"); touch "$F/in"; sleep 0.5
+  for i in 1 2 3 4 5 6; do [ -e "$F/nested" ] && break; sleep 0.5; done
+  [ -e "$F/nested" ] || [ "$(jf "$A" state)" = queued ]; rc=$?
+  touch "$F/go"; "$R" wait --job $O --timeout 30 >/dev/null; "$R" wait --job $A --timeout 30 >/dev/null
+  [ -e "$F/nested" ]; ok "fifo: a nested job of the class does not deadlock behind older waiters" $?
+  unset MPK_RUNKIT_HEAVY_POLL
 fi
 
 if want prio; then

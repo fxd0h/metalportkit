@@ -400,6 +400,21 @@ class Admission(object):
                 break
         return self.pri_val
 
+    def queue_place(self):
+        """A slot job's place among the waiting jobs of its class -> (place from 1, how many, id of the one before it).
+        Tokens go in order of priority, then arrival. A waiter that died or stopped beating does not count. A job started
+        from inside a running job of the class does not queue: the ones before it may be waiting for that very job."""
+        j, cls = self.job, self.job["class"]
+        outer = read_rec(os.environ.get("MPK_RUNKIT_JOB_ID", "")) if os.environ.get("MPK_RUNKIT_JOB_ID") else None
+        if outer and outer.get("state") == "running" and outer.get("class") == cls:
+            return 1, 1, ""
+        key = lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"])
+        fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+        same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
+                and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
+        ahead = sorted((r for r in same if key(r) < key(j.d)), key=key)
+        return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
+
     def _sched_lock(self, limit_s=5.0):
         """The one lock of the memory decisions. Waits a little, never for ever: a stopped holder must not stop the queue."""
         path = os.path.join(home(), "sched.lock")
@@ -532,12 +547,16 @@ class Admission(object):
         self._drop("gate")
         os.makedirs(self.slotdir, exist_ok=True)
         cls = re.sub(r"[^A-Za-z0-9_.-]", "_", j["class"])
-        for i in range(j["slots"]):
-            if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
-                j.d["slot"] = i
-                return ""
+        place, queued, before = self.queue_place()
+        if place == 1:
+            for i in range(j["slots"]):
+                if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
+                    j.d["slot"] = i
+                    return ""
         self._drop("heavy")
-        return "all %d slots of class %s are in use" % (j["slots"], j["class"])
+        return "all %d slots of class %s are in use%s: place %d of %d in the queue%s" % (
+            j["slots"], j["class"], "" if place == 1 else " or due to earlier jobs", place, queued,
+            ", behind job %s" % before if before else "")
 
 
 # ------------------------------------------------------------------ admission by memory: what the plan is made from
