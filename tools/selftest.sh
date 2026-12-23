@@ -30,6 +30,19 @@ fi
 python3 "$here/revfacts/tests/test_revfacts.py" >/dev/null 2>&1 || { echo "FAIL revfacts tests"; exit 1; }
 "$d/bin/metalportkit" --version >/dev/null || { echo "FAIL metalportkit --version"; exit 1; }
 python3 "$here/metalportkit/bin/metalportkit" doctor >/dev/null || [ $? -eq 1 ] || { echo "FAIL metalportkit doctor crashed"; exit 1; }
+# doctor must run the Metal compiler, not only find its file (macOS; fake xcrun and xcodebuild on PATH)
+if [ "$(uname)" = Darwin ]; then
+  fk="$d/fake-xcode"; mkdir -p "$fk"
+  printf '#!/bin/sh\nif [ "$1" = --find ]; then echo /fake/bin/metal; exit 0; fi\necho "error: cannot execute tool metal due to missing Metal Toolchain" >&2; exit 1\n' > "$fk/xcrun"
+  printf '#!/bin/sh\ncase "$1" in -version) printf "Xcode 1.0\\nBuild version 1A1\\n";; *) echo "Build Version: 2B2";; esac\n' > "$fk/xcodebuild"
+  chmod +x "$fk/xcrun" "$fk/xcodebuild"
+  out=$(PATH="$fk:$PATH" python3 "$here/metalportkit/bin/metalportkit" doctor) || true
+  echo "$out" | grep -q '^warn  *metal-compiler: .*cannot compile a kernel.*missing Metal Toolchain' || { echo "FAIL doctor: a compiler that cannot run is not ok"; exit 1; }
+  echo "$out" | grep -q 'fix: xcodebuild -downloadComponent MetalToolchain' || { echo "FAIL doctor: no fix for the missing toolchain"; exit 1; }
+  printf '#!/bin/sh\ncase "$*" in *--version*) echo "Apple metal version 9.9";; --find*) echo /fake/bin/metal;; *) cat >/dev/null;; esac\n' > "$fk/xcrun"
+  out=$(PATH="$fk:$PATH" python3 "$here/metalportkit/bin/metalportkit" doctor) || true
+  echo "$out" | grep -q '^ok  *metal-compiler: .*Apple metal version 9.9; toolchain 2B2, Xcode build 1A1' || { echo "FAIL doctor: versions of a working compiler"; exit 1; }
+fi
 bash "$here/install.sh" --prefix "$d" --python "$(command -v python3)" >/dev/null
 grep -q metalportkit-wrapper "$d/bin/labfarm" && "$d/bin/labfarm" -h >/dev/null || { echo "FAIL wrapper install"; exit 1; }
 bash "$here/install.sh" --prefix "$d" --uninstall >/dev/null

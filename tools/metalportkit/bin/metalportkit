@@ -29,9 +29,9 @@ def ver(s):
     return tuple(int(x or 0) for x in m.groups()) if m else (0, 0, 0)
 
 
-def run(cmd):
+def run(cmd, stdin=None, timeout=20):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=stdin)
         return p.returncode, (p.stdout + p.stderr).strip()
     except (OSError, subprocess.SubprocessError):
         return 127, ""
@@ -46,6 +46,32 @@ def msrv():
     except OSError:
         pass
     return None
+
+
+PROBE_KERNEL = """#include <metal_stdlib>
+using namespace metal;
+kernel void doctor_probe(device uint *o [[buffer(0)]]) { o[0] = 1; }
+"""
+
+
+def metal_compiler():
+    """(status, detail, fix). The `metal` file exists in every Xcode; the compiler behind it is a separate Apple component
+    that can be missing or left behind by an Xcode update, so it is run, not looked for."""
+    download = "xcodebuild -downloadComponent MetalToolchain"
+    rc, path = run(["xcrun", "--find", "metal"])
+    if rc != 0:
+        return ("warn", "no `metal` compiler (only needed to build Metal shaders, not for these tools)",
+                "install Xcode, then: " + download)
+    rc, out = run(["xcrun", "metal", "-x", "metal", "-c", "-", "-o", "/dev/null"], stdin=PROBE_KERNEL, timeout=120)
+    if rc != 0:
+        why = next((l.strip() for l in out.splitlines() if "error" in l.lower()), out.split("\n")[0] if out else "no output")
+        return ("warn", "%s is there but cannot compile a kernel (only needed to build Metal shaders): %s" % (path, why[:200]),
+                download)
+    have = run(["xcrun", "metal", "--version"])[1].split("\n")[0]
+    component = re.search(r"Build Version:\s*(\S+)", run(["xcodebuild", "-showComponent", "MetalToolchain"])[1])
+    xcode = re.search(r"Build version\s+(\S+)", run(["xcodebuild", "-version"])[1])
+    return ("ok", "%s compiles a kernel: %s; toolchain %s, Xcode build %s" % (
+        path, have or "version unknown", component.group(1) if component else "unknown", xcode.group(1) if xcode else "unknown"), "")
 
 
 def checks(prefix):
@@ -109,12 +135,8 @@ def checks(prefix):
             add("ok", "xcode-tools", p)
         else:
             add("fail", "xcode-tools", "command line tools not installed (the Rust linker needs them)", "xcode-select --install")
-        rc, p = run(["xcrun", "--find", "metal"])
-        if rc == 0:
-            add("ok", "metal-compiler", p)
-        else:
-            add("warn", "metal-compiler", "no `metal` compiler (only needed to build Metal shaders, not for these tools)",
-                "install Xcode, then: xcodebuild -downloadComponent MetalToolchain")
+        status, detail, fix = metal_compiler()
+        add(status, "metal-compiler", detail, fix)
     else:
         cc = shutil.which("cc") or shutil.which("gcc")
         if cc:
