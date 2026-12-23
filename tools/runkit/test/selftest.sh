@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=569
+  DECLARED=573
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1343,6 +1343,22 @@ if want keep; then
 fi
 
 # ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want beside; then
+  W=$T/beside; mkdir -p "$W/proj" "$W/other"; R=$B/runkit
+  export MPK_RUNKIT_HOME=$W/home MPK_RUNKIT_HEAVY_LOCK=$W/heavy.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_BESIDE_ROOTS=$W/proj
+  "$R" run --class measured --result "$W/alone.res" -- sh -c "cd '$W/proj' && perl -e 'sleep 2'" > "$W/alone.out" 2>&1
+  eq "beside: a measurement whose own children work in the project is alone" "$(cat "$W/alone.out" "$W/alone.res" | grep -c 'beside')" 0
+  ( cd "$W/proj" && exec perl -e 'sleep 60' ) & in=$!
+  ( cd "$W/other" && exec perl -e 'sleep 60' ) & out=$!
+  "$R" run --class measured --result "$W/r.res" -- true > "$W/r.out" 2>&1; rc=$?
+  eq "beside: a process of the project outside every job is named, in the output and in the result" "$rc $(grep -c "beside: $in perl" "$W/r.out") $(grep -c "^beside=$in perl" "$W/r.res")" "0 1 1"
+  eq "beside: one in another folder is not (the control)" "$(grep -c "beside: $out " "$W/r.out")" 0
+  "$R" run --class check --result "$W/c.res" -- true > "$W/c.out" 2>&1
+  eq "beside: a job that measures nothing does not look" "$(grep -c beside "$W/c.out" "$W/c.res" | grep -c ':0$')" 2
+  kill $in $out 2>/dev/null; wait $in $out 2>/dev/null
+  unset MPK_RUNKIT_JOBS_BESIDE_ROOTS MPK_RUNKIT_HOME MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HEAVY_POLL
+fi
+
 if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)

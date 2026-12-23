@@ -1058,6 +1058,8 @@ def write_json_kv(path, job):
         for k in ("id", "outcome", "rc", "exit", "reason", "class"):
             v = job[k]
             f.write("%s=%s\n" % (k if k != "rc" else "job_rc", "" if v is None else v))
+        for x in job["beside"] or []:
+            f.write("beside=%s\n" % x)
         if "gpu_restarts" in job.d:
             n = job["gpu_restarts"]
             f.write("gpu_restarts=%s\ngpu_by=%s\n" % ("not known" if n is None else n, ",".join(job["gpu_by"])))
@@ -1157,6 +1159,8 @@ def _execute(job, foreground, pfx, adm, stop):
         kw = keep.kw
     seen = [job["out"]] if job["out"] else keep.files
     out_sig = output_signature(seen)            # before the start: a first line written at once counts as output
+    beside = Beside(job, pfx)
+    beside.look(time.time())
     try:
         p = subprocess.Popen(job["cmd"], env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
                              start_new_session=True, **kw)
@@ -1188,6 +1192,7 @@ def _execute(job, foreground, pfx, adm, stop):
         except subprocess.TimeoutExpired:
             pass
         t = time.time()
+        beside.look(t)
         low = watch.step(t)
         if low:
             verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
@@ -1252,6 +1257,8 @@ def _execute(job, foreground, pfx, adm, stop):
             job.set(kept=keep.record(True))
         return finish(job, verdict[0], verdict[1], verdict[2], sig=None)
     s = p.returncode
+    beside.next = 0.0
+    beside.look(time.time())
     watch.end(s == 0)
     if outf:
         outf.close()
@@ -1261,6 +1268,84 @@ def _execute(job, foreground, pfx, adm, stop):
     if s < 0:
         return finish(job, "signal", 128 - s, "job died of signal %d" % -s, sig=-s)
     return finish(job, "ok" if s == 0 else "failed", s, "", rc=s)
+
+
+# ------------------------------------------------------------------ who else runs beside a measurement
+BESIDE_CLASSES = ("timing", "measured")
+
+
+def beside_roots():
+    """The folders whose processes count as the project's: [jobs] beside_roots, else the memory watcher's roots."""
+    v = conf("jobs", "beside_roots", None)
+    if v is None:
+        v = conf("memwatch", "roots", [])
+    return runkit_memwatch.good_roots(v.split(":") if isinstance(v, str) else v)[0]
+
+
+def beside_scan(job, roots):
+    """-> ["PID command"] of the processes under `roots` that are no child of a job: not in the tree of a registered job,
+    not a job's waiter or anything that started one. Such a process runs beside the measurement and nobody admitted it."""
+    procs = runkit_memwatch.processes()
+    up, kids = {p.pid: p.ppid for p in procs}, {}
+    for p in procs:
+        kids.setdefault(p.ppid, []).append(p.pid)
+    ours = set(runkit_memwatch.protected_pids())
+
+    def down(pid):
+        todo = [pid]
+        while todo:
+            x = todo.pop()
+            if x > 1 and x not in ours:
+                ours.add(x)
+                todo.extend(kids.get(x, ()))
+
+    def above(pid):
+        seen = set()
+        while pid > 1 and pid not in seen:
+            seen.add(pid)
+            pid = up.get(pid, 0)
+        ours.update(seen)
+
+    for r in [job.d] + all_recs():
+        if r.get("state") == "finished":
+            continue
+        for key in ("waiter", "pid"):
+            if r.get(key) and sched.same_process(r[key], r.get(key + "_start")):
+                down(r[key])
+                above(r[key])
+    watcher = runkit_memwatch.read_state() or {}
+    if watcher.get("pid") and runkit_memwatch.running():
+        down(watcher["pid"])
+    found = [p for p in procs if p.pid not in ours and p.uid == os.getuid() and p.name() != "sleep" and
+             (runkit_memwatch.under(p.exe, roots) or runkit_memwatch.under(p.cwd, roots))]
+    out = []
+    for p in found[:20]:
+        try:
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(p.pid)], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            cmd = ""
+        out.append("%d %s" % (p.pid, " ".join(cmd.split())[:200] or p.name()))
+    return out
+
+
+class Beside(object):
+    """Looks before a measurement starts, every half minute while it runs and when it ends; what it saw stays in the
+    record (`beside`), so that such a run cannot pass as alone."""
+
+    def __init__(self, job, pfx):
+        self.job, self.pfx, self.seen, self.next = job, pfx, {}, 0.0
+        self.roots = beside_roots() if job["class"] in BESIDE_CLASSES else []
+
+    def look(self, t):
+        if not self.roots or t < self.next:
+            return
+        self.next = t + float(conf("jobs", "beside_poll", 30.0))
+        new = [x for x in beside_scan(self.job, self.roots) if x.split(" ", 1)[0] not in self.seen]
+        for x in new[:max(0, 20 - len(self.seen))]:
+            self.seen[x.split(" ", 1)[0]] = x
+            say(self.pfx, "job %s is not alone, beside: %s" % (self.job["id"], x))
+        if new:
+            self.job.set(beside=list(self.seen.values()))
 
 
 class Watch(object):

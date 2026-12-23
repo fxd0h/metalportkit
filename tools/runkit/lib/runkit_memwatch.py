@@ -53,11 +53,8 @@ Settings and what it may stop: see lib/runkit_memwatch.py. Exit 4: not macOS.
 NEVER = ("*/sh", "*/bash", "*/zsh", "*/dash", "*/fish", "*/tmux", "*/ssh", "*/sshd", "*/claude", "*/claude/*")
 
 
-def settings():
-    g = lambda k, d: float(cfg.get("memwatch", k, d))
-    roots = cfg.get("memwatch", "roots", [])
-    if isinstance(roots, str):
-        roots = roots.split(":")
+def good_roots(roots):
+    """-> (the folders that mark a program as the project's, the ones refused)."""
     good, refused = [], []
     home = os.path.realpath(os.path.expanduser("~"))
     for r in roots:
@@ -69,6 +66,15 @@ def settings():
             refused.append(p)
         else:
             good.append(p)
+    return good, refused
+
+
+def settings():
+    g = lambda k, d: float(cfg.get("memwatch", k, d))
+    roots = cfg.get("memwatch", "roots", [])
+    if isinstance(roots, str):
+        roots = roots.split(":")
+    good, refused = good_roots(roots)
     never = cfg.get("memwatch", "never", [])
     if isinstance(never, str):
         never = never.split(":")
