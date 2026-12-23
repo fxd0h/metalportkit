@@ -4,6 +4,7 @@
 
 ### Added
 
+- runkit: job files no longer hold secret values (environment, command lines, lock sidecars, build log, MCP answers); `jobs relaunch` takes them from the caller; new `runkit jobs scrub [--apply]` for the files already written.
 - runkit: a `timing` or `measured` job records every process of the project's folders that is no child of a job (`beside: PID command`), so that it cannot pass as a run alone.
 - runkit doctor --scripts: RK008, a wrapper (nice, env, nohup, timeout, lockf, runkit run) in front of `$*`/`$@` in an ssh command, where the remote shell lets everything after the first `;` run outside it.
 - ringtrace: producers that start at the same moment on one stale object no longer both take it over: the claim is a compare-and-swap of the header state, the others wait and then share the winner's object. Two that create a fresh object together no longer fail on its size.

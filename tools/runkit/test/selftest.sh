@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=573
+  DECLARED=580
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1344,6 +1344,28 @@ if want keep; then
 fi
 
 # ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want secrets; then
+  W=$T/secrets; mkdir -p "$W"; R=$B/runkit; export MPK_RUNKIT_HOME=$W/home MPK_RUNKIT_HEAVY_LOCK=$W/heavy.lock MPK_RUNKIT_HEAVY_POLL=1
+  V=sv-7f3a9c   # the value that must not reach any file
+  J=$(env DEMO_TOKEN=$V PGPASSWORD=$V MONKEY=banana KEYBOARD=us TOKENIZERS_PARALLELISM=on SHOP_PIN=$V MPK_RUNKIT_JOBS_PRIVATE_NAMES='SHOP_*' \
+      "$R" start --class check --slots 2 --result "$W/a.res" -- env AWS_SECRET_ACCESS_KEY=$V sh -c 'echo "got ${DEMO_TOKEN:+t}${AWS_SECRET_ACCESS_KEY:+a}${MONKEY}"' | sed -n 's/^JOB \([^ ]*\).*/\1/p')
+  "$R" wait --job "$J" --timeout 30 >/dev/null 2>&1
+  eq "secrets: the job itself gets the values" "$(grep -c '^got tabanana$' "$MPK_RUNKIT_HOME/jobs/$J.out")" 1
+  eq "secrets: no file of the job holds one" "$(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ')" 0
+  eq "secrets: the names are kept, and the names that only look alike keep their values" "$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1])); print(sorted(set(e["MPK_RUNKIT_LEFT_OUT"].split(",")) & {"DEMO_TOKEN","PGPASSWORD","SHOP_PIN","MONKEY","KEYBOARD","TOKENIZERS_PARALLELISM"}), e["MONKEY"], e["KEYBOARD"], e["TOKENIZERS_PARALLELISM"])' "$MPK_RUNKIT_HOME/jobs/$J.env.json")" "['DEMO_TOKEN', 'PGPASSWORD', 'SHOP_PIN'] banana us on"
+  eq "secrets: jobs output does not print one" "$({ "$R" jobs --all; "$R" jobs --all --json; } 2>&1 | grep -c "$V")" 0
+  out=$(env -u PGPASSWORD -u SHOP_PIN DEMO_TOKEN=$V AWS_SECRET_ACCESS_KEY=$V "$R" jobs relaunch "$J" 2>&1); J2=$(printf '%s\n' "$out" | sed -n 's/^JOB \([^ ]*\).*/\1/p')
+  "$R" wait --job "$J2" --timeout 30 >/dev/null 2>&1
+  eq "secrets: a relaunch takes them from the caller and says which are missing" "$(printf '%s\n' "$out" | grep -c 'runs without: PGPASSWORD, SHOP_PIN$') $(grep -c '^got tabanana$' "$MPK_RUNKIT_HOME/jobs/$J2.out") $(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ')" "1 1 0"
+  # files written before the values were left out
+  printf '{"DEMO_TOKEN": "%s", "MONKEY": "banana"}' "$V" > "$MPK_RUNKIT_HOME/jobs/$J.env.json"; printf 'waiting before: env DEMO_TOKEN=%s true\n' "$V" > "$MPK_RUNKIT_HOME/jobs/$J.log"
+  out=$("$R" jobs scrub 2>&1)
+  eq "secrets: scrub without --apply counts, names and changes nothing" "$(printf '%s' "$out" | grep -c 'name=DEMO_TOKEN') $(printf '%s' "$out" | grep -c 'dry-run env_files=1 records=0 logs=1') $(printf '%s' "$out" | grep -c "$V") $(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ')" "1 1 0 2"
+  "$R" jobs scrub --apply >/dev/null 2>&1
+  eq "secrets: scrub --apply takes the values out and keeps the rest" "$(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ') $(grep -c banana "$MPK_RUNKIT_HOME/jobs/$J.env.json") $(stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$J.env.json" 2>/dev/null || stat -c %a "$MPK_RUNKIT_HOME/jobs/$J.env.json")" "0 1 600"
+  unset MPK_RUNKIT_HOME MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HEAVY_POLL
+fi
+
 if want beside; then
   W=$T/beside; mkdir -p "$W/proj" "$W/other"; R=$B/runkit
   export MPK_RUNKIT_HOME=$W/home MPK_RUNKIT_HEAVY_LOCK=$W/heavy.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_BESIDE_ROOTS=$W/proj

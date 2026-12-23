@@ -33,6 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import labfarm_cfg as cfg  # noqa: E402
 import mpk_manifest  # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "runkit", "lib"))
+import runkit_secrets as secrets  # noqa: E402
 
 USAGE = __doc__
 
@@ -252,7 +254,7 @@ def main(argv):
         if l.startswith("JOB "):
             jid = l.split()[1]
     rec = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "host": chosen, "job": jid, "start_exit": rc,
-           "queues": seen, "max_queue": maxq, "cmd": cmd, "artefacts": arts, "build": build_id or jid}
+           "queues": seen, "max_queue": maxq, "cmd": secrets.redact_argv(cmd), "artefacts": arts, "build": build_id or jid}
     os.makedirs(cfg.home(), exist_ok=True)
     with open(os.path.join(cfg.home(), "builds.jsonl"), "a") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
