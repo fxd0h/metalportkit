@@ -8,6 +8,7 @@
   runkit build  ...   DEPRECATED: forwards to `labfarm build` (routing + verified artefacts)
   runkit doctor [--scripts DIR] [--strict]                         self-check; lint scripts for self-matching waits
   runkit run    [options] -- CMD...   same as runkit-heavy (foreground, registered)
+  runkit memwatch start|stop|status|run                            one watcher per machine: protects it however a job was started
   runkit running --name N [--args RE]   is program N running? by argv[0] basename, never by command text
 Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
 import os, subprocess, sys
@@ -75,6 +76,12 @@ def doctor(argv):
     except OSError as e:
         print("FAIL ps: %s" % e)
         bad += 1
+    try:
+        import runkit_memwatch
+        for line in runkit_memwatch.doctor_lines():          # a warning, not a fault of runkit itself
+            print(line)
+    except Exception as e:
+        print("WARN memwatch: cannot check: %s" % e)
     print("DOCTOR self verdict=%s" % ("FAIL" if bad else "CLEAN"))
     return 1 if bad else 0
 
@@ -103,6 +110,9 @@ def main(argv):
         return subprocess.call([sys.executable, lf, "build"] + rest)
     if c == "doctor":
         return doctor(rest)
+    if c == "memwatch":
+        import runkit_memwatch
+        return runkit_memwatch.main(rest)
     if c == "running":
         return J.cmd_running(rest)
     if c == "run":

@@ -910,8 +910,11 @@ if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
 fi
 
+# ---------------------------------------------------------------- memwatch (fake memory figures, small real jobs)
+if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
+
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=389
+DECLARED=390
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi

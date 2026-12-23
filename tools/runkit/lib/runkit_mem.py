@@ -122,3 +122,35 @@ def runtime_low(snap, st=None):
     if snap["avail"] < st["rt_avail_mb"] * MIB:
         return "available memory %d MB < %d MB" % (snap["avail"] // MIB, st["rt_avail_mb"])
     return ""
+
+
+_mach = {}
+
+
+def snapshot_fast():
+    """memsize, wired and avail as snapshot() counts them, without starting a program: for a watcher that samples four
+    times a second. Same test hook. macOS only (host_statistics64)."""
+    fk = _fake()
+    if "memsize_mb" in fk and "wired_mb" in fk and "avail_mb" in fk:
+        return dict(memsize=fk["memsize_mb"] * MIB, wired=fk["wired_mb"] * MIB, avail=fk["avail_mb"] * MIB)
+    import ctypes
+    if not _mach:
+        L = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        L.mach_host_self.restype = ctypes.c_uint
+        host, size, n = L.mach_host_self(), ctypes.c_uint64(0), ctypes.c_size_t(8)
+        L.sysctlbyname(b"hw.memsize", ctypes.byref(size), ctypes.byref(n), None, ctypes.c_size_t(0))
+        page = ctypes.c_size_t(0)
+        L.host_page_size(host, ctypes.byref(page))
+        _mach.update(lib=L, host=host, memsize=size.value, page=page.value)
+    L = _mach["lib"]
+    v = (ctypes.c_uint32 * 40)()                        # struct vm_statistics64 as 32-bit words
+    count = ctypes.c_uint32(40)
+    if L.host_statistics64(_mach["host"], 4, v, ctypes.byref(count)) != 0:     # HOST_VM_INFO64
+        raise OSError("host_statistics64 failed")
+    free, inactive, wired, purgeable = v[0], v[2], v[3], v[22]
+    page = _mach["page"]
+    s = dict(memsize=_mach["memsize"], wired=wired * page, avail=(free + inactive + purgeable) * page)
+    for k in ("memsize", "wired", "avail"):
+        if k + "_mb" in fk:
+            s[k] = fk[k + "_mb"] * MIB
+    return s

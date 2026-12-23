@@ -14,6 +14,10 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
    live switch. Never override the gate to "just see".
 3. Write down the expected result and what each outcome decides, before running.
 
+On a Mac that runs GPU jobs, keep the memory watcher running: `runkit memwatch start` (once per machine, with
+`[memwatch] roots` set), and check it with `runkit memwatch status`. A guard around one command protects only that
+command; the watcher also covers a job started by plain ssh. It stops only what is under its roots.
+
 ## Noise
 - Run the unchanged program N times (N >= 3, more if it is cheap) and keep the spread. A difference smaller than
   that spread is not a result. `runkit-compare` and `runkit-speed-gate` apply this; use them, do not eyeball logs.
