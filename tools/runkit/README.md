@@ -302,6 +302,14 @@ runkit doctor --scripts ~/work/scripts                  # lint your scripts for 
 
 `runkit wait` is the only way to wait: do not write `while pgrep -f ...; do sleep; done` (the lint says so).
 
+**Silent holders.** The idle watchdog cannot catch a job that computes without a word: CPU time counts as activity, and so
+does any sampling wrapper around the job that uses CPU itself. So a second signal is reported: a running job with no output for
+`--silent-min` minutes (default 10, `[jobs] silent_min`, 0 = off) is shown as `SILENT` by `runkit jobs`, and every job waiting
+behind it prints `slot held by job ID (...), silent for N min` (again after each further period; `runkit wait --job` passes it on to
+stderr). It is a report: nothing is killed. Output is seen in the `--out` file (`runkit start` always has one) or in the supervisor's
+stdout and stderr when they are files. A terminal or a pipe cannot be watched from outside, so there the report says how long the job
+has run and that its output is not visible.
+
 **Return codes.** A job's own status and the tool's are never mixed up: `wait --job` prints
 `JOB id state=finished outcome=failed rc=75 exit=75`; `rc` is what the job returned, empty when it never ran or was killed.
 Exit of `wait`: 0 the job finished with rc 0; 1 it finished with another rc; 70 lost; 71 killed as idle; 124 killed by its wall cap;
@@ -356,7 +364,7 @@ Only the pieces that stand alone are included, and the self-test is the evidence
 
 ## Tests
 
-`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, cap, lint, config, gate, build) checks every tool with synthetic data and a
+`test/selftest.sh [filter]` (filters: heavy, wait, jobs, slots, idle, silent, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
 throw-away git repository; every fail-closed path of the gate has a seeded failure that must refuse. The number of checks is the selftest's
 last line (`runkit selftest: N passed, 0 failed`); CI prints it, no document repeats it.
 It waits for real timeouts, so it takes about a minute. `tools/test-install-dash.sh` runs the installer's prompt and a dry run under dash with no terminal. It leaves its work directory under `scratch/`.

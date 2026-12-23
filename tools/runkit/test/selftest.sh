@@ -417,7 +417,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
+if want jobs || want wait || want slots || want idle || want silent || want cap || want lint || want doctor || want prio || want class || want build || want relaunch; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -572,6 +572,38 @@ if want idle; then
   "$B/runkit-heavy" --idle-min 0.03 --kill-idle --timeout 6 -- bash -c 'while :; do :; done' 2>/dev/null; eq "a CPU-bound job is not killed as idle (hits the cap, 124)" $? 124
   "$B/runkit-heavy" --idle-min 0.03 --kill-idle --out "$T/idle-out.txt" -- bash -c 'for i in 1 2 3 4 5 6 7 8; do echo line $i; sleep 1; done' 2>/dev/null
   eq "a job that keeps writing output is not idle" $? 0
+fi
+
+if want silent; then
+  export MPK_RUNKIT_HEAVY_POLL=0.2
+  Si=$T/silent; mkdir -p "$Si"; : > "$Si/w.err"
+  # a CPU-bound job with no output: never idle, but silent
+  out=$("$R" start --class check --slots 1 --silent-min 0.03 --idle-min 0.03 -- bash -c 'while :; do :; done'); JS=$(jid "$out"); sleep 4
+  "$R" jobs | grep "$JS" | grep -q 'SILENT: holds its slot, silent for'; ok "silent: jobs reports a busy job that says nothing" $?
+  eq "silent: the same job is not idle (CPU counts as activity)" "$(jf "$JS" idle)" ""
+  out=$("$R" start --class check --slots 1 -- true); JW=$(jid "$out")
+  echo "$out" | grep -q "held=\"slot held by job $JS .*silent for"; ok "silent: start of a queued job names the silent holder" $?
+  "$R" jobs | grep "$JW" | grep -q "slot held by job $JS .*silent for"; ok "silent: jobs names the holder on the waiting job's line" $?
+  "$R" wait --job "$JW" --timeout 3 >/dev/null 2>"$Si/w.err"
+  grep -q "slot held by job $JS .*silent for" "$MPK_RUNKIT_HOME/jobs/$JW.log"; ok "silent: the waiting job says who holds the slot" $?
+  grep -q "slot held by job $JS" "$Si/w.err"; ok "silent: runkit wait passes it on to stderr" $?
+  eq "silent: reported only, the holder still runs" "$(jf "$JS" state)" running
+  killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; "$R" jobs --ack-lost >/dev/null
+  # a job that keeps writing is not silent; 0 turns the report off
+  out=$("$R" start --silent-min 0.04 -- bash -c 'while :; do echo tick; sleep 0.5; done'); JT=$(jid "$out"); sleep 4
+  "$R" jobs | grep "$JT" | grep -q SILENT; [ $? -ne 0 ]; ok "silent: a job that writes is not reported" $?
+  killjob "$JT"; "$R" jobs --ack-lost >/dev/null
+  out=$("$R" start --silent-min 0 -- sleep 20); JZ=$(jid "$out"); sleep 1
+  "$R" jobs | grep "$JZ" | grep -q SILENT; [ $? -ne 0 ]; ok "silent: --silent-min 0 reports nothing" $?
+  killjob "$JZ"; "$R" jobs --ack-lost >/dev/null
+  # foreground runkit-heavy: a file as stdout is watched; a pipe cannot be, and the report says so
+  "$B/runkit-heavy" --silent-min 0.03 --name to-file -- sleep 6 > "$Si/fg.out" 2>&1 & f1=$!; sleep 4
+  "$R" jobs | grep 'sleep 6' | grep -q 'silent for'; ok "silent: runkit-heavy redirected to a file is watched" $?
+  wait $f1
+  ( "$B/runkit-heavy" --silent-min 0.03 -- sleep 6 2>&1 | cat >/dev/null ) & f2=$!; sleep 4
+  "$R" jobs | grep 'sleep 6' | grep -q 'output not visible'; ok "silent: through a pipe the report says the output is not visible" $?
+  wait $f2
+  unset MPK_RUNKIT_HEAVY_POLL
 fi
 
 if want cap; then
@@ -806,7 +838,7 @@ if want selftests17; then
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=367
+DECLARED=378
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi
