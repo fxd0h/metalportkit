@@ -4,6 +4,7 @@
   runkit-critpath --input thread-state.xml --thread NAME [--frames N | --frame-ms MS] [--depth 3] [--min-ms 0.3]
                   [--window T0,T1] [--format table|tsv] [--syscalls FILE] [--merge-us 30]       wait-for chain of one thread
   runkit-critpath waste DIR --frames N|--fps F [--config FILE] [...]    exact partition of the wall time (waste -h)
+  runkit-critpath wakes DIR --frames N|--fps F [--config FILE] [...]    who wakes whom, per frame (wakes -h)
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
   runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
@@ -777,6 +778,34 @@ def options(argv, known, flags=()):
     return pos, o
 
 
+def config(given):
+    path = mpk_config.get("runkit", "critpath.config", flag=given, default=None)
+    if path and not os.path.isfile(path):
+        raise BadConfig("no config file %s" % path)
+    try:
+        return Config(mpk_config.parse_file(path) if path else NO_CONFIG)
+    except (ValueError, KeyError, AttributeError, TypeError) as e:
+        raise BadConfig("%s: %s" % (path, e))
+
+
+def window(w, o):
+    one = lambda k: o[k][-1] if o[k] else None
+    t0, t1 = (int(x) for x in one("--window").split(",")) if one("--window") else (w.tr.t0_common(), w.tr.t1)
+    if t1 <= t0:
+        raise ValueError("empty window %d,%d" % (t0, t1))
+    nfr = float(one("--fps")) * (t1 - t0) / 1e9 if one("--fps") else float(one("--frames"))
+    if not nfr > 0:
+        raise ValueError("the number of frames must be positive")
+    return t0, t1, nfr
+
+
+def opened(pos, o, merge_ns, counters):
+    if len(pos) != 1 or bool(o["--frames"]) == bool(o["--fps"]):
+        raise ValueError("needs one DIR and either --frames or --fps")
+    w = Waste(pos[0], config(o["--config"][-1] if o["--config"] else None), o["--pid"][-1] if o["--pid"] else None, merge_ns, counters)
+    return (w,) + window(w, o)
+
+
 def cmd_waste(argv):
     pos, o = options(argv, ("--frames", "--fps", "--config", "--root", "--frames-of", "--pid", "--window", "--depth", "--merge-us",
                             "--top", "--json"), ("--no-counters",))
@@ -785,23 +814,12 @@ def cmd_waste(argv):
     if len(pos) != 1 or bool(o["--frames"]) == bool(o["--fps"]):
         raise ValueError("needs one DIR and either --frames or --fps")
     roots, frames_of = pair("--root"), {k: float(v) for k, v in pair("--frames-of").items()}
-    path = mpk_config.get("runkit", "critpath.config", flag=one("--config"), default=None)
-    if path and not os.path.isfile(path):
-        raise BadConfig("no config file %s" % path)
-    try:
-        cfg = Config(mpk_config.parse_file(path) if path else NO_CONFIG)
-    except (ValueError, KeyError, AttributeError, TypeError) as e:
-        raise BadConfig("%s: %s" % (path, e))
+    cfg = config(one("--config"))
     names = cfg.roots + [r for r in roots if r not in cfg.roots]
     if not names:
         raise ValueError("no root thread: --root ROLE=THREAD or `roots` in the config")
     w = Waste(pos[0], cfg, one("--pid"), int(float(one("--merge-us", 30)) * 1000), not o["--no-counters"])
-    t0, t1 = (int(x) for x in one("--window").split(",")) if one("--window") else (w.tr.t0_common(), w.tr.t1)
-    if t1 <= t0:
-        raise ValueError("empty window %d,%d" % (t0, t1))
-    nfr = float(one("--fps")) * (t1 - t0) / 1e9 if one("--fps") else float(one("--frames"))
-    if not nfr > 0:
-        raise ValueError("the number of frames must be positive")
+    t0, t1, nfr = window(w, o)
     print("# %s: window %.1f ms, %d threads, %d samples; roles %s" % (pos[0], (t1 - t0) / 1e6, len(w.tr.segs), sum(map(len, w.smp.values())),
           " ".join("%s=%d" % x for x in collections.Counter(w.role.values()).items())))
     if not w.ctr:
@@ -818,6 +836,61 @@ def cmd_waste(argv):
         with open(one("--json"), "w") as f:
             json.dump(out, f, indent=1)
     return bad
+
+
+# ---- wakes: who wakes whom ----------------------------------------------------------------------------------------
+
+WAKES_USAGE = """runkit-critpath wakes DIR --frames N | --fps F [--config FILE] [--pid P] [--window T0,T1] [--min 0.05] [--json OUT]
+
+Every end of a block in the window, counted once and given to the group of the thread that ended it (DIR and config as for `waste`).
+A group is the role of the config, else the thread's name without its last number (`worker-3` -> `worker`).
+Per row, per frame: wakes; short = the woken thread ran less than 20 us before it blocked again (the wake cost about as much as the work);
+run us = median time on a core after the wake; latency us = median from runnable to on a core.
+`timer` = the wait timed out, `interrupt` = a device or timer, `external` = the kernel or another process."""
+SHORT = 20000
+
+
+def group(name):
+    return re.sub(r"[\s\-_#]*\d+$", "", name) or name
+
+
+def wakes(w, t0, t1):
+    """{(waker group, woken group): [(run ns after the wake, latency ns)]} over the wakes in [t0, t1)."""
+    out, tr = collections.defaultdict(list), w.tr
+    for t, v in tr.segs.items():
+        for i in range(1, len(v)):
+            if v[i][2] != "Runnable" or v[i - 1][2] not in BLK or not t0 <= v[i][0] < t1:
+                continue
+            by = v[i][3]
+            who = ("timer" if by in (None, TIMEOUT) or tr.site(t, *v[i - 1][:2])[3] else "external" if by.startswith("ext:") or by not in tr.segs
+                   else "interrupt" if tr.in_irq(by, v[i][0]) else group(w.R(by)))
+            j, run, first = i, 0, None
+            while j < len(v) and v[j][2] not in BLK:
+                if v[j][2] == "Running":
+                    run += v[j][1] - v[j][0]
+                    first = v[j][0] if first is None else first
+                j += 1
+            out[who, group(w.R(t))].append((run, (first or v[i][1]) - v[i][0]))
+    return out
+
+
+def cmd_wakes(argv):
+    pos, o = options(argv, ("--frames", "--fps", "--config", "--pid", "--window", "--min", "--json"))
+    w, t0, t1, nfr = opened(pos, o, 0, False)
+    d, med = wakes(w, t0, t1), lambda x: sorted(x)[len(x) // 2] / 1000
+    n = sum(map(len, d.values()))
+    print("# %s: window %.1f ms, %.1f frames, %d wakes = %.1f per frame" % (pos[0], (t1 - t0) / 1e6, nfr, n, n / nfr))
+    print("%-28s %-28s %9s %9s %9s %10s" % ("woken by", "thread", "wakes/f", "short/f", "run us", "latency us"))
+    js = []
+    for (a, b), v in sorted(d.items(), key=lambda x: (-len(x[1]), x[0])):
+        r = dict(waker=a, woken=b, wakes=len(v) / nfr, short=sum(x[0] < SHORT for x in v) / nfr, run_us=med([x[0] for x in v]), latency_us=med([x[1] for x in v]))
+        js.append(r)
+        if r["wakes"] >= float(o["--min"][-1] if o["--min"] else .05):
+            print("%-28s %-28s %9.2f %9.2f %9.1f %10.1f" % (a[:28], b[:28], r["wakes"], r["short"], r["run_us"], r["latency_us"]))
+    if o["--json"]:
+        with open(o["--json"][-1], "w") as f:
+            json.dump(js, f, indent=1)
+    return mpk_exit.OK
 
 
 # ---- export, recording options, per-thread counts -----------------------------------------------------------------
@@ -1174,6 +1247,31 @@ def selftest_waste(t):
     assert rc == 3 and "system calls" in out, "an empty syscall table must stop it: %s %s" % (rc, out)
 
 
+def selftest_wakes(t):
+    d, n = os.path.join(t, "wakes"), 20
+    cfg = waste_case(d)
+    argv = ["wakes", d, "--frames", str(n), "--window", "1000,%d" % (1000 + n * 20_000_000), "--config", cfg]
+    rc, txt = quiet(argv + ["--json", d + "/out.json"])
+    assert rc == 0 and "100 wakes = 5.0 per frame" in txt, txt
+    with open(d + "/out.json") as f:
+        got = {(r["waker"], r["woken"]): (r["wakes"], r["short"], r["run_us"], r["latency_us"]) for r in json.load(f)}
+    want = {("worker", "update"): (1, 0, 1500, 1000), ("holder", "render"): (1, 1, 5, 1), ("worker", "render"): (1, 0, 8499, 1),
+            ("holder", "worker"): (1, 0, 4000, 1000)}
+    for k, x in want.items():
+        assert k in got and all(abs(a - b) < .01 for a, b in zip(got[k], x)), (k, got.get(k), x, txt)
+    assert got["timer", "update"][0] == 1 and len(got) == 5, "the wait that timed out names a thread, but nobody woke it\n" + txt
+    # fault: a program that blocks once more per frame must raise the count
+    w = Waste(d, config(cfg), None, 0, False)
+    a = sum(map(len, wakes(w, 1000, 1000 + n * 20_000_000).values()))
+    k = next(k for k in w.tr.segs if w.tr.names[k] == "holder")
+    w.tr.segs[k] = [x for s0, s1, st, by, core in w.tr.segs[k] for x in (
+        [(s0, s0 + 1000, st, by, core), (s0 + 1000, s0 + 2000, "Blocked", None, None), (s0 + 2000, s0 + 3000, "Runnable", "0x3", None), (s0 + 3000, s1, st, by, core)]
+        if st == "Running" else [(s0, s1, st, by, core)])]
+    assert sum(map(len, wakes(w, 1000, 1000 + n * 20_000_000).values())) == a + n
+    assert group("host rayon 12") == "host rayon" and group("decode-3") == "decode" and group("7") == "7"
+    assert quiet(["wakes", d])[0] == 2 and quiet(["wakes", d + "/none", "--frames", "1"])[0] == 3
+
+
 def selftest_tools(t):
     # the documented example config is valid, and reads the same without tomllib (Python < 3.11)
     ex = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "docs", "runkit", "critpath-waste.example.toml")
@@ -1275,6 +1373,7 @@ def selftest():
     assert set(got) == {"worker3"} and abs(got["worker3"] - 10) < .02, got
     assert set(chain_of(loop, merge_us=0)) == set(chain_of(case_loop(os.path.join(t, "far"), 100_000))) == {"worker1", "worker2", "worker3"}
     selftest_waste(t)
+    selftest_wakes(t)
     selftest_tools(t)
     print("selftest ok")
 
@@ -1297,7 +1396,7 @@ def main(argv):
     if not argv or (argv[0] in ("-h", "--help")):
         print(__doc__)
         return 0
-    cmd = {"waste": (cmd_waste, WASTE_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
+    cmd = {"waste": (cmd_waste, WASTE_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
            "threads": (cmd_threads, __doc__)}.get(argv[0])
     if cmd and ("-h" in argv or "--help" in argv):
         print(cmd[1])
