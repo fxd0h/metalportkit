@@ -87,4 +87,4 @@ description only with this test before and after. Result of the change from 12 t
 | before | 7 of 16 | 6 of 16 |
 | after | 16 of 16 | 16 of 16 |
 
-One round each, one question for each tool; the questions were written by the author of the tools.
+One round before, two after with the same score, each with fresh agents and a fresh world. The author of the tools wrote the questions.

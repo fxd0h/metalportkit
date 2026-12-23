@@ -200,7 +200,7 @@ class T(unittest.TestCase):
 
     def test_running_and_memory(self):
         r = self.says(self.idle.call("is_program_running", name="blobserver"), "Yes")
-        self.assertIn(str(r["data"]["pids"][0]), self.read("live.json"))
+        self.assertIn(json.loads(self.read("live.json"))["blobserver"], r["data"]["pids"])          # another world may run one too
         self.says(self.idle.call("is_program_running", name="blobserver-2"), "No, ")
         self.says(self.idle.call("does_memory_fit", need_gb=40), "No: 40 GB", "28.3")
         self.says(self.idle.call("does_memory_fit", need_gb=20), "Yes: 20 GB")
