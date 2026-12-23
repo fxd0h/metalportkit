@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=489
+  DECLARED=511
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -458,7 +458,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -791,6 +791,61 @@ if want fifo; then
   touch "$F/go"; "$R" wait --job $O --timeout 30 >/dev/null; "$R" wait --job $A --timeout 30 >/dev/null
   [ -e "$F/nested" ]; ok "fifo: a nested job of the class does not deadlock behind older waiters" $?
   unset MPK_RUNKIT_HEAVY_POLL
+fi
+
+if want shlock; then
+  # runkit-lock run --shared: many at once, never beside an exclusive one, a waiting exclusive one goes first
+  H=$T/shlock; mkdir -p "$H"; L=$B/runkit-lock; K=$H/gpu.lock
+  export MPK_RUNKIT_LOCK_POLL_S=0.1 MPK_RUNKIT_LOCK_REAP_S=1
+  hold() { printf 'echo in-%s >> %s/order; while [ ! -e %s/%s ]; do sleep 0.1; done; echo out-%s >> %s/order' $1 "$H" "$H" $1 $1 "$H"; }
+  seen() { local i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && return 1; sleep 0.1; done; }
+  take() { local n=$1; shift; "${TAKE:-$L}" run --lock "$K" --wait-max 60 "$@" -- bash -c "$(hold $n)" 2>"$H/$n.err" & eval "P_$n=$!"; }
+  take s1 --shared; take s2 --shared; seen "$H/order" in-s1 && seen "$H/order" in-s2; ok "shared: two hold at once" $?
+  "$L" status --lock "$K" >"$H/st" 2>&1; eq "shared: status names both holders" "$(grep -c '^  shared pid=[0-9]* alive=True' "$H/st")" 2
+  take x; seen "$H/x.err" 'waiting for .*2 shared holder'; ok "shared: exclusive waits and names the shared holders" $?
+  take s3 --shared; seen "$H/s3.err" 'an exclusive job waits first'; ok "shared: a new shared waits behind a waiting exclusive" $?
+  "$L" status --lock "$K" | grep -q 'exclusive_waiting_pid='; ok "shared: status says an exclusive one waits" $?
+  touch "$H/s1"; seen "$H/order" out-s1; sleep 0.5; ! grep -q in-x "$H/order"; ok "shared: exclusive waits for the second too" $?
+  touch "$H/s2"; seen "$H/order" in-x; ok "shared: then the exclusive runs" $?
+  "$L" status --dir "$H" >"$H/st"; grep -q 'gpu.lock kind=' "$H/st"; ok "shared: --dir names the exclusive holder" $?
+  touch "$H/x" "$H/s3"; wait $P_s1 $P_s2 $P_x $P_s3
+  eq "shared: order was shared, exclusive, late shared" "$(grep in- "$H/order" | sed -n '3,4p' | tr '\n' ' ')" "in-x in-s3 "
+  # the exclusive one gives its place back at its maximum
+  rm -f "$H"/*; take s1 --shared; seen "$H/order" in-s1
+  "$L" run --lock "$K" --wait-max 2 -- true 2>"$H/x.err" & x=$!; sleep 0.5
+  take s2 --shared; sleep 0.7; ! grep -q in-s2 "$H/order"; ok "shared: held back while the exclusive one still waits" $?
+  wait $x; eq "shared: the exclusive one gives up at its maximum (75)" $? 75
+  seen "$H/order" in-s2; ok "shared: and the shared go on" $?
+  touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2
+  # a stopped exclusive waiter cannot leave: past its maximum it holds nobody back
+  rm -f "$H"/*; take s1 --shared; seen "$H/order" in-s1
+  "$L" run --lock "$K" --wait-max 1 -- true 2>"$H/x.err" & x=$!; seen "$H/x.err" waiting; kill -STOP $x
+  take s2 --shared; seen "$H/order" in-s2; ok "shared: a stopped exclusive waiter blocks nobody after its maximum" $?
+  kill -9 $x; touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2 $x 2>/dev/null
+  # killed holders of each kind
+  for kind in --shared ""; do
+    rm -f "$H"/*; take s1 $kind; seen "$H/order" in-s1
+    take x; seen "$H/x.err" waiting; kill -9 $P_s1; touch "$H/x"; wait $P_x; eq "shared: a killed ${kind:-exclusive} holder frees the lock" $? 0
+    "$L" status --lock "$K" >"$H/st"; ! grep -q 'alive=True' "$H/st" && ! grep -q '^  shared' "$H/st"
+    ok "shared: ... and leaves no holder behind (${kind:-exclusive})" $?
+    touch "$H/s1"
+  done
+  # nesting, and under a runkit job
+  rm -f "$H"/*
+  "$L" run --lock "$K" --shared -- "$L" run --lock "$K" --shared --wait-max 3 -- true 2>"$H/n.err"; ok "shared: shared inside shared runs" $?
+  "$L" run --lock "$K" -- "$L" run --lock "$K" --shared --wait-max 3 -- true 2>"$H/n.err"; ok "shared: shared inside exclusive runs" $?
+  "$L" run --lock "$K" --shared -- "$L" run --lock "$K" --wait-max 30 -- true 2>"$H/n.err"; eq "shared: exclusive inside shared is refused at once" $? 2
+  "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --shared --wait-max 5 -- true >"$H/n.out" 2>&1 &&
+    "$B/runkit-heavy" --class timing --wait-max 20 -- "$L" run --lock "$K" --wait-max 5 -- true >>"$H/n.out" 2>&1
+  ok "shared: both kinds inside an exclusive runkit job do not wait for their parent" $?
+  # injected fault: a shared taker that ignores the gate overtakes the waiting exclusive one, and the order check sees it
+  rm -f "$H"/*; mkdir -p "$H/bad"
+  sed 's/free = try_flock(gfd, fcntl.LOCK_SH)$/free = True/' "$ROOT/lib/runkit_lock.py" >"$H/bad/runkit_lock.py"
+  printf '#!/bin/bash\nPYTHONPATH=%s exec python3 %s/bad/runkit_lock.py "$@"\n' "$ROOT/lib" "$H" >"$H/bad/lock"; chmod +x "$H/bad/lock"
+  TAKE=$H/bad/lock; take s1 --shared; seen "$H/order" in-s1; take x; seen "$H/x.err" waiting; take s3 --shared
+  seen "$H/order" in-s3; ok "shared: injected fault (gate ignored) is seen: the late shared overtakes" $?
+  touch "$H/s1" "$H/s3" "$H/x"; wait $P_s1 $P_x $P_s3; unset TAKE
+  unset MPK_RUNKIT_LOCK_POLL_S MPK_RUNKIT_LOCK_REAP_S
 fi
 
 if want prio; then

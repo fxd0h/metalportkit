@@ -454,5 +454,10 @@ minutes (progress = CPU time of the tree, growth of a `--progress` file, or `run
 than M minutes (exit 124). `runkit-lock watchdog --dir D` does the same for every holder record in D from outside (run
 it every 2 minutes, see `launchd/`), also reaps the orphans of a dead wrapper, and `AppLock` and the idle kill of
 `runkit-heavy` use the same records and alert format (`LOCK-ALERT` lines to `--alert` files / `MPK_RUNKIT_LOCK_ALERTS`).
+`runkit-lock run --shared` takes the lock shared: any number of holders run side by side, never beside an exclusive one. One use:
+one GPU lock per machine, every GPU job shared, a test that faults the GPU on purpose exclusive. A waiting exclusive job holds new
+shared ones back until it runs or its `--wait-max` passes. `runkit-lock status` names every shared holder. Exclusive users that
+run an older copy do not take the gate, so a stream of shared holders can starve them; move them over together.
+
 `runkit-lock wait` is a wait loop with a deadline that matches process NAMES, never command lines. `runkit-ssh` is ssh
 with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard deadline. Tests: `test/test_lock.sh`.
