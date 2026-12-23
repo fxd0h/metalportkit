@@ -70,6 +70,7 @@ int main(int argc, char **argv)
         uint64_t hA = (uint64_t)(uintptr_t)(__bridge void *)target, hB = (uint64_t)(uintptr_t)(__bridge void *)target2;
         dcap_note_pipeline_ex(hA, keyA, strlen(keyA), ksrc, @"main0");
         dcap_note_pipeline_ex(hB, keyB, strlen(keyB), ksrc, @"main0");
+        dcap_note_source(hA, "5a5a0001"); dcap_note_source(hB, "5a5a0002");
 
         const NSUInteger N = 64;
         id<MTLBuffer> in = note([dev newBufferWithLength:1 << 16 options:MTLResourceStorageModeShared]);

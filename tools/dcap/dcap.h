@@ -13,6 +13,7 @@
 //   dcap_init(spec, out_dir, cap_mb)            once, before resources are made; spec grammar: README.md
 //   dcap_note_object(obj)                      for every buffer/texture handed out (only when dcap_armed_v)
 //   dcap_note_sampler(rid, fields[13])         for every sampler state (only when dcap_armed_v)
+//   dcap_note_source(handle, id)  the source program of the pipeline (goes into the manifest; a replay checks candidates by it)
 //   dcap_note_pipeline(handle, dxil, len, ir)  for every compute pipeline (only when dcap_armed_v)
 //   dcap_note_static_samplers(handle, offset, count)   where the program's table of static samplers is named in the top-level
 //                                              arguments; not needed when `ir` is a converter's file (its reflection says it)
@@ -60,6 +61,7 @@ static long long dcap_cap_bytes;
 static _Atomic long dcap_frame_v;
 static _Atomic int dcap_pending, dcap_written;
 static os_unfair_lock dcap_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber *, NSString *> *dcap_sources;     // pipeline handle -> the backend's name of the program it was made from
 static NSMutableDictionary<NSNumber *, NSDictionary *> *dcap_pipes;   // pipeline handle -> {group, fnv, dxil, ir}
 static NSMapTable<NSNumber *, id<MTLTexture>> *dcap_textures;          // resource id -> texture (weak)
 static NSMapTable<NSNumber *, id<MTLBuffer>> *dcap_buffers;            // gpu address -> buffer (weak)
@@ -118,7 +120,7 @@ static int dcap_init(const char *spec, const char *dir, long long cap_mb)
     if (!dcap_ngroups) return 0;
     snprintf(dcap_dir, sizeof dcap_dir, "%s", dir && *dir ? dir : ".");
     dcap_cap_bytes = (cap_mb > 0 ? cap_mb : 24576) << 20;
-    dcap_pipes = [NSMutableDictionary new];
+    dcap_pipes = [NSMutableDictionary new]; dcap_sources = [NSMutableDictionary new];
     dcap_textures = [NSMapTable strongToWeakObjectsMapTable];
     dcap_buffers = [NSMapTable strongToWeakObjectsMapTable];
     dcap_samplers = [NSMutableDictionary new];
@@ -195,6 +197,16 @@ static void dcap_note_pipeline_ex(uint64_t handle, const void *dxil, size_t len,
 }
 
 // For a program that has no DXIL (tests, other front ends): `key` stands for the DXIL in the group match.
+// Which program of the source a pipeline was made from (a hash of the title's own bytes, say). The hash of the converted code changes with every version
+// of the translator, and a label can name a whole family; this is what a replay holds a candidate against.
+static void dcap_note_source(uint64_t handle, const char *source)
+{
+    if (!dcap_armed_v || !handle || !source || !*source) return;
+    NSString *s = [NSString stringWithUTF8String:source];
+    os_unfair_lock_lock(&dcap_lock);
+    dcap_sources[@(handle)] = s;
+    os_unfair_lock_unlock(&dcap_lock);
+}
 static void dcap_note_pipeline(uint64_t handle, const void *dxil, size_t len, NSString *ir)
 {
     dcap_note_pipeline_ex(handle, dxil, len, ir, nil);
@@ -214,7 +226,7 @@ static void dcap_forget(uint64_t handle)
 {
     if (!dcap_armed_v) return;
     os_unfair_lock_lock(&dcap_lock);
-    [dcap_pipes removeObjectForKey:@(handle)];
+    [dcap_pipes removeObjectForKey:@(handle)]; [dcap_sources removeObjectForKey:@(handle)];
     os_unfair_lock_unlock(&dcap_lock);
 }
 
@@ -614,6 +626,10 @@ static void dcap_write(DcapJob *j, NSString *dir)
     m[@"format"] = @"dcap"; m[@"version"] = @1;
     m[@"label"] = j.label; m[@"nth"] = @(j.nth); m[@"present"] = @(j.frame); m[@"fnv"] = j.fnv;
     NSMutableDictionary *pipe = [@{ @"handle": [NSString stringWithFormat:@"0x%llx", j.pipeline], @"entry": j.entry ?: @"" } mutableCopy];
+    os_unfair_lock_lock(&dcap_lock);
+    NSString *source = dcap_sources[@(j.pipeline)];
+    os_unfair_lock_unlock(&dcap_lock);
+    if (source) pipe[@"source"] = source;
     if (j.dxil.length) { [j.dxil writeToFile:[dir stringByAppendingPathComponent:@"pipeline.dxil"] atomically:NO]; pipe[@"dxil"] = @"pipeline.dxil"; }
     if (j.ir.length) {
         NSString *ext = [j.ir hasSuffix:@".metal"] ? @"pipeline.metal" : @"pipeline.ir";

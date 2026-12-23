@@ -57,6 +57,13 @@ else it reads the captured program's, and a line says so.
 folder does not hold (`--incomplete` runs those with unset inputs; good for a check of the tool, not for a picture or a time).
 `--dump DIR --dump-only GLOB` writes only the textures that fit, such as `'tex-12-*'`.
 
+## Which program was captured
+
+A label can name a family of programs and the hash of the converted code changes with the translator, so neither tells whether a library is made from the
+captured program. `dcap_note_source(handle, id)` puts the source program's own id into the manifest (`pipeline.source`); for an older bundle write it into
+`source.txt` beside the manifest. A `--lib` must hold that id in its file name or be named with `--program ID`; else `NOT FAITHFUL another program`, exit 2.
+`--sibling` runs other programs on these inputs and says so in the report. `--msl` is hand-written and not checked.
+
 ## Metal 4 only
 
 `dcap-replay` submits on an `MTL4CommandQueue` and nothing else (macOS 26; `mtl4run.h`, with the SDK header line of each call). GPU time is the

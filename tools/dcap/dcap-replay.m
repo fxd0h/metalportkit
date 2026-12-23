@@ -396,6 +396,37 @@ static void candidate_samplers(id<MTLComputePipelineState> p, NSString *path, NS
     fprintf(stderr, "static samplers\t%s: its own %lu\n", name.UTF8String, (unsigned long)desc.count);
 }
 
+// The program that was captured, by the backend's own name (manifest pipeline.source; for an older bundle a line in source.txt beside it), and
+// whether each --lib is made from it: its file name holds that name, or --program says so. Anything else is another program on this one's inputs,
+// and that looks like a small error of the translation. Refused unless --sibling.
+static int sibling_ok;
+static NSString *source_of(NSDictionary *m)
+{
+    NSString *s = m[@"pipeline"][@"source"];
+    if (!s.length) s = [NSString stringWithContentsOfFile:[bundle stringByAppendingPathComponent:@"source.txt"] encoding:NSUTF8StringEncoding error:nil];
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
+static NSString *check_programs(NSArray<NSDictionary *> *variants)
+{
+    NSData *d = file(@"manifest.json");
+    if (!d) return @"";
+    NSDictionary *m = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    NSString *src = source_of(m);
+    fprintf(stderr, "program\tlabel %s, converted code %s, source %s\n", [m[@"label"] description].UTF8String, [m[@"fnv"] description].UTF8String,
+            src.length ? src.UTF8String : "UNKNOWN (put it in source.txt of the bundle)");
+    NSMutableArray *bad = [NSMutableArray new];
+    for (NSDictionary *v in variants) {
+        if (![v[@"lib"] boolValue]) continue;
+        NSString *n = [v[@"path"] lastPathComponent], *p = v[@"program"];
+        if (src.length && (p ? [p isEqual:src] : [n containsString:src])) continue;
+        [bad addObject:src.length ? [NSString stringWithFormat:@"%@ is not known to be made from %@", p ? [NSString stringWithFormat:@"%@ (%@)", n, p] : n, src]
+                                  : [NSString stringWithFormat:@"%@: the captured program's source is unknown", n]];
+    }
+    if (bad.count && !sibling_ok) not_faithful_in(@"another program", [bad arrayByAddingObject:@"--program ID after a --lib names its source, --sibling runs other programs on these inputs"]);
+    if (bad.count) fprintf(stderr, "SIBLING\t%s: not the captured program, its picture and time are not the frame's\n", [bad componentsJoinedByString:@"; "].UTF8String);
+    return src;
+}
+
 static void load(void)
 {
     keep = [NSMutableArray new];
@@ -814,7 +845,7 @@ int main(int argc, char **argv)
             fclose(sy_out); fwrite(text, 1, len, stdout);
             return r;
         }
-        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--dxil F] [--static-samplers OFFSET:COUNT | none] [--msl F | --lib F.metallib [--entry E] [--dxil F]]... [--time [--n N] [--repeat K] [--interleave] [--steady MS]] [--zero-unmapped] [--incomplete] [--dump DIR [--dump-only GLOB]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
+        if (argc < 2) { fprintf(stderr, "usage: dcap-replay BUNDLE [--dxil F] [--static-samplers OFFSET:COUNT | none] [--msl F | --lib F.metallib [--entry E] [--dxil F] [--program ID]]... [--sibling] [--time [--n N] [--repeat K] [--interleave] [--steady MS]] [--zero-unmapped] [--incomplete] [--dump DIR [--dump-only GLOB]] [--gfx10-oracle] [--json OUT]\n"); return 1; }
         bundle = [NSString stringWithUTF8String:argv[1]];
         NSString *early_entry = nil, *json = nil;
         NSMutableArray<NSMutableDictionary *> *variants = [NSMutableArray new];   // the candidates, in command-line order
@@ -827,6 +858,9 @@ int main(int argc, char **argv)
             } else if (!strcmp(argv[i], "--entry") && i + 1 < argc) {
                 NSString *e = [NSString stringWithUTF8String:argv[++i]];
                 if (variants.count) variants.lastObject[@"entry"] = e; else early_entry = e;
+            } else if (!strcmp(argv[i], "--program") && i + 1 < argc && variants.count) {
+                variants.lastObject[@"program"] = [NSString stringWithUTF8String:argv[++i]];
+            } else if (!strcmp(argv[i], "--sibling")) { sibling_ok = 1;
             } else if (!strcmp(argv[i], "--dxil") && i + 1 < argc) {
                 NSString *x = [NSString stringWithUTF8String:argv[++i]];
                 if (variants.count) variants.lastObject[@"dxil"] = x; else ref_dxil = x;
@@ -855,6 +889,7 @@ int main(int argc, char **argv)
         if (n < 1) n = 1;
         keep_unmapped = getenv("DCAP_TEST_KEEP_UNMAPPED") != NULL;
         skip_program = getenv("DCAP_TEST_NO_PROGRAM") != NULL;
+        NSString *source = check_programs(variants);
         m4_open();
         load();
         NSMutableDictionary *rep = [@{ @"bundle": bundle, @"device": dev.name, @"label": M[@"label"] ?: @"", @"fnv": M[@"fnv"] ?: @"",
@@ -869,6 +904,8 @@ int main(int argc, char **argv)
                                                    : pipeline_from(v[@"path"], v[@"entry"], 0)];
             candidate_samplers(cands.lastObject, v[@"dxil"], [v[@"path"] lastPathComponent]);
         }
+        rep[@"source"] = source;
+        if (sibling_ok) rep[@"sibling"] = @YES;
         if (static_rep.count) rep[@"static_samplers"] = static_rep;
         if (incomplete_rep) rep[@"incomplete"] = incomplete_rep;
         int rc = 0, eq;

@@ -153,8 +153,16 @@ PY
 python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); print(('PASS' if r['time_order']==['reference','candidate']*2 else 'FAIL')+' --interleave order is A B A B')" "$work/inter2.json"
 # A metallib as candidate (needs the Metal toolchain to build one).
 if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcrun metal -o "$work/ulp.metallib" "$here/candidate-ulp.metal" 2>/dev/null; then
-  $R "$work/bundles/direct-2" --lib "$work/same.metallib" --entry main0 >/dev/null; check $? 0 "metallib candidate = same program -> EQUAL"
-  $R "$work/bundles/direct-2" --lib "$work/ulp.metallib" >/dev/null; check $? 2 "metallib with one function, no --entry: 1-ulp candidate -> not EQUAL"
+  D2="$work/bundles/direct-2"; ID=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['pipeline']['source'])" "$D2/manifest.json")
+  $R "$D2" --lib "$work/same.metallib" --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c "^NOT FAITHFUL.*another program.*made from $ID" "$work/id.err")" 2/1 "a library that nobody says is the captured program -> refused"
+  $R "$D2" --lib "$work/same.metallib" --program 5a5a9999 --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c "^NOT FAITHFUL.*5a5a9999" "$work/id.err")" 2/1 "a library of another program -> refused"
+  $R "$D2" --lib "$work/same.metallib" --entry main0 --sibling --json "$work/id.json" >/dev/null 2>"$work/id.err"; check "$?/$(grep -c '^SIBLING' "$work/id.err")/$(grep -c '"sibling" : true' "$work/id.json")" 0/1/1 "--sibling runs it and says so"
+  cp "$work/same.metallib" "$work/x-$ID.metallib"; $R "$D2" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>&1; check $? 0 "a library with the program's id in its name -> run"
+  rm_free "$work/no-source"; cp -R "$D2" "$work/no-source"; python3 -I -c "import json,sys; p=sys.argv[1]; m=json.load(open(p)); del m['pipeline']['source']; json.dump(m,open(p,'w'))" "$work/no-source/manifest.json"
+  $R "$work/no-source" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>"$work/id.err"; check "$?/$(grep -c '^NOT FAITHFUL.*source is unknown' "$work/id.err")" 2/1 "a bundle that does not say its program -> refused"
+  echo "$ID" > "$work/no-source/source.txt"; $R "$work/no-source" --lib "$work/x-$ID.metallib" --entry main0 >/dev/null 2>&1; check $? 0 "source.txt says it -> run"
+  $R "$work/bundles/direct-2" --lib "$work/same.metallib" --program "$ID" --entry main0 >/dev/null; check $? 0 "metallib candidate = same program -> EQUAL"
+  $R "$work/bundles/direct-2" --lib "$work/ulp.metallib" --program "$ID" >/dev/null; check $? 2 "metallib with one function, no --entry: 1-ulp candidate -> not EQUAL"
 else
   echo "SKIP metallib checks: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain)"
 fi
