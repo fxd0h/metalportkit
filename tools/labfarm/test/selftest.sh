@@ -121,12 +121,13 @@ if want timing; then
   cp /bin/sleep "$T/lf_sleeper"; command -v codesign >/dev/null 2>&1 && codesign --force -s - "$T/lf_sleeper" >/dev/null 2>&1
   TA="env MPK_RUNKIT_TIMING_DIR=$T/tm/a"; TB="env MPK_RUNKIT_TIMING_DIR=$T/tm/b"
   # a registered job (own process group) on a and on b, started before the timing run
-  ( $L run a -- sh -c 'sleep 8; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
-  ( $L run b -- sh -c 'sleep 8; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
+  ( $L run a -- sh -c 'sleep 20; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
+  ( $L run b -- sh -c 'sleep 20; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
   # an unregistered matching process that is NOT a group leader: only that process may be stopped, never the test's group
-  "$T/lf_sleeper" 12 & loose=$!
+  "$T/lf_sleeper" 40 & loose=$!
   sleep 1.5
-  ( $TA $RK hold --label measured -- sleep 5 ) & holder=$!
+  # held until the checks are done, not for a fixed time: on a slow machine they take longer
+  ( $TA $RK hold --label measured -- sh -c 'while [ ! -e '"$T"'/release ]; do sleep 0.2; done' ) & holder=$!
   sleep 1
   $L status | grep '^a ' | grep -q TIMING-RUN; ok "labfarm status shows the timing run on a" $?
   eq "runkit-timing status: held (exit 1)" "$(rc $TA $RK status)" 1
@@ -135,9 +136,9 @@ if want timing; then
   eq "labfarm pick skips the machine under a timing run" "$($L pick build)" b
   $TA $RK guard --once --pause-re '^lf_sleeper$' --hook-hold "$L pause b" > "$T/guard1.out"
   st=$(ps -o state= -p $loose | tr -d ' ' | cut -c1); eq "guard stopped the loose matching process (SIGSTOP)" "$st" T
-  eq "guard + hook stopped both registered job groups (a local, b through labfarm pause)" "$(pgrep -f '^sleep 8$' | while read p; do ps -o state= -p $p; done | grep -c T)" 2
+  eq "guard + hook stopped both registered job groups (a local, b through labfarm pause)" "$(pgrep -f '^sleep 20$' | while read p; do ps -o state= -p $p; done | grep -c T)" 2
   eq "the test's own group was not stopped" "$(ps -o state= -p $$ | cut -c1 | tr -d ' ' | grep -c T)" 0
-  wait $holder
+  touch "$T/release"; wait $holder
   $TA $RK guard --once --pause-re '^lf_sleeper$' --hook-free "$L resume b" > "$T/guard2.out"
   st=$(ps -o state= -p $loose | tr -d ' ' | cut -c1); [ "$st" != T ]; ok "guard resumed the process once the timing lock was free" $?
   grep -q STOP "$T/tm/a/events.tsv" && grep -q CONT "$T/tm/a/events.tsv" && grep -q CONT "$T/tm/b/events.tsv"; ok "events logs have STOP and CONT rows (a and b)" $?

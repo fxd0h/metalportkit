@@ -763,20 +763,23 @@ if want prio; then
   # priority: a low-priority waiter queued first must not take the slot before a high-priority one
   export MPK_RUNKIT_HEAVY_POLL=0.2
   P=$T/prio; mkdir -p "$P"; rm -f "$P"/*
-  out=$("$R" start --name holder -- sleep 3); JH=$(jid "$out")
+  # the holders end when the test says so, not after a time: on a slow machine a fixed sleep ends before the others are queued
+  held() { printf 'while [ ! -e %s ]; do sleep 0.1; done' "$1"; }
+  out=$("$R" start --name holder -- sh -c "$(held "$P/go1")"); JH=$(jid "$out")
   sleep 0.5
   out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6
   out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")
   eq "priority is recorded" "$(jf "$JHI" priority)" 9
+  touch "$P/go1"
   "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
   [ -s "$P/low" ] && [ -s "$P/high" ] && python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
   ok "priority inversion: the high-priority job queued LATER starts before the low-priority one" $?
   # slot jobs of one class: same rule
   : > "$P/s"; rm -f "$P/low" "$P/high"
-  out=$("$R" start --class check --slots 1 -- sleep 3); sleep 0.5
+  out=$("$R" start --class check --slots 1 -- sh -c "$(held "$P/go2")"); sleep 0.5
   out=$("$R" start --class check --slots 1 --priority 0 -- bash -c "date +%s.%N > $P/low"); JL=$(jid "$out"); sleep 0.6
   out=$("$R" start --class check --slots 1 --priority 5 -- bash -c "date +%s.%N > $P/high"); JHI=$(jid "$out")
-  "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
+  touch "$P/go2"; "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
   python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
   ok "priority: slot jobs of a class obey it too" $?
   # equal priority keeps working (no deadlock), default 0
@@ -800,10 +803,11 @@ if want class; then
   kill $sp 2>/dev/null; wait $sp 2>/dev/null; killjob "$JC"
   # measured excludes everything else, slot jobs included
   M=$T/measured; mkdir -p "$M"; rm -f "$M"/*
-  out=$("$R" start --class measured -- bash -c "date +%s.%N > $M/m-start; sleep 2; date +%s.%N > $M/m-end"); JM=$(jid "$out"); sleep 0.5
+  out=$("$R" start --class measured -- bash -c "date +%s.%N > $M/m-start; while [ ! -e $M/go ]; do sleep 0.1; done; date +%s.%N > $M/m-end"); JM=$(jid "$out"); sleep 0.5
   out=$("$R" start --class check --slots 3 -- bash -c "date +%s.%N > $M/c"); JC=$(jid "$out")
   out=$("$R" start --class build -- bash -c "date +%s.%N > $M/b"); JB=$(jid "$out")
   eq "class measured: a check queues behind it" "$(jf "$JC" state)" queued
+  sleep 1; touch "$M/go"
   "$R" wait --job "$JC" --timeout 30 >/dev/null; "$R" wait --job "$JB" --timeout 30 >/dev/null
   python3 -c 'import sys; e=float(open(sys.argv[1]).read()); sys.exit(0 if float(open(sys.argv[2]).read())>=e and float(open(sys.argv[3]).read())>=e else 1)' "$M/m-end" "$M/c" "$M/b"
   ok "class measured: nothing else ran until it ended" $?
