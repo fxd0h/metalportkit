@@ -2,7 +2,7 @@
 # runkit-gpucap end-to-end test on a real GPU (macOS with /usr/bin/gpucapture and gpudebug): builds the small Metal
 # fixture (test/gpucap-fixture), runs it with MTL_CAPTURE_ENABLED=1, captures one command buffer after its frame 50,
 # inspects it, and checks the pass list (3 encoders: compute, render, blit; the labelled render pipeline) and the
-# fetched targets (depth, final as PNG). Output under scratch/gpucap-test (git-ignored), kept for reading.
+# fetched targets (depth, final as PNG), then profiles it (shaders.tsv). Output under scratch/gpucap-test (git-ignored), kept for reading.
 set -u
 here=$(cd "$(dirname "$0")" && pwd); bin=$here/../bin/runkit-gpucap
 out=${GPUCAP_TEST_OUT:-$here/../scratch/gpucap-test}; mkdir -p "$out"
@@ -20,4 +20,7 @@ chk "render pipeline label in passes.tsv" 'grep -q "fixture.triangle x1" "$out/r
 chk "compute function named" 'grep -q "fill" "$out/run/calls.tsv"'
 chk "depth target PNG" 'file "$out/run/targets/depth.png" | grep -q "PNG image data, 256 x 256"'
 chk "final target PNG" 'file "$out/run/targets/final.png" | grep -q "PNG image data, 256 x 256"'
+"$bin" profile "$out/run/frame.gputrace" --out "$out/run/profile" > "$out/profile.txt" 2>&1; rc=$?
+chk "runkit-gpucap profile exit 0 (rc=$rc; needs M3 or newer)" '[ $rc = 0 ]'
+chk "shaders.tsv names the compute function" 'cut -f2 "$out/run/profile/shaders.tsv" | grep -q "fill"'
 [ $fail = 0 ] && echo "PASS runkit-gpucap" || { echo "FAIL runkit-gpucap (see $out/run.txt)"; exit 1; }
