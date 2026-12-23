@@ -109,3 +109,20 @@ A thread that waits on a condition variable until N workers are done is woken by
 microseconds. Read wait by wait, the time is spread over all finishers in the order they end, and a fast worker looks guilty of the time in which the
 slow one was still running. Blocks at one wait site (same functions in the backtrace) with less than --merge-us of running between them are one wait,
 and the thread that ends the loop is its cause.
+
+## 26. Synthetic inputs can make every thread write the same place (doc only)
+Constant or random root data often sends the output coordinate of every thread to a few texels. In one case that contention was 80 to 94 % of the
+measured time, and it hid how the shader scales with GPU cores. Before you trust such a bench, move the writes out of the texture (or give each
+thread its own texel) and time it again. If the time falls a lot, the first number was about the writes. Check that the outputs are equal in a
+separate run with the writes in place, and keep one changed shader that must fail that check.
+
+## 27. Count work by kind when the gain is too small to time (doc only)
+A change that saves a tenth of a millisecond does not show in a noisy frame time. Count it by kind instead: ALU, memory reads, texture reads, spill,
+registers, atomics, barriers, copies, wakes, each times its calls per frame. If one kind falls, none rises and the output is equal, the change does
+less work. If a costly kind rises, only a timing decides. The total misleads: a shader that rebuilt its resource handles where it used them had 16 %
+more instructions and took 0.56 times the time, because the spill went away. Report "less work, counted", not "faster".
+
+## 28. Small dispatches: overlapped and in series are two different numbers (doc only)
+A dispatch of a few threadgroups behind a barrier pays the full latency of one group while most cores wait. Two real shaders on a 40-core GPU, with
+synthetic inputs (medians of 8), cost 8 to 22 us each in series and 1 to 11 us overlapped up to 240 threadgroups, and about the same both ways from
+920. A bench with an empty kernel gives a much lower cost per barrier. Time the real shader both ways, at the sizes the application uses.
