@@ -575,12 +575,13 @@ if want slots; then
   grep -q '^2$' <(tr -d ' ' < "$T/conc.log"); ok "slots: two jobs really ran side by side" $?
   # exclusive waits for slots to drain
   : > "$T/ord"
-  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo s-start >> '"$T"'/ord; sleep 2; echo s-end >> '"$T"'/ord' 2>/dev/null ) &
+  ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo s-start >> '"$T"'/ord; for i in $(seq 1 600); do [ -e '"$T"'/s-go ] && break; sleep 0.1; done; echo s-end >> '"$T"'/ord' 2>/dev/null ) &
   for i in $(seq 1 100); do grep -q s-start "$T/ord" && break; sleep 0.1; done   # the slot job is really running
   ( "$B/runkit-heavy" -- bash -c 'echo x-start >> '"$T"'/ord; sleep 1; echo x-end >> '"$T"'/ord' 2>/dev/null ) &
   for i in $(seq 1 100); do "$R" jobs | grep -q QUEUED && break; sleep 0.1; done   # the exclusive job is waiting for the slot to drain
   # heavy-wait must also see the slot job (same lock, shared)
   MPK_RUNKIT_HEAVY_WAIT_MAX=1 "$B/runkit-heavy-wait" 2>/dev/null; eq "heavy-wait gives up with 75 while a slot job runs" $? 75
+  touch "$T/s-go"   # only now may the slot job end: a fixed length is over too soon on a slow machine
   # a slot job started while the exclusive one is waiting/running does not start beside it
   ( "$B/runkit-heavy" --slots 2 --class check -- bash -c 'echo t-start >> '"$T"'/ord; echo t-end >> '"$T"'/ord' 2>/dev/null ) &
   wait
