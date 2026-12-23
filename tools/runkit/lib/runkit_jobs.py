@@ -589,7 +589,8 @@ def _execute(job, foreground, pfx, adm, stop):
         if stop["sig"]:
             return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
         why = adm.try_admit()
-        if not job["ready"] or why != (last or ""):
+        # ready = "start may report": an admitted job is ready when it is running, not in the gap before (start said queued)
+        if why and (not job["ready"] or why != last):
             job.set(ready=True, waiting=why)
         if not why:
             break
@@ -624,7 +625,7 @@ def _execute(job, foreground, pfx, adm, stop):
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
     pgid = p.pid
     seen = output_targets(job)
-    job.set(state="running", pid=p.pid, pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
+    job.set(ready=True, state="running", pid=p.pid, pgid=pgid, started_at=now(), waiting="", output_visible=bool(seen), output_at=None)
     grace = float(os.environ.get("MPK_RUNKIT_HEAVY_GRACE", "5"))
     cap = job["cap_s"]
     idle_s = (job["idle_min"] or 0) * 60.0
