@@ -791,7 +791,9 @@ class Engine:
                         res["reasons"].append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in bad))
                         break
                 if mode == "inrun":
-                    while schedule and at >= schedule[0][0]:
+                    block = float(a["inrun"]["block_s"])
+                    # a flip that came late (a slow control channel) keeps its whole block: the next one waits for it
+                    while schedule and at >= max(schedule[0][0], flips[-1]["t"] + block if flips else 0.0):
                         t, what = schedule.pop(0)
                         if what == "end":
                             schedule = None

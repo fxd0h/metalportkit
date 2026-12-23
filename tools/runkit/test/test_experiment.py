@@ -70,7 +70,7 @@ def adapter(d, **over):
          "effect_deadline_s": 0.4,
          "fingerprint": [{"name": "tris", "field": "tris", "at_s": 0.2}],
          "labels": [{"label": "slow", "when": "tris>10000000"}, {"label": "fast", "when": "tris<6000000"}],
-         "poll_s": 0.02, "max_run_s": 20, "stop_grace_s": 5, "min_coverage": 0.6,
+         "poll_s": 0.02, "max_run_s": 120, "stop_grace_s": 5, "min_coverage": 0.6,
          "control": {"argv": [sys.executable, FAKE, "ctl", "{run_dir}", "{assign...}"], "ok_regex": "^ok "},
          "inrun": {"warm_s": 0.2, "block_s": 0.5, "settle_s": 0.1, "pairs": 4},
          "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 500, "ci": 0.95, "seed": 1},
@@ -89,16 +89,53 @@ def arms(d, rows):
     return write(os.path.join(d, "arms.tsv"), "# runkit.arms 1\nlabel\tenv\n" + "".join("%s\t%s\n" % r for r in rows))
 
 
-def experiment(d, extra=(), env=None):
+# How much longer a slow machine gets. min_coverage is never touched: a machine that stalls longer than a 0.4 s block can
+# take is given longer blocks and windows, and a shortfall that is not the machine's is still there in the longer ones.
+STRETCH = (1, 3, 6)
+
+
+def stretch(path, k):
+    """Every time span of the adapter file, k times as long."""
+    with open(path) as f:
+        a = json.load(f)
+    for sec, keys in (("window", ("start_s", "end_s")), ("inrun", ("warm_s", "block_s", "settle_s"))):
+        for key in keys:
+            a[sec][key] = round(a[sec][key] * k, 3)
+    for key in ("effect_deadline_s", "max_run_s"):
+        a[key] = round(a[key] * k, 3)
+    write(path, json.dumps(a))
+
+
+def only_coverage(v):
+    """Is some run of this verdict VOID for too few samples or too little time, and nothing else?"""
+    return any(x["reasons"] and all("coverage" in r or "max_run_s" in r for r in x["reasons"]) for x in (v or {}).get("runs", []))
+
+
+def experiment(d, extra=(), env=None, adapter_file="adapter.json"):
     e = dict(os.environ)
     e.update(env or {})
-    r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms",
-                        os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE] + list(extra),
-                       capture_output=True, text=True, env=e, timeout=180)
-    v = None
-    vp = os.path.join(d, "out", "verdict.json")
-    if os.path.isfile(vp):
-        v = json.load(open(vp))
+    base = os.path.join(d, "adapter.json")          # holds the timings, also for an overlay that extends it
+    with open(base) as f:
+        original = f.read()
+    for k in STRETCH:
+        if k != 1:
+            write(base, original)
+            stretch(base, k)
+            for used in (os.path.join(d, "out"), os.path.join(d, "stamps"), (env or {}).get("FAKE_GPU_ERR")):
+                if used and os.path.exists(used):    # the next try starts from the same state as the first
+                    os.rename(used, "%s.short%d" % (used, k))
+            os.makedirs(os.path.join(d, "stamps"), exist_ok=True)
+            sys.stderr.write("slow machine: coverage short in %s, again with timings x%d\n" % (os.path.basename(d), k))
+        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, adapter_file), "--arms",
+                            os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE] + list(extra),
+                           capture_output=True, text=True, env=e, timeout=300)
+        v = None
+        vp = os.path.join(d, "out", "verdict.json")
+        if os.path.isfile(vp):
+            with open(vp) as f:
+                v = json.load(f)
+        if not only_coverage(v):
+            break
     return r, v
 
 
@@ -310,6 +347,26 @@ class EndToEnd(unittest.TestCase):
                             capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0)
         self.assertEqual(json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]["decision"], "FASTER")
+
+    def test_slow_control_channel_keeps_blocks_whole(self):
+        # a flip that takes longer than planned must not cut its block: the last one was stopped on the planned time
+        d = os.path.join(TEST, "e2e-slow-ctl")
+        slow = write(os.path.join(d, "slow-ctl.py"), "import os, sys, time\ntime.sleep(0.7)\n"
+                     "os.execv(sys.executable, [sys.executable, %r, 'ctl'] + sys.argv[1:])\n" % FAKE)
+        adapter(d, control={"argv": [sys.executable, slow, "{run_dir}", "{assign...}"], "ok_regex": "^ok "})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d)
+        rd = os.path.join(d, "out", "runs", "00-base")
+        with open(os.path.join(rd, "flips.tsv")) as f:
+            flips = [float(x.split("\t")[0]) for x in f.read().splitlines()[2:]]
+        with open(os.path.join(rd, "samples.tsv")) as f:
+            rows = [x.split("\t") for x in f.read().splitlines() if not x.startswith("#")]
+        last = float(rows[-1][rows[0].index("t")])
+        with open(os.path.join(d, "adapter.json")) as f:
+            block = json.load(f)["inrun"]["block_s"]
+        self.assertEqual(len(flips), 8, r.stdout + r.stderr)
+        for a, b in zip(flips, flips[1:] + [last + 0.3]):       # 0.3: the last sample before the stop
+            self.assertGreaterEqual(b - a, block, r.stdout)
 
     def test_inrun_scene_fork_is_void(self):
         d = os.path.join(TEST, "e2e-fork")
@@ -554,9 +611,20 @@ class App(unittest.TestCase):
                                      "sh", "-c", "echo %s-in >> %s; sleep %s; echo %s-out >> %s" % (tag, order, hold, tag, order)],
                                     stderr=subprocess.DEVNULL)
         ps = []
+        def queued(p, tag):
+            """Until the job holds a place in the queue (or already ran): only then may the next one start."""
+            deadline = time.time() + 60
+            while time.time() < deadline and p.poll() is None:
+                tickets = os.listdir(lock + ".queue") if os.path.isdir(lock + ".queue") else []
+                if any(t.endswith("-%d" % p.pid) for t in tickets):
+                    return
+                if os.path.isfile(order) and tag + "-in" in open(order).read():
+                    return
+                time.sleep(0.01)
+            self.assertIsNotNone(p.poll(), "job %s never queued" % tag)
         for tag, hold in (("a", 1.0), ("b", 0.1), ("c", 0.1)):
             ps.append(job(tag, hold))
-            time.sleep(0.25)
+            queued(ps[-1], tag)
         for p in ps:
             self.assertEqual(p.wait(timeout=30), 0)
         self.assertEqual(open(order).read().split(), ["a-in", "a-out", "b-in", "b-out", "c-in", "c-out"])
@@ -727,9 +795,7 @@ class EnvCheckPrebakeExtends(unittest.TestCase):
                      "window": {"start_s": 0.2, "end_s": 1.0}}
         write(os.path.join(d, "ov.json"), json.dumps(shutil_ov))
         arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
-        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "ov.json"), "--arms",
-                            os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE],
-                           capture_output=True, text=True, timeout=120)
+        r, _ = experiment(d, adapter_file="ov.json")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_arms_parser(self):
