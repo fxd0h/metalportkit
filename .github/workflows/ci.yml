@@ -1,7 +1,12 @@
 name: ci
+# A pull request runs once (not again for the push of its branch), and a newer commit on it cancels the older run.
 on:
   push:
+    branches: [main]
   pull_request:
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 env:
   MPK_TEST_REQUIRE: "1"   # a skipped test fails CI (tools/lib/mpk_verdict.py)
 defaults:
