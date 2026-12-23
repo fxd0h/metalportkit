@@ -184,3 +184,10 @@ all the memory of a 24 GB machine and it panicked: no guard saw them. One watche
 looks at every process, but it may only stop what is yours (executable or working directory under a configured root, no
 default root), because a watcher that can stop anything is a second hazard. Test it with fake memory figures, and let the
 watcher under test see only the test's own processes: then a seeded ownership fault cannot reach a real program.
+
+## 33. An idle worker can be a worker without a core: `runkit-critpath stretches`
+A sampling profiler shows running threads. A pool with 2 of its threads running looks like a pool without work in three different cases: nobody gave it work, a
+wake is on its way, or the threads are ready and the system gives them no core (other threads have a higher class, or the chip takes cores away when it is
+hot). The cures are opposite, so do not redesign the job graph before the split. `stretches` reads the thread states of a System Trace and splits the time
+with few running workers into `no core`, `waking` and `asleep`; the rows add up. Its selftest gives two traces with the same threads running at every
+instant and asks for different answers.

@@ -148,6 +148,7 @@ PY
 rm_free "$work/stale.json"
 $R "$work/bundles/stale" --json "$work/stale.json" > /dev/null 2> "$work/stale.err"; check "$?/$([ -e "$work/stale.json" ] && echo json)" "3/" "unmapped heap entry: refused"
 $R "$work/bundles/stale" --zero-unmapped --json "$work/stale.json" > /dev/null 2>&1; check $? 0 "unmapped heap entry read as zeros: runs, same output (the program does not use it)"
+check "$(python3 -I -c "import json,sys; print('capture_unmapped' in json.load(open(sys.argv[1])))" "$work/stale.json")" True "the report still carries what the capture could not map"
 check "$(python3 -I -c "import json,sys; u=json.load(open(sys.argv[1]))['unmapped']; print(u['heap_f0'],u['heap_f1'],u['root'],u['read_as'])" "$work/stale.json")" "1 1 0 zeros" "the report says what was read as zeros"
 # Metal 4 only: the report names the queue, and every commit was answered by it.
 python3 -I -c "import json,sys; q=json.load(open(sys.argv[1]))['queue']; print(('PASS' if q['api']=='MTL4' and q['commits']==q['feedback']>0 else 'FAIL')+' Metal 4 queue used: %s'%q)" "$work/time.json"

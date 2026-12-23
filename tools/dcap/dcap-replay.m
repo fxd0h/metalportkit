@@ -454,6 +454,10 @@ static double run(id<MTLComputePipelineState> p)
 static void reset(void)
 {
     buf_reset(0);
+    if (stale_f0 + stale_f1 + stale_root) {
+        memset(zero_page.contents, 0, zero_page.length);
+        [zero_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&(uint32_t){0} bytesPerRow:4];
+    }
     for (long i = 0; i < nT; i++)
         if ([T[i].e[@"parent"] longValue] < 0 && !T[i].e[@"buffer"] && [T[i].e[@"writable"] boolValue]) tex_upload(i, @"before");
 }
@@ -662,6 +666,7 @@ int main(int argc, char **argv)
         load();
         NSMutableDictionary *rep = [@{ @"bundle": bundle, @"device": dev.name, @"label": M[@"label"] ?: @"", @"fnv": M[@"fnv"] ?: @"",
                                        @"relocated_words": @(relocated), @"heap_f0_not_relocated": @(unrelocated_heap),
+                                       @"capture_unmapped": M[@"unmapped"] ?: @{},
                                        @"unmapped": @{ @"heap_f0": @(stale_f0), @"heap_f1": @(stale_f1), @"root": @(stale_root), @"examples": stale_ex,
                                                          @"read_as": keep_unmapped ? @"kept" : stale_f0 + stale_f1 + stale_root ? @"zeros" : @"none" } } mutableCopy];
         id<MTLComputePipelineState> ref = reference();

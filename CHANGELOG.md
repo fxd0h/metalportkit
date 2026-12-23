@@ -4,6 +4,8 @@
 
 ### Added
 
+- `runkit-critpath stretches`: when few threads of a pool run, how much of that time is no core, a wake on its way, or no
+  work given.
 - dcap-replay: an end mark behind every commit and the kernel's GPU restarts over the run; a run that the GPU did not finish exits 4 with no
   report. Heap entries and root pointers that name nothing in the capture are refused, or read as zeros with `--zero-unmapped`.
 - runkit: GPU restarts while a job ran, from the macOS kernel log: `gpu_restarts=N by=NAME` in the record, the end line and
