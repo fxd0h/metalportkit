@@ -109,9 +109,15 @@ if xcrun metal -o "$work/syn.metallib" "$here/synthetic-inputs.metal" 2>/dev/nul
     $R --synthetic a="$work/syn.metallib" b="$work/syn.metallib" --groups 4,4 --repeat 3 --serial --n 4 --texture $tx > "$work/syn.txt"; check $? 0 "synthetic $tx: same program -> equal"
     check "$(grep -c '^queue	MTL4 ' "$work/syn.txt")/$(grep -c '^time' "$work/syn.txt")" 1/2 "synthetic $tx: queue line and two timed rows"
     check "$(sed -n 's/^out	b .*texels_written=\([0-9]*\).*/\1/p' "$work/syn.txt")" 512 "synthetic $tx: the program wrote its 512 texels"
+    $R --synthetic a="$work/syn.metallib" b="$work/syn.metallib" --groups 4,4 --n 0 --texture $tx --special 4 --dump "$work/special.bin" >/dev/null; check $? 0 "synthetic $tx: --special, same program -> equal"
+    $R --synthetic a="$work/syn.metallib" --groups 4,4 --n 0 --texture $tx --dump "$work/plain.bin" >/dev/null; cmp -s "$work/special.bin" "$work/plain.bin"; check $? 1 "synthetic $tx: --special changes the inputs"
     $R --synthetic a="$work/syn.metallib" b="$work/syn-wrong.metallib" --groups 4,4 --n 0 --texture $tx > "$work/syn-wrong.txt"; check $? 2 "synthetic $tx: injected wrong output -> exit 2"
     check "$(sed -n 's/^out	b .*texels_differ=\([0-9]*\)	buffer_bytes_differ=\([0-9]*\).*/\1 \2/p' "$work/syn-wrong.txt" | awk '{print $1, ($2>0)}')" "1 1" "synthetic $tx: exactly the wrong texel and its buffer word"
   done
+  # --special reaches a NaN test: a build that may assume "no NaN" differs with it, and only with it.
+  xcrun metal -fno-fast-math -DNANTEST=1 -o "$work/nan-keep.metallib" "$here/synthetic-inputs.metal" 2>/dev/null && xcrun metal -ffast-math -DNANTEST=1 -o "$work/nan-drop.metallib" "$here/synthetic-inputs.metal" 2>/dev/null
+  $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 >/dev/null; check $? 0 "NaN test removed, plain inputs -> equal"
+  $R --synthetic a="$work/nan-keep.metallib" b="$work/nan-drop.metallib" --groups 4,4 --n 0 --special 8 >/dev/null; check $? 2 "NaN test removed, --special inputs -> caught"
 else
   echo "SKIP synthetic checks: no Metal toolchain"
 fi
