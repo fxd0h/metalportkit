@@ -8,6 +8,12 @@
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
   runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
+  runkit-critpath threads PID SECONDS [--config FILE] [--every S] [--split S] [--out DIR] [--frame-log LOG] [--frame-re RE]
+                  the same per thread role and per frame (the number RE finds last in LOG; else per second): CPU ms, instructions,
+                  cycles, IPC, GHz. --split S records S s of Time Profiler after the window and splits each role's cycles
+                  into the classes of the config (needs --out; DIR gets where.tsv and series.tsv, one row a thread and interval).
+                  Not `sample`: it stops the program, and it gave one class 9 to 43 points too much
+  runkit-critpath profwin START.profraw END.profraw OUT.profraw         the counts of a window of a run, from two copies of its live profile
   runkit-critpath --selftest
 
 Input of the chain: the `thread-state` table exported with
@@ -37,6 +43,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_config, mpk_exit  # noqa: E402
+import runkit_critpath_counts as counts  # noqa: E402
 
 CORE = ("Runnable", "Preempted", "Interrupted")
 BLK = ("Blocked", "Idle", "Waiting", "Unknown", "Suspended")
@@ -981,8 +988,23 @@ def process_cpu_ticks(pid, lib):
     return b[2] + b[3] if lib.proc_pid_rusage(pid, 0, b) == 0 else None
 
 
-def cmd_threads(argv):
+def timebase(lib):
+    """Nanoseconds per tick of the machine's time counter."""
+    import ctypes
+    tb = (ctypes.c_uint32 * 2)()
+    lib.mach_timebase_info(tb)
+    return tb[0] / tb[1]
+
+
+def cmd_profwin(argv):
     pos, _ = options(argv, ())
+    if len(pos) != 3:
+        raise ValueError("needs START.profraw END.profraw OUT.profraw")
+    return counts.profwin(*pos)
+
+
+def cmd_threads(argv):
+    pos, o = options(argv, ("--config", "--every", "--split", "--out", "--frame-log", "--frame-re"))
     if len(pos) != 2:
         raise ValueError("needs PID and SECONDS")
     pid, secs = int(pos[0]), float(pos[1])
@@ -991,6 +1013,16 @@ def cmd_threads(argv):
         return mpk_exit.ENVIRONMENT
     import ctypes
     lib = ctypes.CDLL(None)
+    if o:       # any option: the table per role
+        one = lambda k, d=None: o[k][-1] if o[k] else d
+        split, out = int(one("--split", 0)), one("--out")
+        every = float(one("--every", 0)) or None
+        if split < 0 or secs <= 0 or (every is not None and every <= 0):
+            raise ValueError("SECONDS, --every and --split must be positive")
+        if split and not out:
+            raise ValueError("--split needs --out DIR (the recording goes there)")
+        return counts.where(pid, secs, lib, config(one("--config")), sys.modules[__name__], every, split, out,
+                            one("--frame-log"), one("--frame-re", r"\bframe=(\d+)"))
     tb = (ctypes.c_uint32 * 2)()
     lib.mach_timebase_info(tb)
     c0 = process_cpu_ticks(pid, lib)
@@ -1273,6 +1305,7 @@ def selftest_wakes(t):
 
 
 def selftest_tools(t):
+    counts.selftest(t, sys.modules[__name__])
     # the documented example config is valid, and reads the same without tomllib (Python < 3.11)
     ex = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "docs", "runkit", "critpath-waste.example.toml")
     tree = mpk_config.parse_file(ex)
@@ -1397,7 +1430,7 @@ def main(argv):
         print(__doc__)
         return 0
     cmd = {"waste": (cmd_waste, WASTE_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
-           "threads": (cmd_threads, __doc__)}.get(argv[0])
+           "threads": (cmd_threads, __doc__), "profwin": (cmd_profwin, __doc__)}.get(argv[0])
     if cmd and ("-h" in argv or "--help" in argv):
         print(cmd[1])
         return 0

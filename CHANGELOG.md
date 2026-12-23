@@ -6,6 +6,10 @@
 
 - runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
   with PREFIX. `runkit jobs` says what it waits for, and it holds no other job back meanwhile.
+- `runkit-critpath threads` with `--config`, `--split`, `--out`, `--frame-log`: per thread role and per frame, instructions,
+  cycles, CPU ms, IPC and GHz from the kernel's counts, the cycles split into classes by Time Profiler (not `sample`, which
+  stops the program and gave one class 9 to 43 points too much).
+- `runkit-critpath profwin START END OUT`: the counts of a window of a run, from two copies of its live LLVM profile.
 
 ### Fixed
 
