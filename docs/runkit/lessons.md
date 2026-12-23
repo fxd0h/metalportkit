@@ -129,7 +129,8 @@ first, then one page; `--json` holds the same. Two folders give the result over 
 |---|---|---|
 | ACCEPT | some kind falls, none rises, output proven equal, AFTER comes from a build | 0 |
 | POTENTIAL | the same, but AFTER was made by an experiment | 3 |
-| REJECT | the output differs, or work only rises | 1 |
+| REJECT | the output differs; the only verdict that drops a change | 1 |
+| NO-LESS-WORK | work only rises: the count does not support it; only a timing can. It names the rises | 3 |
 | TIME-DECIDES | kinds fall and others rise; it names the rises and a short timing | 3 |
 | NOT-ENOUGH-DATA | an input is missing; it names the input and the command | 3 |
 
@@ -149,7 +150,7 @@ What it guards against, each seen in practice:
 The place (`--frame FILE`, or `--waste waste.json --link NAME` from `runkit-critpath waste`) changes what the saving does, never the verdict: off the
 critical path it does not show until the longer path is gone, beside other work it can be hidden, before a wait it moves the wait. Milliseconds appear only as
 an upper bound, and only when a measured share of the frame is given.
-Limits: a rise and a fall are never weighed against each other, so most compiler changes end in TIME-DECIDES. REJECT means "no less work", not "slower":
+Limits: a rise and a fall are never weighed against each other, so most compiler changes end in TIME-DECIDES. NO-LESS-WORK does not mean "slower":
 a program that waits for memory can take the same time with a third more instructions. The factor of contention is not in a count.
 
 ## 28. Small dispatches: overlapped and in series are two different numbers (doc only)

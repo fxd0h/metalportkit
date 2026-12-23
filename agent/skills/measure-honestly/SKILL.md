@@ -8,7 +8,8 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
 ## Before any timing: is there less work?
 `runkit-verdict work BEFORE AFTER` on two count files (or two folders, for a set of programs). The first line is the verdict; `--json` has the same
 content. ACCEPT = less work, proven, and a run only checks that nothing broke. TIME-DECIDES names the kinds that rise and the timing to make. NOT-ENOUGH-DATA
-prints the command for the missing input. POTENTIAL = the counts come from an experiment, not from a build. Write "less work, counted", never "faster".
+prints the command for the missing input. POTENTIAL = the counts come from an experiment, not from a build.
+NO-LESS-WORK = work only rises: the count does not support the change, only a timing can; never drop it for that. REJECT (exit 1) = the output differs. Write "less work, counted", never "faster".
 Name what made AFTER (`--from 'build:...'` or `'experiment:...'`) and give the proof of equal output (`--compare` or `--equal`).
 
 ## Before a run

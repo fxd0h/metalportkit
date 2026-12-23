@@ -6,8 +6,9 @@ import argparse, json, math, os, re, shlex, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_config, mpk_exit  # noqa: E402
 
-ACCEPT, POTENTIAL, TIME, REJECT, NODATA = "ACCEPT", "POTENTIAL", "TIME-DECIDES", "REJECT", "NOT-ENOUGH-DATA"
-EXIT = {ACCEPT: mpk_exit.OK, REJECT: mpk_exit.NEGATIVE, POTENTIAL: 3, TIME: 3, NODATA: 3}
+ACCEPT, POTENTIAL, TIME, NOLESS, REJECT, NODATA = "ACCEPT", "POTENTIAL", "TIME-DECIDES", "NO-LESS-WORK", "REJECT", "NOT-ENOUGH-DATA"
+# Exit 1 = drop it: only an output that differs. A count alone never drops a change.
+EXIT = {ACCEPT: mpk_exit.OK, REJECT: mpk_exit.NEGATIVE, POTENTIAL: 3, TIME: 3, NOLESS: 3, NODATA: 3}
 
 # kind: (parent total, sort, names a producer may use after normalise()). Sorts: `op` = executed, so it is multiplied by loop
 # counts and calls; `event` = the same, but not part of the instruction total; `state` = held per thread: never multiplied.
@@ -217,7 +218,7 @@ def judge(ch, equal, complete=None, made=None):
     if up and (kdown or not kup or len(down) > len(kdown)):
         return TIME, "some kinds fall and others rise" if down else "only kinds the reader does not know rise", proof
     if up:
-        return (REJECT, "work only rises", []) if not hole else (NODATA, "work rises, but a fall can be hidden in what was not counted", hole)
+        return (NOLESS, "work only rises: the count does not support it; only a timing can", proof) if not hole else (NODATA, "work rises, but a fall can be hidden in what was not counted", hole)
     if not down:
         return NODATA, "no counted kind changes: these counts do not see what the fix changes", ["same"]
     if not kdown:
@@ -367,7 +368,7 @@ def evaluate(before, after, again="runkit-verdict work BEFORE AFTER", equal=None
     res = {"verdict": verdict, "why": why, "basis": "static" if static else "weighted", "side": side,
            "output": {"equal": equal, "proof": proof}, "per": "frame" if calls else "execution", "total": ch["total"], "complete": complete,
            "kinds": ch["rows"], "unknown": ch["unknown"], "left_out": ch["left_out"], "origin": {"kind": made[0], "what": made[1]} if made else None, "ignored": ch["ignored"], "place": where, "not_given": absent,
-           "missing": [{"what": cmd[m][0], "command": cmd[m][1]} for m in miss], "timing": how_to_time(up, c, side) if verdict == TIME else None,
+           "missing": [{"what": cmd[m][0], "command": cmd[m][1]} for m in miss], "timing": how_to_time(up, c, side) if verdict in (TIME, NOLESS) else None,
            "upper_bound_ms": None}
     if c.get("share_ms") is not None:
         res["upper_bound_ms"] = {"ms": c["share_ms"], "shows_today": c.get("critical") is not False, "source": c.get("source") or "not named"}
@@ -398,11 +399,13 @@ def page(r):
     L += ["", "3. next"]
     L += ["  missing: %s\n    %s" % (m["what"], m["command"]) for m in r["missing"]]
     if r["timing"]:
-        L += ["  a timing decides whether the rise of %s costs more than the fall saves" % ", ".join(r["timing"]["rises"]), "    " + r["timing"]["run"], "    " + r["timing"]["n"]]
+        L += ["  " + ("the count does not support it; only a timing can. Rises: %s" if r["verdict"] == NOLESS else "a timing decides whether the rise of %s costs more than the fall saves") % ", ".join(r["timing"]["rises"]), "    " + r["timing"]["run"], "    " + r["timing"]["n"]]
     if r["verdict"] == ACCEPT:
         L.append("  say \"less work, counted\", not \"faster\"; proof of equal output: %s" % r["output"]["proof"])
     elif r["verdict"] == REJECT:
-        L.append("  " + (r["output"]["proof"] or "") if r["output"]["equal"] is False else "  if a loop was unrolled or code left a loop, give --loops before you drop it")
+        L.append("  " + (r["output"]["proof"] or ""))
+    elif r["verdict"] == NOLESS and r["basis"] == "static":
+        L.append("  if a loop was unrolled or code left a loop, --loops can change this verdict")
     u = r["upper_bound_ms"]
     L += ["", "4. upper bound: " + ("no measured share of the frame given, so no ms" if not u else "%.2f ms a frame if ALL of it went away (%s)%s; not a prediction" % (
         u["ms"], u["source"], "" if u["shows_today"] else ", 0 ms today because it is off the critical path"))]
@@ -441,7 +444,9 @@ def evaluate_set(res, lone, weights):
         verdict, why = NODATA, "no program changes: the change does nothing here, or both folders hold the same programs"
     elif len(v) == 1:
         verdict, why = v.pop(), "every program that changes has this verdict"
-    elif REJECT in v or TIME in v:
+    elif REJECT in v:
+        verdict, why = REJECT, "the output of some programs differs"
+    elif v & {TIME, NOLESS}:
         verdict, why = TIME, "some programs have kinds that rise: choose per program, or time those"
     else:
         verdict, why = NODATA, "not every changed program can be judged"
@@ -497,8 +502,8 @@ HELP = """Say what a fix is worth from counted work, before any timing.
 BEFORE, AFTER: counts of one program or one call, from any producer: lines `kind<TAB>number` or `region<TAB>kind<TAB>number`, `kind=number`,
 a `"name" = number;` dump, or JSON. Include the total (`instructions`): what no kind explains is then shown as `not itemised`, UNKNOWN.
 What made AFTER must be named (`# produced-by: build:...` in the file, or --from). Phases that the counts leave out are listed.
-Verdict: ACCEPT (some kind falls, none rises, output equal, from a build) exit 0 | POTENTIAL (the same, from an experiment) exit 3 | REJECT (output differs, or work only rises) exit 1 |
-TIME-DECIDES (kinds rise and fall) exit 3 | NOT-ENOUGH-DATA (names the missing input and the command) exit 3. Usage or bad file: exit 2.
+Verdict: ACCEPT (some kind falls, none rises, output equal, from a build) exit 0 | POTENTIAL (the same, from an experiment) exit 3 | REJECT (the output differs) exit 1 |
+NO-LESS-WORK (work only rises: the count does not support it, only a timing can) exit 3 | TIME-DECIDES (kinds rise and fall) exit 3 | NOT-ENOUGH-DATA (names the missing input and the command) exit 3. Usage or bad file: exit 2.
 A frame file is TOML: keys calls, calls_after, threads, fps, share_ms, source, critical (true/false), behind, beside (list; [] = alone),
 batch, wait_before, wait_after, noise_pct, least_pct, and a table [loops] with region = N or "BEFORE:AFTER"."""
 
@@ -597,7 +602,7 @@ def cmd_work(argv):
             r = evaluate_set({n: one(x) for n, x in pairs.items()}, lone, read_weights(o.weights) if o.weights else None)
         else:
             r = one(next(iter(pairs.values())))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as x:
+    except Exception as x:                                        # a crash would exit 1, which means "drop it"
         sys.stderr.write("runkit-verdict work: %s\n" % (x if not isinstance(x, KeyError) else "a field is missing in an input file: %s" % x))
         return mpk_exit.USAGE
     print(json.dumps(r, indent=1) if o.json else page_set(r) if whole_set else page(r))

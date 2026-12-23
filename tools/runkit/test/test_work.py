@@ -92,7 +92,7 @@ class Work(unittest.TestCase):
         j = self.judge(b, a, "--equal", "x")
         self.assertEqual(j["verdict"], "NOT-ENOUGH-DATA")
         self.assertIn("--loops body=N", j["missing"][0]["command"])
-        for n, want, d in ((4, "ACCEPT", -2), (64, "REJECT", 118)):
+        for n, want, d in ((4, "ACCEPT", -2), (64, "NO-LESS-WORK", 118)):
             j = self.judge(b, a, "--equal", "x", "--loops", "body=%d" % n)
             self.assertEqual((j["verdict"], self.kinds(j)["load"]), (want, d))
         self.assertEqual(self.run_(self.w("b", b), self.w("a", a), "--loops", "bodi=4").returncode, 2)
@@ -101,8 +101,28 @@ class Work(unittest.TestCase):
         a = tsv(BASE, instructions=1160, fp32=660, spilled_bytes=0)
         j = self.judge(tsv(BASE), a, "--equal", "x")
         self.assertEqual((j["verdict"], j["timing"]["rises"]), ("TIME-DECIDES", ["alu_f32"]))
-        self.assertEqual(self.judge(tsv(BASE), tsv(BASE, instructions=1160, fp32=660), "--equal", "x")["verdict"], "REJECT")
         self.assertEqual(self.judge(tsv(BASE), tsv(BASE), "--equal", "x")["verdict"], "NOT-ENOUGH-DATA")
+
+    def test_seeded_a_count_alone_never_drops_a_change(self):
+        """Work only rises: its own verdict and exit 3. Exit 1 is left for an output that differs, and a broken input is not exit 1 either."""
+        b, a = self.w("b", tsv(BASE)), self.w("a", tsv(BASE, instructions=1160, fp32=660))
+        for proof in ((), ("--equal", "x")):
+            for made in ((), ("--from", "build:b1"), ("--from", "experiment:e1")):
+                r = self.run_(b, a, *proof, *made)
+                self.assertEqual(r.returncode, 3)
+                self.assertTrue(r.stdout.startswith("WORK verdict=NO-LESS-WORK "))
+                self.assertIn("the count does not support it; only a timing can. Rises: alu_f32", r.stdout)
+        j = json.loads(self.run_(b, a, "--equal", "x", "--json").stdout)
+        self.assertEqual((j["verdict"], j["timing"]["rises"]), ("NO-LESS-WORK", ["alu_f32"]))
+        self.assertEqual(self.run_(b, a, "--differs", "3 texels").returncode, 1)
+        for x, t in (("b", tsv(BASE)), ("a", tsv(BASE, instructions=1160, fp32=660))):
+            os.makedirs(os.path.join(self.d, "set" + x)); self.w(os.path.join("set" + x, "p"), t)
+        d = [os.path.join(self.d, "set" + x) for x in "ba"]
+        r = self.run_(*d, "--equal", "x")
+        self.assertEqual((r.returncode, r.stdout.split()[1]), (3, "verdict=NO-LESS-WORK"))
+        self.assertEqual(self.run_(*d, "--differs", "3 texels").returncode, 1)
+        t = self.w("t", "tid\tname\tcpu_ms_per_s\tGinstr_per_s\tGcycles_per_s\n0x1\tw\n")
+        self.assertEqual(self.run_(b, a, "--thread-counts", t, "--link", "w").returncode, 2)
 
     def test_calls_and_state(self):
         """Fewer calls that do more each: work is multiplied, registers are not."""
