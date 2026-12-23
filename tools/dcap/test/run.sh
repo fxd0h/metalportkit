@@ -2,7 +2,8 @@
 # Unit test of dcap (capture + replay) with a synthetic program, on this Mac's GPU:  tools/dcap/test/run.sh WORK_DIR
 # Checks: capture of dispatch 2 (direct) and of an indirect dispatch; replay MATCH of both; positive controls: a changed
 # input byte gives MISMATCH, the captured after state differs from the before state (the capture is at the dispatch),
-# a 1-ulp candidate gives ulp 1 and not EQUAL, the same program as candidate gives EQUAL; timing n=20.
+# a 1-ulp candidate gives ulp 1 and not EQUAL, the same program as candidate gives EQUAL; timing n=20; metallib
+# candidates and interleaved timing.
 set -e
 work="$1"; [ -n "$work" ] || { echo "usage: $0 WORK_DIR" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -79,5 +80,26 @@ PY
 $R "$work/bundles/tampered" >/dev/null; check $? 2 "tampered input -> MISMATCH (positive control)"
 $R "$work/bundles/direct-2" --time --n 20 --msl "$here/kernel.metal" --entry main0 --json "$work/time.json" >/dev/null; check $? 0 "timing n=20"
 $R "$work/bundles/direct-2" --gfx10-oracle >/dev/null; check $? 3 "gfx10 oracle says unsupported"
+# Several variants timed in turn.
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --msl "$here/candidate-ulp.metal" --entry cand --time --n 4 --json "$work/inter.json" >/dev/null; check $? 2 "two candidates: not EQUAL if one differs"
+python3 -I - "$work" <<'PY'
+import json, sys
+w = sys.argv[1]
+r = json.load(open(w + "/inter.json"))
+t = r["time"]
+print(("PASS" if r["time_order"] == ["reference", "candidate", "candidate2"] * 2 else "FAIL") + f" variants are timed in turn {r['time_order']}")
+print(("PASS" if t["candidate"]["ratio_to_reference"] > 0 and t["candidate2"]["n"] == 4 else "FAIL") + " per-round ratio to the reference")
+print(("PASS" if [c["equal"] for c in r["candidates"]] == [True, False] else "FAIL") + " each candidate judged on its own")
+print(("PASS" if "time_order" not in json.load(open(w + "/time.json")) else "FAIL") + " one candidate without --interleave is timed as before")
+PY
+$R "$work/bundles/direct-2" --msl "$here/kernel.metal" --entry main0 --time --n 2 --interleave --json "$work/inter2.json" >/dev/null; check $? 0 "--interleave with one candidate"
+python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); print(('PASS' if r['time_order']==['reference','candidate']*2 else 'FAIL')+' --interleave order is A B A B')" "$work/inter2.json"
+# A metallib as candidate (needs the Metal toolchain to build one).
+if xcrun metal -o "$work/same.metallib" "$here/kernel.metal" 2>/dev/null && xcrun metal -o "$work/ulp.metallib" "$here/candidate-ulp.metal" 2>/dev/null; then
+  $R "$work/bundles/direct-2" --lib "$work/same.metallib" --entry main0 >/dev/null; check $? 0 "metallib candidate = same program -> EQUAL"
+  $R "$work/bundles/direct-2" --lib "$work/ulp.metallib" >/dev/null; check $? 2 "metallib with one function, no --entry: 1-ulp candidate -> not EQUAL"
+else
+  echo "SKIP metallib checks: no Metal toolchain (xcodebuild -downloadComponent MetalToolchain)"
+fi
 python3 -I -c "import json,sys; r=json.load(open(sys.argv[1]))['time']; print('micro: GPU us median ref %.1f cand %.1f (n=%d)'%(r['reference']['median_us'],r['candidate']['median_us'],r['reference']['n']))" "$work/time.json"
 exit $fail
