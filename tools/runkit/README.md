@@ -276,7 +276,7 @@ binary's keys, with exit 3 when none is registered yet and 4 when the registered
 
 `runkit-heavy --class C [--slots N]` is how one host shares its CPU between builds and measurements.
 - `measured` (no `--slots`, exclusive): takes the lock alone; everything else waits, and only this class counts as a measured run. Use it for benches, timing replays, anything whose numbers are reported. A micro bench started in a slot class has void timings (builds run beside it).
-- `build` / `check` / `test` with `--slots N`: up to N jobs of the class run side by side (shared lock plus one of N tokens), never beside an exclusive job; an exclusive job waits for the slots to drain, and slot jobs wait for `--min-free-mb` of free RAM. Default caps: build none, check 1800 s, test 3600 s.
+- `build` / `check` / `test` with `--slots N`: up to N jobs of the class run side by side (shared lock plus one of N tokens), never beside an exclusive job; an exclusive job waits for the slots to drain, and slot jobs wait for `--min-free-mb` of free RAM. Default caps: build none, check 1800 s, test 3600 s. The tokens of a class go in order of priority, then arrival, also between different `--slots` values; the wait line says the place (`place 2 of 3 in the queue, behind job ID`), a dead or stopped waiter does not count, and a job started from inside a running job of the class does not queue.
 - A command line containing `--bench` does not make a job measured: the class decides.
 A project wrapper picks the class from its own variables; ours (private) reads `NV_HEAVY_CLASS` (default `build`) and `NV_HEAVY_SLOTS` (default 3) and runs `runkit-heavy --class $CLASS [--slots $SLOTS]` (slots omitted when the class is `measured`). Rule: reported timings come only from `measured` jobs.
 

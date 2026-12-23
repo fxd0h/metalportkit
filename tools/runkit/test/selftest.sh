@@ -20,7 +20,7 @@ if [ -z "$only$PART" ]; then
   parts="$(sed -n 's/^if want \([a-z0-9]*\); then.*/\1/p' "$0") lint $SCHED_PARTS"; t0=$(date +%s)
   nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
   # the longest first, so that none is left alone at the end
-  first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in *" $p "*) ;; *) echo $p;; esac; done)"
+  first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
   printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
   for p in $parts; do
     grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"
@@ -28,7 +28,7 @@ if [ -z "$only$PART" ]; then
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=485
+  DECLARED=489
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -820,6 +820,26 @@ if want prio; then
   "$R" wait --job "$JH" >/dev/null
   "$B/runkit-heavy" -- true; eq "priority: default jobs still run" $? 0
   "$R" start --priority x -- true >/dev/null 2>&1; eq "priority: a non-number is a usage error" $? 2
+  # the same, with no time between the higher job's arrival and the free lock: the waiter's cached answer is older than it
+  cat > "$P/late.py" <<'EOF'
+import os, sys, fcntl
+sys.path.insert(0, sys.argv[1]); import runkit_jobs as J
+def job(prio, slots):
+    j = J.Job(J.make_record(dict(cmd=["true"], priority=prio, slots=slots, cls="late")))
+    j.set(waiter=os.getpid(), heartbeat=J.now())
+    return j
+def one(slots):        # no line of this text starts like a shell loop, the script lint reads here-documents too
+    low = job(0, slots); a = J.Admission(low)
+    holder = os.open(J.lock_path(), os.O_RDWR | os.O_CREAT); fcntl.flock(holder, fcntl.LOCK_EX)
+    assert a.try_admit()                      # it waits, and has just looked for a higher priority
+    high = job(9, slots); os.close(holder)    # both happen before its next look
+    print("waits" if a.try_admit() else "admitted")
+    [j.set(state="finished") for j in (low, high)]
+    a.release()
+list(map(one, (None, 1)))
+EOF
+  out=$(MPK_RUNKIT_HEAVY_LOCK=$P/late.lock MPK_RUNKIT_HOME=$P/late python3 "$P/late.py" "$ROOT/lib" 2>&1 | tr '\n' ' ')
+  eq "priority: a higher job that arrives just before the lock frees still goes first (exclusive, slot)" "$out" "waits waits "
   unset MPK_RUNKIT_HEAVY_POLL
 fi
 
@@ -984,6 +1004,19 @@ if want lint || want doctor; then
   "$R" running >/dev/null; eq "running: no --name is usage (2)" $? 2
   "$R" doctor --scripts "$L/nosuch" >/dev/null 2>&1; eq "lint: missing path is 3" $? 3
   "$R" doctor --scripts "$ROOT/bin" "$ROOT/lib" "$ROOT/test" "$ROOT/../../install.sh" >/dev/null; eq "lint: runkit's own scripts are clean" $? 0
+  # a case inside $( ) that bash 3.2 cannot parse and `bash -n` accepts
+  cat > "$L/rk5.sh" <<'EOF'
+#!/bin/bash
+x=$(for i in a b; do case " a " in *" $i "*) ;; *) echo $i;; esac; done)
+EOF
+  cat > "$L/rk5ok.sh" <<'EOF'
+#!/bin/bash
+x=$(for i in a b; do case " a " in (*" $i "*) ;; (*) echo $i;; esac; done)
+case $x in b) echo "$x";; esac
+EOF
+  "$R" doctor --scripts "$L/rk5.sh" >"$T/lint.out"; eq "lint: an unbalanced case pattern inside \$( ) is an error" $? 1
+  grep -q 'rk5.sh:2: ERROR RK005' "$T/lint.out"; ok "lint: it is RK005, with the line" $?
+  "$R" doctor --scripts "$L/rk5ok.sh" >/dev/null; eq "lint: patterns written (so), and a case outside \$( ), are clean" $? 0
   "$R" doctor >/dev/null; eq "doctor (no args): the registry and locks work here" $? 0
 fi
 

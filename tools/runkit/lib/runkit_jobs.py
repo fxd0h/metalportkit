@@ -15,7 +15,7 @@ process is gone (queued with a dead waiter, or running with a dead supervisor an
 
 Admission. An exclusive job (default) takes the heavy lock exclusively, so it waits for every slot job to drain and for
 a measured run to end. A slot job (`--slots N`) takes the same lock SHARED plus one of N tokens of its class, so up to N
-run side by side and none starts beside an exclusive job. A gate lock held by a waiting exclusive job keeps new slot
+run side by side (tokens in order of priority, then arrival) and none starts beside an exclusive job. A gate lock held by a waiting exclusive job keeps new slot
 jobs out, so slot jobs cannot starve it. Slot jobs also wait for `min_free_mb` of available memory.
 
 Admission by memory (runkit_sched.py). The classes `timing`, `gpu` and `cpu` have no slots: each job reserves what its
@@ -415,6 +415,16 @@ class Admission(object):
         ahead = sorted((r for r in same if key(r) < key(j.d)), key=key)
         return len(ahead) + 1, len(same) + 1, ahead[-1]["id"] if ahead else ""
 
+    def _beaten(self):
+        """The locks are taken: look once more, not from the cache. A job of higher priority queued a moment ago gets them."""
+        self.pri_at = 0
+        hp = self.higher_priority_waiter()
+        if not hp:
+            return ""
+        for n in ("slot", "heavy", "gate"):
+            self._drop(n)
+        return "job %s has a higher priority and is queued" % hp
+
     def _sched_lock(self, limit_s=5.0):
         """The one lock of the memory decisions. Waits a little, never for ever: a stopped holder must not stop the queue."""
         path = os.path.join(home(), "sched.lock")
@@ -534,8 +544,9 @@ class Admission(object):
                 j.set(held_since=now())
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX):
                 return "the heavy lock is busy (slot jobs draining or another exclusive job running)"
+            why = self._beaten()
             self._drop("gate")
-            return ""
+            return why
         need = j["min_free_mb"]
         if need and free_mb() < need:
             return "free RAM below the gate (%d MB needed)" % need
@@ -552,7 +563,7 @@ class Admission(object):
             for i in range(j["slots"]):
                 if self._flock("slot", os.path.join(self.slotdir, "%s.%d" % (cls, i)), fcntl.LOCK_EX):
                     j.d["slot"] = i
-                    return ""
+                    return self._beaten()
         self._drop("heavy")
         return "all %d slots of class %s are in use%s: place %d of %d in the queue%s" % (
             j["slots"], j["class"], "" if place == 1 else " or due to earlier jobs", place, queued,
