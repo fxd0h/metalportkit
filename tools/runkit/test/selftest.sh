@@ -803,31 +803,33 @@ if want shlock; then
   hold() { printf 'echo in-%s >> %s/order; while [ ! -e %s/%s ]; do sleep 0.1; done; echo out-%s >> %s/order' $1 "$H" "$H" $1 $1 "$H"; }
   seen() { local i=0; while ! grep -q "$2" "$1" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && return 1; sleep 0.1; done; }
   take() { local n=$1; shift; "${TAKE:-$L}" run --lock "$K" --wait-max 60 "$@" -- bash -c "$(hold $n)" 2>"$H/$n.err" & eval "P_$n=$!"; }
-  take s1 --shared; take s2 --shared; seen "$H/order" in-s1 && seen "$H/order" in-s2; ok "shared: two hold at once" $?
+  # in: its command runs; holds: its record is written too (that comes a moment after the start)
+  holds() { seen "$H/order" in-$1 && seen "$H/$1.err" 'runkit-lock: HOLD'; }
+  take s1 --shared; take s2 --shared; holds s1 && holds s2; ok "shared: two hold at once" $?
   "$L" status --lock "$K" >"$H/st" 2>&1; eq "shared: status names both holders" "$(grep -c '^  shared pid=[0-9]* alive=True' "$H/st")" 2
   take x; seen "$H/x.err" 'waiting for .*2 shared holder'; ok "shared: exclusive waits and names the shared holders" $?
   take s3 --shared; seen "$H/s3.err" 'an exclusive job waits first'; ok "shared: a new shared waits behind a waiting exclusive" $?
   "$L" status --lock "$K" | grep -q 'exclusive_waiting_pid='; ok "shared: status says an exclusive one waits" $?
   touch "$H/s1"; seen "$H/order" out-s1; sleep 0.5; ! grep -q in-x "$H/order"; ok "shared: exclusive waits for the second too" $?
-  touch "$H/s2"; seen "$H/order" in-x; ok "shared: then the exclusive runs" $?
+  touch "$H/s2"; holds x; ok "shared: then the exclusive runs" $?
   "$L" status --dir "$H" >"$H/st"; grep -q 'gpu.lock kind=' "$H/st"; ok "shared: --dir names the exclusive holder" $?
   touch "$H/x" "$H/s3"; wait $P_s1 $P_s2 $P_x $P_s3
   eq "shared: order was shared, exclusive, late shared" "$(grep in- "$H/order" | sed -n '3,4p' | tr '\n' ' ')" "in-x in-s3 "
   # the exclusive one gives its place back at its maximum
-  rm -f "$H"/*; take s1 --shared; seen "$H/order" in-s1
+  rm -f "$H"/*; take s1 --shared; holds s1
   "$L" run --lock "$K" --wait-max 2 -- true 2>"$H/x.err" & x=$!; sleep 0.5
   take s2 --shared; sleep 0.7; ! grep -q in-s2 "$H/order"; ok "shared: held back while the exclusive one still waits" $?
   wait $x; eq "shared: the exclusive one gives up at its maximum (75)" $? 75
-  seen "$H/order" in-s2; ok "shared: and the shared go on" $?
+  holds s2; ok "shared: and the shared go on" $?
   touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2
   # a stopped exclusive waiter cannot leave: past its maximum it holds nobody back
-  rm -f "$H"/*; take s1 --shared; seen "$H/order" in-s1
+  rm -f "$H"/*; take s1 --shared; holds s1
   "$L" run --lock "$K" --wait-max 1 -- true 2>"$H/x.err" & x=$!; seen "$H/x.err" waiting; kill -STOP $x
-  take s2 --shared; seen "$H/order" in-s2; ok "shared: a stopped exclusive waiter blocks nobody after its maximum" $?
+  take s2 --shared; holds s2; ok "shared: a stopped exclusive waiter blocks nobody after its maximum" $?
   kill -9 $x; touch "$H/s1" "$H/s2"; wait $P_s1 $P_s2 $x 2>/dev/null
   # killed holders of each kind
   for kind in --shared ""; do
-    rm -f "$H"/*; take s1 $kind; seen "$H/order" in-s1
+    rm -f "$H"/*; take s1 $kind; holds s1
     take x; seen "$H/x.err" waiting; kill -9 $P_s1; touch "$H/x"; wait $P_x; eq "shared: a killed ${kind:-exclusive} holder frees the lock" $? 0
     "$L" status --lock "$K" >"$H/st"; ! grep -q 'alive=True' "$H/st" && ! grep -q '^  shared' "$H/st"
     ok "shared: ... and leaves no holder behind (${kind:-exclusive})" $?
@@ -845,8 +847,8 @@ if want shlock; then
   rm -f "$H"/*; mkdir -p "$H/bad"
   sed 's/free = try_flock(gfd, fcntl.LOCK_SH)$/free = True/' "$ROOT/lib/runkit_lock.py" >"$H/bad/runkit_lock.py"
   printf '#!/bin/bash\nPYTHONPATH=%s exec python3 %s/bad/runkit_lock.py "$@"\n' "$ROOT/lib" "$H" >"$H/bad/lock"; chmod +x "$H/bad/lock"
-  TAKE=$H/bad/lock; take s1 --shared; seen "$H/order" in-s1; take x; seen "$H/x.err" waiting; take s3 --shared
-  seen "$H/order" in-s3; ok "shared: injected fault (gate ignored) is seen: the late shared overtakes" $?
+  TAKE=$H/bad/lock; take s1 --shared; holds s1; take x; seen "$H/x.err" waiting; take s3 --shared
+  holds s3; ok "shared: injected fault (gate ignored) is seen: the late shared overtakes" $?
   touch "$H/s1" "$H/s3" "$H/x"; wait $P_s1 $P_x $P_s3; unset TAKE
   unset MPK_RUNKIT_LOCK_POLL_S MPK_RUNKIT_LOCK_REAP_S
 fi
