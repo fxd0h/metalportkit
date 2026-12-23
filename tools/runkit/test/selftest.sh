@@ -6,6 +6,7 @@
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
 T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
+export MPK_RUNKIT_GPULOG=0    # the kernel log takes over a second a job; the part `gpulog` turns it on, with a recorded log
 pass=0; fail=0; only=${1:-}
 ok() { # ok NAME CONDITION-EXIT-STATUS
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
@@ -31,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=547
+  DECLARED=560
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1254,6 +1255,43 @@ fi
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
   for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do suite "runkit-$t --selftest" env MPK_RUNKIT_TEST_DIR="$T" "$B/runkit-$t" --selftest; done
+fi
+
+# ---------------------------------------------------------------- gpulog: GPU restarts during a job, from a recorded kernel log
+if want gpulog; then
+  export MPK_RUNKIT_HOME=$T/ghome MPK_RUNKIT_HEAVY_LOCK=$T/g.lock MPK_RUNKIT_HEAVY_POLL=1; mkdir -p "$MPK_RUNKIT_HOME"; unset MPK_RUNKIT_GPULOG
+  # the lines are as the macOS kernel writes them; `victim` stands for the program it blames
+  cat > "$T/log.faulted" <<'LOG'
+Timestamp               Ty Process[PID:TID]
+2026-01-02 03:07:31.673 F  kernel[0:866] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=68 type=1
+2026-01-02 03:07:33.237 F  kernel[0:866] (IOGPUFamily) void IOGPUScheduler::hardware_error_interrupt(IOInterruptEventSource *, int): GPURestartBegin stampIdx=68 type=1
+2026-01-02 03:07:33.247 F  kernel[0:897] (IOGPUFamily) void IOGPUCommandQueue::retireCommandBuffer(IOGPUEventFence *): Deny submissions/ignore app[victim] with 2 GPURestarts in 74 submissions.
+LOG
+  head -1 "$T/log.faulted" > "$T/log.clean"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\ncase $FAKE_LOG in fails) exit 64;; hangs) exec sleep 30;; junk) echo nothing;; *) cat "%s/log.$FAKE_LOG";; esac\n' "$T/log.args" "$T" > "$T/fakelog"; chmod +x "$T/fakelog"
+  export MPK_RUNKIT_GPULOG_CMD="$T/fakelog" MPK_RUNKIT_GPULOG_TIMEOUT=2
+  R="$B/runkit"; jid() { echo "$1" | sed -n 's/^JOB \([0-9a-f-]*\) .*/\1/p' | head -1; }
+  g() { FAKE_LOG=$1; export FAKE_LOG; shift; J=$(jid "$("$R" start "$@")"); line=$("$R" wait --job "$J" --timeout 30); rc=$?; }
+  has() { case $line in *"$1"*) return 0;; *) echo "  | $line"; return 1;; esac; }
+  g faulted --class check --slots 2 -- true
+  eq "gpulog: a check job over a restart still passes" $rc 0
+  has "gpu_restarts=2 by=victim"; ok "gpulog: and its end line says how many restarts and by whom" $?
+  grep -q 'WARNING gpu_restarts=2 by=victim' "$MPK_RUNKIT_HOME"/jobs/"$J"*.log 2>/dev/null || grep -rq 'WARNING gpu_restarts=2 by=victim' "$MPK_RUNKIT_HOME"; ok "gpulog: and it is warned about" $?
+  grep -q 'show --style compact --start 20.* --end 20.*processID == 0.*GPURestartBegin' "$T/log.args"; ok "gpulog: the kernel is asked, over a time window" $?
+  g faulted --class measured -- true
+  eq "gpulog: a measured job over a restart is void" $rc 79
+  has "outcome=void"; ok "gpulog: with that outcome" $?
+  case $("$R" jobs) in *"GPU restarted in the last 6 h, by job"*"$J class=measured gpu_restarts=2 by=victim"*) true ;; *) false ;; esac; ok "gpulog: runkit jobs shows who saw a restart, by job" $?
+  g faulted --class measured -- false
+  has "outcome=failed"; ok "gpulog: a measured job that failed by itself stays failed" $?
+  g clean --class measured -- true
+  eq "gpulog: a log without restarts leaves the job as it is" $rc 0
+  has "gpu_restarts=0"; ok "gpulog: and says 0" $?
+  for how in fails hangs junk; do
+    g $how --class measured -- true
+    has "gpu_restarts=not known" && [ $rc = 0 ]; ok "gpulog: a log that $how is 'not known', not 0, and voids nothing" $?
+  done
+  unset MPK_RUNKIT_GPULOG_CMD MPK_RUNKIT_GPULOG_TIMEOUT FAKE_LOG; export MPK_RUNKIT_GPULOG=0
 fi
 
 # ---------------------------------------------------------------- keep: the output of a job without --out

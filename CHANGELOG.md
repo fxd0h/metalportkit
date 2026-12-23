@@ -4,6 +4,8 @@
 
 ### Added
 
+- runkit: GPU restarts while a job ran, from the macOS kernel log: `gpu_restarts=N by=NAME` in the record, the end line and
+  `runkit jobs`; a `measured`/`timing` job with any is VOID (exit 79), others get a warning.
 - runkit: `--after-mark FILE:PREFIX` (run, start, heavy): the job waits, within `--wait-max`, until a line of FILE starts
   with PREFIX. `runkit jobs` says what it waits for, and it holds no other job back meanwhile.
 - `runkit-critpath threads` with `--config`, `--split`, `--out`, `--frame-log`: per thread role and per frame, instructions,

@@ -5,7 +5,7 @@ One engine behind `runkit start`, `runkit wait`, `runkit jobs` and `runkit-heavy
 A job is a JSON record in $MPK_RUNKIT_HOME/jobs/<id>.json, written atomically by ONE process, its supervisor:
 
   state    queued | running | finished | lost
-  outcome  (when finished/lost) ok | failed | signal | cap | idle-killed | refused | gave-up | stopped | exec-failed | lost
+  outcome  (when finished/lost) ok | void | failed | signal | cap | idle-killed | refused | gave-up | stopped | exec-failed | lost
   rc       the job's OWN exit status (null when it never ran or was killed); `exit` is what the wrapper returns
   reason   one sentence for every outcome that is not ok/failed: a kill is never silent
   waiter   pid of the supervisor while queued; pid / pgid of the job while running; heartbeat (unix s) every few seconds
@@ -26,13 +26,15 @@ shared), so jobs of the older classes and these respect each other. Every such j
 
 Exit codes of the wrapper (a job's own status is in `rc`, never mixed up with these):
   job's own rc 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 killed as idle | 70 lost
-  (wait only) | 76 stopped by the wired guard | 128+N died of signal N.
+  (wait only) | 76 stopped by the wired guard | 79 void (a measured or
+timing job while the GPU restarted) | 128+N died of signal N.
 """
 import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
 
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
+import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
 import runkit_sched as sched  # noqa: E402
@@ -971,8 +973,33 @@ def output_signature(targets):
 
 
 # ------------------------------------------------------------------ the supervisor
+def gpu_restarts(job, outcome, exit_code, reason, ended):
+    """Once per job that ran, after its timed part: did the GPU restart meanwhile? A job that runs alone to be measured
+    is then VOID (its numbers count for nothing); any other gets a warning. -> (outcome, exit, reason)"""
+    how = os.environ.get("MPK_RUNKIT_GPULOG")
+    if how == "0" or (how is None and not conf("jobs", "gpu_log", True)):
+        return outcome, exit_code, reason
+    got = gpurestart.look(job["started_at"], ended, os.environ.get("MPK_RUNKIT_GPULOG_CMD"),
+                          float(os.environ.get("MPK_RUNKIT_GPULOG_TIMEOUT", "20")))
+    n, by = got if got else (None, [])
+    job.set(gpu_restarts=n, gpu_by=by)
+    if n:
+        what = "%s: the GPU restarted while this job ran, its GPU work may be lost or wrong" % gpurestart.words(n, by)
+        if job["class"] in ("measured", "timing") and conf("jobs", "gpu_void", True):
+            if outcome == "ok":
+                outcome, exit_code = "void", gpurestart.EX_VOID
+            reason = (reason + "; " if reason else "") + "VOID, " + what
+            say("", "job %s VOID, %s" % (job["id"], what))
+        else:
+            say("", "job %s WARNING %s" % (job["id"], what))
+    return outcome, exit_code, reason
+
+
 def finish(job, outcome, exit_code, reason="", rc=None, sig=None, state="finished"):
-    job.set(state=state, outcome=outcome, exit=exit_code, reason=reason, rc=rc, sig=sig, finished_at=now(),
+    ended = now()
+    if state == "finished" and job["started_at"]:
+        outcome, exit_code, reason = gpu_restarts(job, outcome, exit_code, reason, ended)
+    job.set(state=state, outcome=outcome, exit=exit_code, reason=reason, rc=rc, sig=sig, finished_at=ended,
             heartbeat=now(), waiting="")
     if job["result"]:
         write_json_kv(job["result"], job)
@@ -985,6 +1012,9 @@ def write_json_kv(path, job):
         for k in ("id", "outcome", "rc", "exit", "reason", "class"):
             v = job[k]
             f.write("%s=%s\n" % (k if k != "rc" else "job_rc", "" if v is None else v))
+        if "gpu_restarts" in job.d:
+            n = job["gpu_restarts"]
+            f.write("gpu_restarts=%s\ngpu_by=%s\n" % ("not known" if n is None else n, ",".join(job["gpu_by"])))
     os.replace(tmp, path)
 
 
@@ -1551,7 +1581,9 @@ def answer(r, st, note):
     elif r["outcome"] in ("ok", "failed", "signal"):
         s = "FINISHED %s: %s, exit %s" % (me, r["outcome"], r["exit"])
     else:
-        s = "%s %s: %s" % ("REFUSED" if r["outcome"] == "refused" else "STOPPED", me, r["reason"])
+        s = "%s %s: %s" % ({"refused": "REFUSED", "void": "VOID"}.get(r["outcome"], "STOPPED"), me, r["reason"])
+    if st == "finished" and "gpu_restarts" in r and r["outcome"] != "void":
+        s += ", " + gpurestart.words(r["gpu_restarts"], r.get("gpu_by"))
     return s + (". Fix: " + fix if fix else "")
 
 
@@ -1576,6 +1608,8 @@ def show(r, st, note, as_json=False, first=False):
     if st == "lost":
         bits.append('reason="%s"' % note)
     bits.append("class=%s" % r["class"])
+    if "gpu_restarts" in r:
+        bits.append(gpurestart.words(r["gpu_restarts"], r.get("gpu_by")))
     if r.get("out"):
         bits.append("out=%s" % r["out"])
     print(" ".join(bits))
@@ -1831,6 +1865,17 @@ def show_profiles(as_json):
     return 0
 
 
+def restart_line(recs, t, hours=6):
+    """Who restarted the GPU lately: one entry per job that saw it, newest first."""
+    seen = sorted((r for r in recs if r.get("gpu_restarts") and t - r.get("finished_at", 0) < hours * 3600),
+                  key=lambda r: -r["finished_at"])
+    if not seen:
+        return ""
+    return "GPU restarted in the last %d h, by job (a job sees every restart of the machine; by= is what the kernel blamed): %s%s" % (
+        hours, "; ".join("%s class=%s %s" % (r["id"], r["class"], gpurestart.words(r["gpu_restarts"], r.get("gpu_by")))
+                         for r in seen[:8]), "; and %d more" % (len(seen) - 8) if len(seen) > 8 else "")
+
+
 def cmd_jobs(argv):
     if argv and argv[0] == "relaunch":
         return cmd_relaunch(argv[1:])
@@ -1933,6 +1978,8 @@ def cmd_jobs(argv):
                                                     (" reason: " + r["reason"]) if r["reason"] else "")
         if note and st == "running":
             extra += " [%s]" % note
+        if r.get("gpu_restarts"):
+            extra += " " + gpurestart.words(r["gpu_restarts"], r.get("gpu_by"))
         print("%-22s %-8s %-6s %s | %s" % (r["id"], st.upper(), r["class"], " ".join(shlex.quote(c) for c in r["cmd"])[:60],
                                             extra))
     if not as_json:
@@ -1940,6 +1987,9 @@ def cmd_jobs(argv):
             for x in current_report():
                 print(report_line(x))
             line = room_line()
+            if line:
+                print(line)
+            line = restart_line(all_recs(), now())
             if line:
                 print(line)
         print("JOBS queued=%d running=%d lost=%d finished=%d idle=%d" % (cnt["queued"], cnt["running"], cnt["lost"],
