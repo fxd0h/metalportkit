@@ -35,7 +35,8 @@ def text(p):
 def home(name, **more):
     h = path(name + "-home")
     os.makedirs(h, exist_ok=True)
-    return dict(BASE, MPK_RUNKIT_HOME=h, MPK_RUNKIT_TEST="1", MPK_RUNKIT_HEALTH_NOTIFY_CMD=write("notify-%s.sh" % name, "") and "%s %s" % ("sh", write("notify-%s.sh" % name, 'echo "$*" >> "%s"\n' % path(name + ".notes"))),
+    # the machine's memory is a given one: on a small CI machine a job that declares 3000 MB would wait and not start
+    return dict(BASE, MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000", MPK_RUNKIT_HOME=h, MPK_RUNKIT_TEST="1", MPK_RUNKIT_HEALTH_NOTIFY_CMD=write("notify-%s.sh" % name, "") and "%s %s" % ("sh", write("notify-%s.sh" % name, 'echo "$*" >> "%s"\n' % path(name + ".notes"))),
                 MPK_RUNKIT_MEDIA_LOG_CMD="sh " + write("log-quiet.sh", "echo 'Timestamp               Ty Process'\n"), **more)
 
 

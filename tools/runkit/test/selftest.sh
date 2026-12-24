@@ -24,7 +24,8 @@ if [ -z "$only$PART" ]; then
   first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
   printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
   for p in $parts; do
-    grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"
+    if grep -q '^FAIL ' "$T/part-$p.txt"; then grep -E '^(ok  |FAIL|  \|) ' "$T/part-$p.txt"      # with what a failed suite says of itself
+    else grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"; fi
     l=$(tail -1 "$T/part-$p.txt")
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
