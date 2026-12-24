@@ -27,6 +27,8 @@ JOBS
 - what runs, what waits and why: list_jobs. May I take a timing now: is_machine_quiet. Is program X up: is_program_running. Will N GB fit: does_memory_fit. Is memory watched: is_memory_guarded
 BEFORE A RUN
 - is this binary/cache current: is_build_fresh. May these settings go together: check_switches. Is my A/B plan valid: check_experiment
+AFTER A RUN
+- did it run as it should: is_run_healthy. May I compare it with another: can_runs_be_compared. ms without a clock in my report, exit codes lost in a pipe, dumps on disk: find_traps
 JUDGE A CHANGE
 - output different: did_output_change. Stage times slower: did_speed_change. A finished A/B: read_experiment. Worth keeping by counted work, before any timing: is_fix_worth_it
 FIND A CAUSE
@@ -409,14 +411,67 @@ def is_build_fresh(a):
         args += ["--env", " ".join("%s=%s" % kv for kv in e.items()) if isinstance(e, dict) else str(e)]
     if a.get("config"):
         args += ["--config", path_of(a, "config")]
+    if a.get("artefacts"):
+        args += ["--artefacts", path_of(a, "artefacts"), "--tree", path_of(a, "tree", "dir", "the source the artefacts were built from")]
+        args += ["--commit", str(a["commit"])] if a.get("commit") else []
+        for k, v in (a.get("set") or {}).items():
+            args += ["--set", "%s=%s" % (k, v)]
+    for m in a.get("media") or []:
+        args += ["--media", m]
     if len(args) == 2:
         raise ToolError("nothing to check", "give `program` (the path of the binary), and `cache` and `env` if the run uses them")
     r = run_json("runkit-fresh-gate", args, ok=(0,))
     bad = r["refusals"]
     ans = "Yes, it is fresh: every check passed." if not bad else "No, do not run it: %s." % "; ".join(bad)
+    warn = [c["detail"] for c in r["checks"] if c["result"] == "WARN"]
+    ans += " Warning: %s." % "; ".join(warn) if warn else ""
     return result(ans, {"verdict": r["verdict"], "refusals": bad, "checks": r["checks"]}, {k: r[k] for k in ("required_fixes", "switches", "repo")},
                   coverage="checked: " + some(sorted({c["check"] for c in r["checks"]} - {"ALL"}), 9), limits="a report: it lifts no refusal; the gate decides again at launch",
                   next="build again from a commit that has the missing fix, or give the right cache" if bad else None)
+
+
+def is_run_healthy(a):
+    if a.get("log"):
+        args = ["health", "check", "--json", "--log", path_of(a, "log"), "--config", path_of(a, "config", why="the rules, a runkit.health TSV")]
+        for c in a.get("conditions") or []:
+            args += ["--cond", c]
+        r = run_json("runkit", args, ok=(0, 80, 81))
+        reds = [x for x in r["found"] if x["severity"] == "red"]
+        ans = {"GREEN": "Yes by its log: no rule is broken.", "VOID": "Not known: the log is empty or no rule applies."}.get(r["verdict"], "No: %s." % "; ".join("%s: %s" % (x["name"], x["text"]) for x in reds))
+        return result(ans, r, coverage="%d log lines, %d rules" % (r["lines"], len(r["rules"])), limits="the log only: no CPU, kernel or clock numbers", untrusted=True)
+    r = run_json("runkit", ["health", "show", "--json", path_of(a, "run", why="the run directory with health.json; or give `log` and `config`")], ok=(0, 80, 81))
+    ans = {"GREEN": "Yes: no rule is broken and no number is over its limit.", "VOID": "Not known: %s." % "; ".join(r["void"])}.get(r["verdict"], "No: %s." % "; ".join("%s: %s" % (x["name"], x["text"]) for x in r["reds"]))
+    return result(ans, {k: r[k] for k in ("verdict", "reds", "warns", "void", "cause", "scene", "seconds", "numbers", "metrics", "conds", "media")}, coverage="%s samples; %s" % (r["samples"], r["note"]), untrusted=True)
+
+
+def can_runs_be_compared(a):
+    args = ["runs", "--json", path_of(a, "before", why="run directory with health.json"), path_of(a, "after", why="run directory with health.json")]
+    if a.get("under_test"):
+        args += ["--under-test", ",".join(a["under_test"])]
+    if a.get("config"):
+        args += ["--config", path_of(a, "config")]
+    r = run_json("runkit-compare", args, ok=(0, 78))
+    moved = sorted((x for x in r["rows"] if x["change_pct"] is not None), key=lambda x: -abs(x["change_pct"]))
+    def say(x):
+        if x["unit"] == "ms":
+            return "%s %g ms at %g MHz to %g ms at %g MHz (cycles %+.1f %%)" % (x["name"], x["a"], x["mhz_a"], x["b"], x["mhz_b"], x["cycles_change_pct"])
+        return "%s %g to %g (%+.1f %%)" % (x["name"], x["a"], x["b"], x["change_pct"])
+    ans = "No verdict: %s." % "; ".join(r["why"]) if r["why"] else "They can be compared. Largest changes: %s." % some([say(x) for x in moved], 5)
+    return result(ans, {k: r[k] for k in ("verdict", "why", "differ", "rows")}, limits="one run a side: the spread between equal runs is not known here", untrusted=True,
+                  next="repeat one run with the same conditions, or name the difference in `under_test` if it is the subject" if r["why"] else None)
+
+
+def find_traps(a):
+    k = a["kind"]
+    if k == "dumps":
+        r = run_json("runkit", ["doctor", "--dumps", "--json"])
+        return result("%.1f GB in known dump places%s." % (sum(x["bytes"] for x in r["places"]) / 1e9, "; over the limit: " + some([x["what"] for x in r["places"] if x["bytes"] > r["limit_gb"] * 1e9]) if r["verdict"] == "FAIL" else ", none over its limit"),
+                      r, limits="it deletes nothing")
+    rc, out, err = run("runkit", ["doctor", "--" + k] + paths_of(a, "paths"))
+    if rc not in (0, 1):
+        raise ToolError(last_words(err, out), "give existing files or directories")
+    rows = out.strip().splitlines()
+    return result("Nothing found." if rc == 0 else "%d finding(s): %s." % (len(rows) - 1, some(rows[:-1], 3, " | ")), {"findings": rows[:-1]}, coverage=rows[-1], untrusted=True)
 
 
 def check_switches(a):
@@ -753,7 +808,18 @@ TOOLS = {
     "is_memory_guarded": (is_memory_guarded, "Is the memory watched", "Does the watcher that stops a runaway job before the machine runs out of memory work, and what did it stop last.", {"machine": MACHINE}, [], FAR, ("runkit", "memwatch status [--json]")),
     "list_machines": (list_machines, "Configured machines", "The other machines that can be used, whether they are up, their load and who has claimed them.", {}, [], FAR, ("labfarm", "runkit")),
     "is_build_fresh": (is_build_fresh, "Is this build current", "Before a run: is this program up to date (does it have every required fix), is its cache complete, are its variables known. Starts nothing.",
-                       {"program": P(STR, "path of the binary"), "cache": P(STR, "path of its cache directory"), "env": P(STR, "the variables of the run: \"NAME=1 OTHER=0\""), "config": P(STR, "path of a config file of the run")}, [], READ, ("runkit-fresh-gate", "--json")),
+                       {"program": P(STR, "path of the binary"), "cache": P(STR, "path of its cache directory"), "env": P(STR, "the variables of the run: \"NAME=1 OTHER=0\""), "config": P(STR, "path of a config file of the run"),
+                        "artefacts": P(STR, "path of a list (TSV) of built files and the version the source wants of each: finds a build of old objects"), "tree": P(STR, "source directory, with `artefacts`"),
+                        "commit": P(STR, "commit it was built from; default HEAD of `tree`"), "set": {"type": "object", "additionalProperties": STR, "description": "values of the {names} in the list"},
+                        "media": P(LIST, "paths to look at: is one on a disk that can go away")}, [], READ, ("runkit-fresh-gate", "--json")),
+    "is_run_healthy": (is_run_healthy, "Is this run healthy", "After or during a run: did its log break a rule (a number over its limit, a line that must be there and is not), did kernel time, thread switches or system calls grow against the last good run of the scene, did a disk go away. Ask it before you read any number of the run.",
+                       {"run": P(STR, "run directory, with the health.json that `runkit health` or `runkit run --health` wrote"), "log": P(STR, "or only a log file"), "config": P(STR, "with `log`: the rules, a runkit.health TSV"), "conditions": P(LIST, "with `log`: [\"NAME=VALUE\"]")},
+                       [], READ, ("runkit", "health watch")),
+    "can_runs_be_compared": (can_runs_be_compared, "May two runs be compared", "Two runs side by side: every condition that differs besides the switch under test, and the numbers with milliseconds only beside their clock. It gives no verdict when a condition that matters differs.",
+                             {"before": P(STR, "run directory"), "after": P(STR, "run directory"), "under_test": P(LIST, "names of the conditions that are the subject"), "config": P(STR, "runkit.health TSV that says which conditions matter; default: the one of the first run")},
+                             ["before", "after"], READ, ("runkit-compare", "runkit-compare runs")),
+    "find_traps": (find_traps, "Traps in reports, scripts, disk", "report: lines that give milliseconds without the clock. scripts: shell code whose exit code or wait is not what it seems (check | tail; echo $?). dumps: large files that tools left behind.",
+                   {"kind": P(STR, "what to look at", enum=["report", "scripts", "dumps"]), "paths": P(LIST, "files or directories; not for dumps")}, ["kind"], READ, ("runkit", "--report FILE")),
     "check_switches": (check_switches, "May these settings go together", "Environment switches of the program: do these values conflict, does one switch off another, are they known at all. A name alone shows what is recorded about it.",
                        {"settings": P(LIST, "[\"NAME=1\", \"OTHER=0\"]")}, ["settings"], READ, ("runkit-switches", "explain")),
     "check_experiment": (check_experiment, "Is this A/B plan valid", "Check the arms table of an A/B experiment before it runs: unknown or conflicting switches, stale caches, the mode it would use. Runs nothing.",

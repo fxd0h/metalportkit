@@ -310,7 +310,7 @@ def profile(kind, mach):
         return None
 
 
-def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None, declared_cores=None, st=None):
+def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None, declared_cores=None, st=None, force=False):
     """What to reserve for one job -> dict(mem, wired: bytes; cores; expect_s|None; basis: measured|declared|guess|
     "declared, N red runs measured")."""
     st = st or settings()
@@ -329,6 +329,8 @@ def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None,
         basis = "guess"
         g = int((st["unknown_mb"] or min(memsize / MIB * 0.25, 8192))) * MIB
         m = max(g, with_margin(p["peak_mb"]) if p.get("peak_mb") else 0)
+    if force and declared_mb:
+        basis, m = "forced", with_margin(declared_mb)
     if p.get("n") and p.get("peak_wired_mb") is not None:
         w = with_margin(p["peak_wired_mb"])
     elif declared_wired_mb is not None:
@@ -339,6 +341,18 @@ def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None,
     s = p.get("seconds") if p.get("n") else None
     return dict(mem=max(m, w), wired=w, cores=round(min(float(c), cores_n), 2), basis=basis, uses_gpu=gpu,
                 expect_s=None if s is None else round(s * 1.2 + 2, 1))
+
+
+def spare(v, peak, st, profile_peak_mb=0):
+    """What a running job may give back -> the smaller reservation, or None. Only a declared or guessed one: a measured one
+    knows the whole run, also a peak that comes late. 25 % above the peak seen stay, and never less than the kind used before."""
+    if not v or not peak or v["basis"] in ("measured", "forced"):
+        return None
+    top = max(peak, (profile_peak_mb or 0) * MIB)
+    new = max(int(top * 1.25), int(top * (1 + st["margin_pct"] / 100.0)) + int(st["margin_mb"]) * MIB)
+    if v["mem"] - new < max(256 * MIB, v["mem"] // 10):
+        return None
+    return dict(v, mem=new, wired=min(v["wired"], new))
 
 
 # ------------------------------------------------------------------ the meter of one running job

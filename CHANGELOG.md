@@ -4,6 +4,13 @@
 
 ### Added
 
+- `runkit health` and `runkit run|start --health FILE`: log rules applied while a program runs (a number over its limit, a line that must come), its kernel counts against the last good run of the scene, lost disks; a red goes to the end line, a notification and exit 80. Every job's record has its numbers.
+- `runkit-fresh-gate --artefacts`: every built file must be the version its source names; `--media`: a file on a disk that can go away.
+- runkit: a declared reservation that is not used is given back after three minutes, `runkit jobs` says so before; `--force-need`.
+- `runkit-compare runs A B --under-test NAME`: the conditions that differ, ms only with their clock, no verdict when they do not match.
+- `runkit doctor --report` (ms without a clock), `--dumps` (large leftovers), RK009 (`check | tail; echo $?`); `runkit run --tail N` keeps the check's code.
+- `runkit-critpath record`: xctrace record that takes its raw files away.
+- `agent/bin/agents-stale.py`: sub-agents that stand still. MCP tools `is_run_healthy`, `can_runs_be_compared`, `find_traps`; `is_build_fresh` takes `artefacts` and `media`.
 - runkit: two or more red runs that stayed within a declared need make the job known (`declared, N red runs measured`), so a kind that never passed is not a first run for ever. Killed, timed out, guard-stopped and very short runs do not count.
 - `ringtrace-query.py --per EVENT`: with `--group`, counts and sums are divided by the records of EVENT in the window (per frame, say); `--hex F,F` prints integer fields in hex.
 - dcap: static samplers are captured and replayed, and a bundle that cannot be faithful is refused; textures and samplers no longer share one id map; `--steady`, `--dump` per candidate, a thread depth for `--synthetic`; the captured program's id is recorded and a library of another one is refused.

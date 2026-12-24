@@ -18,6 +18,7 @@
   runkit-critpath --selftest
 
 Input of the chain: the `thread-state` table exported with
+  runkit-critpath record X.trace --template 'System Trace' --attach PID --time-limit 10s     (records, and takes away xctrace's raw files)
   xctrace export --input X.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="thread-state"]' --output thread-state.xml
 (columns found by mnemonic: start, duration, thread, state, and the column whose mnemonic contains `runnable-by` = the
 thread that made this one runnable; id/ref sharing in the XML is resolved), or a flat TSV with the same columns in the order
@@ -1659,6 +1660,9 @@ def main(argv):
         return 0
     cmd = {"waste": (cmd_waste, WASTE_USAGE), "stretches": (cmd_stretches, STRETCHES_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
            "threads": (cmd_threads, __doc__), "profwin": (cmd_profwin, __doc__)}.get(argv[0])
+    if argv[0] == "record":
+        import runkit_dumps
+        return runkit_dumps.record(argv[1:])
     if cmd and ("-h" in argv or "--help" in argv):
         print(cmd[1])
         return 0

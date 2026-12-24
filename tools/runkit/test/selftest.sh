@@ -32,7 +32,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=592
+  DECLARED=594
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1383,6 +1383,12 @@ if want beside; then
 fi
 
 if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
+
+# ---------------------------------------------------------------- guards: log rules, numbers of a run, artefacts, reservations, conditions, media, dumps, pipes
+if want guards; then
+  suite "guards tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_guards.py"
+  suite "agents-stale selftest" env MPK_TEST_DIR="$T" python3 "$ROOT/../../agent/bin/agents-stale.py" --selftest
+fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
 if want lessons; then

@@ -64,6 +64,13 @@ def brief(r, st, note):
         d["reserved_mb"] = r["reserve"]["mem"] // J.mem.MIB
     if (r.get("use") or {}).get("peak"):
         d["peak_mb"] = r["use"]["peak"] // J.mem.MIB
+    if st == "running" and r.get("reserve"):
+        held = J.unused_text(r, r["reserve"], r.get("use") or {}).strip("; ")
+        d.update({"reservation": held} if held else {})
+    if r.get("reds"):
+        d["reds"] = ["%s: %s" % (x["name"], x["text"]) for x in r["reds"]]
+    if r.get("health_verdict"):
+        d["health"] = r["health_verdict"]
     if st in J.FINAL:
         d.update(outcome=r.get("outcome"), exit_code=r.get("rc"), wrapper_exit=r.get("exit"))
     return d

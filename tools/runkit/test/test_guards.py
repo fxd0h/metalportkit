@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Tests of the guards: each puts a failure in and must see it red, then the clean case, which must stay quiet.
+Run: python3 test/test_guards.py. Writes under $MPK_RUNKIT_TEST_DIR (else scratch/), never a system temp folder. No sudo, no xctrace."""
+import json, os, plistlib, subprocess, sys, time, unittest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+W = os.path.join(os.path.abspath(os.environ.get("MPK_RUNKIT_TEST_DIR") or os.path.join(ROOT, "scratch")), "guards-%d" % os.getpid())
+B = lambda n: os.path.join(ROOT, "bin", n)
+PY = sys.executable
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+os.makedirs(W, exist_ok=True)
+MAC = sys.platform == "darwin"
+
+BASE = {k: v for k, v in os.environ.items() if not k.startswith("MPK_")}
+
+
+def path(*a):
+    return os.path.join(W, *a)
+
+
+def write(name, text, mode="w"):
+    p = path(name)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, mode) as f:
+        f.write(text)
+    return p
+
+
+def text(p):
+    with open(p, errors="replace") as f:
+        return f.read()
+
+
+def home(name, **more):
+    h = path(name + "-home")
+    os.makedirs(h, exist_ok=True)
+    return dict(BASE, MPK_RUNKIT_HOME=h, MPK_RUNKIT_TEST="1", MPK_RUNKIT_HEALTH_NOTIFY_CMD=write("notify-%s.sh" % name, "") and "%s %s" % ("sh", write("notify-%s.sh" % name, 'echo "$*" >> "%s"\n' % path(name + ".notes"))),
+                MPK_RUNKIT_MEDIA_LOG_CMD="sh " + write("log-quiet.sh", "echo 'Timestamp               Ty Process'\n"), **more)
+
+
+def sh(args, env, **kw):
+    r = subprocess.run([str(a) for a in args], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, **kw)
+    return r.returncode, r.stdout, r.stderr
+
+
+CONF = "# runkit.health 1\n" + "\n".join("\t".join(r) for r in [
+    ["rule", "misaligned", "red", "max", "100", r"emulated ([\d,]+) accesses a second", "each one is a trap into the kernel"],
+    ["rule", "abi", "red", "never", "-", r"plugin refused", "the feature is off"],
+    ["rule", "feature", "red", "must", "end", r"plugin ABI \d+ loaded", "the feature is on", "PLUGIN=1"],
+    ["rule", "retries", "warn", "count", "2", r"retry", "many retries"],
+    ["cond", "people", "matters", r"people in view: (\d+)"], ["cond", "cap", "matters", "-"], ["cond", "*_DIR", "note", "-"],
+    ["metric", "gpu_ms", "ms", r"gpu ([\d.]+) ms"]]) + "\n"
+
+
+class Rules(unittest.TestCase):
+    """2: a line with a number over its limit; a line that must come and does not."""
+
+    def check(self, log, *more):
+        c, l = write("h.tsv", CONF), write("x.log", log)
+        return sh([PY, B("runkit"), "health", "check", "--config", c, "--log", l] + list(more), home("rules"))
+
+    def test_red(self):
+        rc, out, _ = self.check("start\n\x1b[2memulated\x1b[0m 5,001 accesses a second\nend\n")
+        self.assertEqual(rc, 80, out)
+        self.assertIn("RED misaligned 5001, limit 100", out)
+
+    def test_missing_line(self):
+        rc, out, _ = self.check("start\n", "--cond", "PLUGIN=1")
+        self.assertEqual(rc, 80, out)
+        self.assertIn("RED feature the line never came", out)
+
+    def test_clean(self):
+        rc, out, _ = self.check("emulated 12 accesses a second\nplugin ABI 5 loaded\n", "--cond", "PLUGIN=1")
+        self.assertEqual((rc, out.count("RED ")), (0, 0), out)
+        self.assertEqual(self.check("nothing\n")[0], 0)            # the rule stands only with PLUGIN=1
+
+    def test_closed(self):
+        self.assertEqual(self.check("")[0], 81)                     # an empty log proves nothing
+        for bad in ("", "# runkit.health 1\n", CONF + "rule\tx\tred\tmax\t5\tno group\tm\n", CONF + "rubbish\n"):
+            rc = sh([PY, B("runkit"), "health", "check", "--config", write("bad.tsv", bad), "--log", write("y.log", "a\n")], home("rules"))[0]
+            self.assertEqual(rc, 2, bad[-40:])
+
+    def test_unreadable_number(self):
+        c = write("nan.tsv", "# runkit.health 1\nrule\tr\tred\tmax\t5\trate (\\S+)\tm\n")
+        self.assertEqual(sh([PY, B("runkit"), "health", "check", "--config", c, "--log", write("nan.log", "rate many\n")], home("rules"))[0], 80)
+
+
+class Live(unittest.TestCase):
+    """2 and 3, on a job that runs."""
+
+    def job(self, name, body, *opts, **kw):
+        env = kw.get("env") or home(name)
+        s, log = write(name + ".py", body), path(name + ".log")
+        c = write(name + ".tsv", kw.get("conf", CONF))
+        open(log, "w").close()
+        return sh([PY, B("runkit"), "run", "--health", c, "--log", log, "--run-dir", path(name + "-run"), "--class", "cpu", "--need-mb", "64"] + list(opts) + ["--", PY, s, log], env) + (env,)
+
+    def test_red_while_it_runs(self):
+        body = "import sys,time\nf=open(sys.argv[1],'a',buffering=1)\nf.write('emulated 5001 accesses a second\\n')\ntime.sleep(4)\nprint('END OF PROGRAM',file=sys.stderr,flush=True)\n"
+        rc, out, err, env = self.job("live", body)
+        self.assertEqual(rc, 80, err)
+        self.assertLess(err.index("RED misaligned"), err.index("END OF PROGRAM"), err)       # said while it ran
+        self.assertIn("HEALTH verdict=RED", err)
+        time.sleep(0.5)
+        self.assertIn("misaligned", text(path("live.notes")))
+        self.assertIn("verdict=RED", text(path("live-run", "HEALTH.txt")))
+        self.assertIn("outcome=red", sh([PY, B("runkit"), "jobs"], env)[1])
+
+    def test_clean_run(self):
+        rc, out, err, _ = self.job("clean", "import sys,time\nopen(sys.argv[1],'a').write('emulated 3 accesses a second\\n')\ntime.sleep(2.5)\n")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("RED", err)
+
+    def test_own_code_stays(self):
+        rc, out, err, _ = self.job("own", "import sys\nopen(sys.argv[1],'a').write('plugin refused\\n')\nsys.exit(5)\n")
+        self.assertEqual(rc, 5, err)
+        self.assertIn("RED abi", err)
+
+    def test_usage(self):
+        rc, _, err = sh([PY, B("runkit"), "run", "--health", write("u.tsv", CONF), "--", "true"], home("usage"))
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(sh([PY, B("runkit"), "run", "--scene", "x", "--", "true"], home("usage"))[0], 2)
+
+    @unittest.skipUnless(MAC, "the counts are read on macOS")
+    def test_kernel_share(self):
+        """The same scene, first computing, then in system calls: red with the name of the number."""
+        env = home("share")
+        conf = "# runkit.health 1\nrule\tr\tred\tnever\t-\tnever this\tm\ncond\tcap\tmatters\t-\n"
+        calm = "import sys,time\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+9\nwhile time.time()<e: sum(range(20000))\n"
+        busy = "import sys,time,os\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+9\nwhile time.time()<e:\n  for i in range(2000): os.stat('/usr')\n"
+        rc, _, err, _ = self.job("calm", calm, "--scene", "s", "--cond", "cap=60", env=env, conf=conf)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no good run of this scene yet", err + text(path("calm-run", "HEALTH.txt")))
+        rc, _, err, _ = self.job("busy", busy, "--scene", "s", "--cond", "cap=60", env=env, conf=conf)
+        self.assertEqual(rc, 80, err)
+        self.assertRegex(err, r"RED sys_share_pct sys_share_pct [\d.]+, the last good run of `s` had")
+        self.assertRegex(err, r"RED bsd_s ")
+        rc, _, err, _ = self.job("other", busy, "--scene", "s", "--cond", "cap=30", env=env, conf=conf)
+        self.assertEqual(rc, 0, err)                                 # another cap: no comparison, and it says so
+        self.assertIn("differs in cap", text(path("other-run", "HEALTH.txt")))
+        rc, _, err, _ = self.job("calm2", calm, "--scene", "s", "--cond", "cap=60", env=env, conf=conf)
+        self.assertEqual(rc, 0, err)                                 # the red run did not become the measure
+
+    @unittest.skipUnless(MAC, "the counts are read on macOS")
+    def test_watch(self):
+        log = path("w.log")
+        p = subprocess.Popen([PY, "-c", "import time\nf=open(%r,'w',buffering=1)\nf.write('emulated 9,000 accesses a second\\n')\ntime.sleep(4)" % log])
+        rc, out, err = sh([PY, B("runkit"), "health", "watch", "--pid", p.pid, "--dir", path("w-run"), "--config", write("w.tsv", CONF), "--log", log, "--every", "1"], home("watch"))
+        p.wait()
+        self.assertEqual(rc, 80, out + err)
+        self.assertIn("RED misaligned 9000", err)
+
+    def test_numbers_in_every_job(self):
+        env = home("plain")
+        sh([PY, B("runkit"), "run", "--class", "cpu", "--need-mb", "64", "--", PY, "-c", "import time\ne=time.time()+7\nwhile time.time()<e: pass"], env)
+        d = os.path.join(env["MPK_RUNKIT_HOME"], "jobs")
+        r = [json.loads(text(os.path.join(d, f))) for f in os.listdir(d) if f.endswith(".json") and not f.endswith(".env.json")][0]
+        if MAC:
+            self.assertIn("csw_s", r.get("numbers") or {})
+
+
+class Artefacts(unittest.TestCase):
+    """1: a library built from old objects."""
+
+    def setUp(self):
+        self.tree = path("tree-%s" % self._testMethodName)
+        os.makedirs(self.tree, exist_ok=True)
+        g = lambda *a: subprocess.run(["git", "-C", self.tree, "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(a), check=True, capture_output=True)
+        g("init", "-q")
+        with open(os.path.join(self.tree, "abi.h"), "w") as f:
+            f.write("#define PLUGIN_ABI 5u\n")
+        g("add", "abi.h")
+        g("commit", "-qm", "x")
+        self.commit = subprocess.run(["git", "-C", self.tree, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.list = write("artefacts-%s.tsv" % self._testMethodName, "plugin\t{out}/plugin.lib\ttext:ABI=(\\d+)\tsrc:abi.h:^#define PLUGIN_ABI (\\d+)u\tthe host refuses another ABI and the feature is off\n"
+                          "host\t{out}/host\ttext:commit=([0-9a-f]{7})\t{commit7}\tthe binary of another commit\n")
+
+    def gate(self, abi, commit=None, *more):
+        out = path("out-%s-%s" % (self._testMethodName, abi))
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "plugin.lib"), "wb") as f:
+            f.write(b"\0\1ABI=%d\0" % abi)
+        with open(os.path.join(out, "host"), "wb") as f:
+            f.write(b"\0commit=" + (commit or self.commit)[:7].encode() + b"\0")
+        return sh([PY, B("runkit-fresh-gate"), "--artefacts", self.list, "--tree", self.tree, "--set", "out=" + out] + list(more), home("art"))
+
+    def test_old_objects(self):
+        rc, out, _ = self.gate(1)
+        self.assertEqual(rc, 78, out)
+        self.assertRegex(out, r"STALE ARTEFACT plugin: it is `1`, the source at \w+ wants `5`")
+
+    def test_other_commit(self):
+        self.assertEqual(self.gate(5, "0123456789")[0], 78)
+
+    def test_clean(self):
+        rc, out, err = self.gate(5)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("REFUSE", out + err)
+
+    def test_closed(self):
+        self.list = write("empty.tsv", "# nothing\n")
+        self.assertEqual(self.gate(5)[0], 78)
+        self.list = write("cols.tsv", "a\tb\n")
+        self.assertEqual(self.gate(5)[0], 78)
+        self.list = write("unset.tsv", "a\t{nowhere}/x\texists\tpresent\tm\n")
+        self.assertEqual(self.gate(5)[0], 78)
+
+    def test_changed_source(self):
+        with open(os.path.join(self.tree, "abi.h"), "a") as f:
+            f.write("// changed\n")
+        self.assertEqual(self.gate(5)[0], 78)
+        self.assertEqual(self.gate(5, None, "--commit", self.commit)[0], 0)
+
+
+class Compare(unittest.TestCase):
+    """5 and 4."""
+
+    def run_dir(self, name, conds, gpu_ms, mhz, scene="square", verdict="GREEN"):
+        nums = {"csw_s": 1000}
+        if mhz:
+            nums["gpu_mhz"] = mhz
+        write(name + "/health.json", json.dumps(dict(format="runkit.health", version=1, verdict=verdict, scene=scene, machine="m", conds=conds, numbers=nums,
+                                                     metrics={"gpu_ms": {"unit": "ms", "value": gpu_ms, "n": 9}}, config=write("cmp.tsv", CONF), reds=[], void=[])))
+        return path(name)
+
+    def cmp(self, a, b, *more):
+        return sh([PY, B("runkit-compare"), "runs"] + list(more) + [a, b], home("cmp"))
+
+    def test_other_conditions(self):
+        a = self.run_dir("a1", {"people": "0", "cap": "60", "X": "0", "OUT_DIR": "1"}, 26, 1500)
+        b = self.run_dir("b1", {"people": "1", "cap": "30", "X": "1", "OUT_DIR": "2"}, 22, 1500)
+        rc, out, _ = self.cmp(a, b, "--under-test", "X")
+        self.assertEqual(rc, 78, out)
+        for w in ("REFUSED people differs: 0 against 1", "REFUSED cap differs", "(note only)"):
+            self.assertIn(w, out)
+        self.assertNotIn(" %", out)                                  # no verdict, no percentage
+
+    def test_other_scene_or_nothing_recorded(self):
+        c = {"people": "0", "cap": "60"}
+        self.assertEqual(self.cmp(self.run_dir("a2", dict(c, X="0"), 26, 1500), self.run_dir("b2", dict(c, X="1"), 26, 1500, scene="hill"), "--under-test", "X")[0], 78)
+        self.assertEqual(self.cmp(self.run_dir("a3", {"X": "0"}, 26, 1500), self.run_dir("b3", {"X": "1"}, 26, 1500), "--under-test", "X")[0], 78)
+        self.assertEqual(self.cmp(self.run_dir("a4", dict(c, X="0"), 26, 1500), self.run_dir("b4", dict(c, X="1"), 26, 1500))[0], 78)
+
+    def test_clean(self):
+        c = {"people": "0", "cap": "60"}
+        rc, out, _ = self.cmp(self.run_dir("a5", dict(c, X="0"), 26, 1593), self.run_dir("b5", dict(c, X="1"), 30, 950), "--under-test", "X")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("26 ms at 1593 MHz -> 30 ms at 950 MHz", out)  # more ms and far fewer cycles
+        self.assertIn("cycles -31.2 %", out)
+        self.assertIn("the clocks differ", out)
+
+    def test_no_clock(self):
+        c = {"people": "0", "cap": "60"}
+        rc, out, _ = self.cmp(self.run_dir("a6", dict(c, X="0"), 26, 1593), self.run_dir("b6", dict(c, X="1"), 30, None), "--under-test", "X")
+        self.assertEqual(rc, 78, out)
+        self.assertIn("gpu_ms has no gpu_mhz in B", out)
+
+    def test_report(self):
+        bad = write("bad.md", "The GPU frame is 26 ms now.\n\n| pass | GPU ms |\n|---|---|\n| sky | 3.1 |\n\nWe waited 250 ms for the lock.\n")
+        good = write("good.md", "The GPU frame is 26 ms at 1593 MHz.\n\n| pass | GPU ms | MHz |\n|---|---|---|\n| sky | 3.1 ms | 1593 |\n\nWe waited 250 ms for the lock.\n")
+        rc, out, _ = sh([PY, B("runkit"), "doctor", "--report", bad], home("rep"))
+        self.assertEqual((rc, out.count("RP001")), (1, 2), out)
+        rc, out, _ = sh([PY, B("runkit"), "doctor", "--report", good], home("rep"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sh([PY, B("runkit"), "doctor", "--report", bad, "--mark"], home("rep"))[1].count("[NO CLOCK"), 2)
+
+
+class Media(unittest.TestCase):
+    """8."""
+
+    def env(self, internal, lines=""):
+        n = "ext" if not internal else "int"
+        d = {"Internal": internal, "BusProtocol": "USB", "DeviceIdentifier": "disk9s1", "RemovableMediaOrExternalDevice": not internal}
+        pl = write(n + ".plist", plistlib.dumps(d), "wb")
+        return dict(home("media"), MPK_RUNKIT_MEDIA_CMD="sh " + write(n + ".sh", 'cat "%s"\n' % pl),
+                    MPK_RUNKIT_MEDIA_LOG_CMD="sh " + write("log-%s%d.sh" % (n, bool(lines)), "echo 'Timestamp               Ty Process'\n" + lines))
+
+    LOST = "echo '2026-01-01 10:00:00.000 Df kernel[0:1] disk9s1: media is not present.'\n"
+
+    def test_before(self):
+        f = write("prog", "x")
+        g = [PY, B("runkit-fresh-gate"), "--media", f]
+        rc, out, err = sh(g, self.env(False))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("check=MEDIA WARN", out + err)
+        self.assertEqual(sh(g + ["--media-refuse"], self.env(False))[0], 78)
+        rc, out, err = sh(g, self.env(True))
+        self.assertEqual((rc, "WARN" in out + err), (0, False), out + err)
+        self.assertEqual(sh([PY, B("runkit-fresh-gate"), "--media", "/Volumes/no-such-volume/x"], self.env(False))[0], 78)
+
+    def test_death(self):
+        run = [PY, B("runkit"), "run", "--class", "cpu", "--need-mb", "64", "--result", path("death.res"), "--", "sh", "-c", "sleep 1; exit 9"]
+        rc, _, err = sh(run, self.env(False, self.LOST))
+        self.assertEqual(rc, 9, err)
+        self.assertIn("reason=media lost, no crash: 2026-01-01 10:00:00.000", text(path("death.res")))
+        rc, _, err = sh(run, self.env(False))
+        self.assertNotIn("media lost", text(path("death.res")))       # it died by itself
+
+
+@unittest.skipUnless(MAC, "xctrace is a macOS tool")
+class Dumps(unittest.TestCase):
+    """7."""
+
+    def test_record_and_places(self):
+        t = path("utemp")
+        write("utemp/instrumentsOLD.ktrace", "x" * 5000)
+        stub = write("xctrace-stub.sh", 'out=$3\nmkdir -p "$out" "$TMPDIR/instrumentsIN"\nhead -c 200000 /dev/zero > "$TMPDIR/instrumentsIN/raw.ktrace"\n'
+                     'head -c 300000 /dev/zero > "%s/instrumentsNEW.ktrace"\nexit ${STUB_RC:-0}\n' % t)
+        env = dict(home("dumps"), MPK_RUNKIT_DUMPS_TEMP=t, MPK_RUNKIT_XCTRACE_CMD="sh " + stub, MPK_RUNKIT_DUMPS_LIMIT_GB="0.0002",
+                   MPK_RUNKIT_XCTRACE_NAME="no-such-recorder")      # a stand-in called xctrace runs in another part of the selftest
+        rc, out, err = sh(["bash", B("runkit-critpath"), "record", path("a.trace"), "--time-limit", "1s"], env)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(os.listdir(t), ["instrumentsOLD.ktrace"])            # its own went, the older one stayed
+        self.assertFalse([f for f in os.listdir(W) if f.startswith(".xctrace-")])
+        import runkit_dumps
+        f = write("utemp-open/x.ktrace", "x")
+        self.assertEqual(runkit_dumps.users(f), [])
+        with open(f):
+            self.assertIn(os.getpid(), runkit_dumps.users(f))                  # a file that somebody has open stays
+        self.assertEqual(sh([PY, B("runkit"), "doctor", "--dumps"], env)[0], 0)
+        write("utemp/instrumentsBIG.ktrace", "x" * 400000)
+        rc, out, _ = sh([PY, B("runkit"), "doctor", "--dumps"], env)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("OVER", out)
+        self.assertEqual(sh(["bash", B("runkit-critpath"), "record", path("b.trace")], dict(env, STUB_RC="7"))[0], 7)
+
+
+class Pipes(unittest.TestCase):
+    """9."""
+
+    def lint(self, text):
+        rc, out, _ = sh([PY, B("runkit"), "doctor", "--scripts", write("lint/x.sh", "#!/bin/bash\n" + text + "\n")], home("lint"))
+        return rc, out
+
+    def test_found(self):
+        for t in ("./check --all | tail -3; echo $?", "./check | tail -3\necho \"rc=$?\"", "if ./check | tee log; then echo good; fi", "./check 2>&1 | tail -1; rc=$?", "ssh box './check | tail; echo $?'"):
+            rc, out = self.lint(t)
+            self.assertEqual((rc, "RK009" in out), (1, True), t)
+
+    def test_quiet(self):
+        for t in ("./check | grep -q ok; echo $?", "set -o pipefail\n./check | tail; echo $?", "./check | tail; echo ${PIPESTATUS[0]}", "./check > log; rc=$?; tail log", "./check | tail\nls\necho $?",
+                  "echo text | sed s/a/b/; echo $?", "x=$(./list | head -1); ./check; echo $?"):
+            rc, out = self.lint(t)
+            self.assertEqual((rc, "RK009" in out), (0, False), t + "\n" + out)
+
+    def test_runner(self):
+        rc, out, _ = sh([PY, B("runkit"), "run", "--class", "cpu", "--need-mb", "64", "--tail", "2", "--", "sh", "-c", "echo 1; echo 2; echo 3; exit 6"], home("tail"))
+        self.assertEqual(rc, 6)
+        self.assertEqual(out.splitlines()[:2], ["2", "3"])
+        self.assertIn("RUN rc=6", out)
+
+
+class Reservation(unittest.TestCase):
+    """6: declared far more than used."""
+
+    def test_gives_back(self):
+        env = dict(home("back"), MPK_RUNKIT_SCHED_GIVE_BACK_S="6")
+        go = lambda *o: sh([PY, B("runkit"), "start"] + list(o) + ["--json", "--class", "cpu", "--name", "big", "--need-mb", "3000", "--", PY, "-c", "import time; time.sleep(16)"], env)
+        rc, out, err = go()
+        self.assertEqual(rc, 0, out + err)
+        j = json.loads(out.splitlines()[0])["id"]
+        rec = lambda: json.loads(text(os.path.join(env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
+        self.assertGreater(rec()["reserve"]["mem"], 3000 << 20)
+        end = time.time() + 14
+        while time.time() < end and not rec().get("gave_back"):
+            time.sleep(0.5)
+        self.assertLess(rec()["reserve"]["mem"], 600 << 20)
+        self.assertIn("gave back", sh([PY, B("runkit"), "jobs"], env)[1])
+        self.assertEqual(sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "60"], env)[0], 0)
+        j = json.loads(go()[1].splitlines()[0])["id"]                          # the next one: the measured peak, not the 3000
+        self.assertEqual(rec()["reserve"]["basis"], "measured")
+        self.assertLess(rec()["reserve"]["mem"], 600 << 20)
+        second, j = j, json.loads(go("--force-need")[1].splitlines()[0])["id"]
+        self.assertEqual(rec()["reserve"]["basis"], "forced")
+        for x in (second, j):                                                  # nothing is left running
+            self.assertEqual(sh([PY, B("runkit"), "wait", "--job", x, "--timeout", "60"], env)[0], 0)
+
+    def test_spare(self):
+        import runkit_sched as S
+        st, m = dict(margin_pct=10, margin_mb=128), 1 << 20
+        v = lambda mb, basis="declared": dict(mem=mb * m, wired=mb * m, basis=basis)
+        self.assertEqual(S.spare(v(8320), 3000 * m, st)["mem"], 3750 * m)
+        self.assertIsNone(S.spare(v(8320, "measured"), 3000 * m, st))          # its peak may come late
+        self.assertIsNone(S.spare(v(8320, "forced"), 3000 * m, st))
+        self.assertIsNone(S.spare(v(8320), 3000 * m, st, 7900))                # the kind has used 7900 before
+        self.assertIsNone(S.spare(v(3400), 3000 * m, st))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

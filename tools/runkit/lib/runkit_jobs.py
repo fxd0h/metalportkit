@@ -27,7 +27,7 @@ shared), so jobs of the older classes and these respect each other. Every such j
 Exit codes of the wrapper (a job's own status is in `rc`, never mixed up with these):
   job's own rc 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 killed as idle | 70 lost
   (wait only) | 76 stopped by the wired guard | 79 void (a measured or
-timing job while the GPU restarted) | 128+N died of signal N.
+timing job while the GPU restarted) | 80 red by --health | 81 --health could not judge | 128+N died of signal N.
 """
 import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
 
@@ -35,6 +35,7 @@ _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
 import runkit_gpurestart as gpurestart  # noqa: E402
+import runkit_health as health  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
 import runkit_secrets as secrets  # noqa: E402
@@ -137,6 +138,30 @@ class Job(object):
             self._save()
 
 
+def health_opts(a):
+    """The options of `--health`, checked now: a config that cannot be read must not be found out after the run."""
+    if a.get("health_rec"):         # a relaunch: as recorded
+        return a["health_rec"]
+    if not a.get("health"):
+        for k in ("log", "scene", "cond", "cond_file", "run_dir", "power", "path", "from_mark"):
+            if a.get(k):
+                sys.stderr.write("--%s belongs to --health FILE. Fix: add --health FILE\n" % k.replace("_", "-"))
+                sys.exit(EX_USAGE)
+        return None
+    try:
+        health.load(a["health"])
+        conds = health.read_conds(a.get("cond") or [], a.get("cond_file") or [])
+    except (health.BadConfig, OSError) as e:
+        sys.stderr.write("--health: %s. Fix: see `runkit health -h`\n" % e)
+        sys.exit(EX_USAGE)
+    if health.load(a["health"])["rules"] and not (a.get("log") or a.get("out")):
+        sys.stderr.write("--health FILE has log rules and there is no log. Fix: add --log FILE (what the program writes) or --out FILE\n")
+        sys.exit(EX_USAGE)
+    full = lambda p: os.path.abspath(p) if p else ""
+    return {"config": full(a["health"]), "log": full(a.get("log") or a.get("out")), "scene": a.get("scene") or "", "conds": conds, "dir": full(a.get("run_dir")),
+            "power": full(a.get("power")), "paths": [full(p) for p in a.get("path") or []], "from_mark": a.get("from_mark")}
+
+
 def make_record(a):
     """a: dict of parsed options -> a fresh queued record (not yet owned by any process)."""
     cls = a.get("cls") or ("check" if a.get("slots") else a.get("default_class") or "heavy")
@@ -161,7 +186,7 @@ def make_record(a):
         "id": a.get("id") or new_id(), "name": a.get("name") or "", "cmd": secrets.redact_argv(a["cmd"]), "cwd": os.getcwd(),
         "class": cls, "slots": a.get("slots") or 0, "exclusive": cls == "timing" if fit else not a.get("slots"), "cap_s": cap,
         "fit": fit, "kind": a.get("kind") or a.get("name") or sched.kind_of(a["cmd"]), "need_mb": a.get("need_mb"),
-        "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
+        "force_need": bool(a.get("force_need")), "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
         "priority": a.get("priority") or 0, "relaunch_of": a.get("relaunch_of") or "",
         "idle_min": a["idle_min"] if a.get("idle_min") is not None else conf("jobs", "idle_min", 20.0),
         "kill_idle": bool(a.get("kill_idle")),
@@ -178,6 +203,7 @@ def make_record(a):
         "mark_wait": bool(a.get("after_mark")),
         "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
+        "health": health_opts(a),
     }
 
 
@@ -707,7 +733,7 @@ def decision_state(st, note_base=True):
         write_json(bp, dict(wired=snap["wired"], gpu=snap["gpu_inuse"], foreign=foreign, at=now()))
     mach = sched.machine(snap)
     todo = [dict(sched.needs(r["class"], sched.profile(r["kind"], mach), snap["memsize"], snap["ncpu"], r.get("need_mb"),
-                             r.get("need_wired_mb"), r.get("need_cores"), st),
+                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")),
                  id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"])
             for r in waiting]
     return todo, running, sched.world(snap, running, base, foreign)
@@ -1251,6 +1277,7 @@ def _execute(job, foreground, pfx, adm, stop):
     if verdict:
         kill_group(pgid, p, grace)
         watch.end("cut")
+        watch.judge(verdict[2])
         say(pfx, verdict[2])
         if outf:
             outf.close()
@@ -1267,9 +1294,35 @@ def _execute(job, foreground, pfx, adm, stop):
     if keep:
         keep.end()
         job.set(kept=keep.record(True))
+    died = "job died of signal %d" % -s if s < 0 else "exit code %d" % s if s else ""
+    hc, words = watch.judge(died)
+    gone = lost_disk(job, words) if died else ""
     if s < 0:
-        return finish(job, "signal", 128 - s, "job died of signal %d" % -s, sig=-s)
-    return finish(job, "ok" if s == 0 else "failed", s, "", rc=s)
+        return finish(job, "signal", 128 - s, "; ".join(x for x in (gone, died, words) if x), sig=-s)
+    if s == 0 and hc:
+        say(pfx, words)
+        return finish(job, "red" if hc == health.EX_RED else "not-judged", hc, words, rc=s)
+    return finish(job, "ok" if s == 0 else "failed", s, "; ".join(x for x in (gone, words) if x), rc=s)
+
+
+def program(name):
+    import shutil
+    return os.path.abspath(shutil.which(name) or name)
+
+
+def lost_disk(job, words):
+    """A job that died while its program or folder stood on a disk that can go away: what the kernel says about the disk."""
+    if "media lost" in words:
+        return ""
+    try:
+        if all(health.media_of(p)["state"] == "fixed" for p in {program(job.argv[0]), job["cwd"]}):
+            return ""
+        lost = health.media_lost(job["started_at"], now())
+    except Exception as e:                  # the job has ended: its own verdict must come out in any case
+        return "disk events not read (%s)" % type(e).__name__
+    if lost is None:
+        return "disk events not read: a lost disk is not excluded"
+    return "media lost, no crash: %s" % lost[0] if lost else ""
 
 
 # ------------------------------------------------------------------ who else runs beside a measurement
@@ -1360,6 +1413,13 @@ class Watch(object):
         self.next_sample = self.next_guard = 0.0
         self.low, self.low_since, self.told = 0, None, False
         self.mach = sched.machine()
+        self.flat, self.flat_at, self.settings = 0, time.time(), sched.settings()
+        self.count, self.next_count, self.health = health.Counter(pid), 0.0, None
+        h = job["health"]
+        if h:
+            self.health = health.Run(pid, health.load(h["config"]), h["log"], h["scene"], h["conds"], h["dir"], h["power"],
+                                     h["paths"] + [program(job.argv[0])], h["from_mark"], out=lambda m: say(pfx, "job %s %s" % (job["id"], m)))
+            self.count = self.health.count
 
     def others_gpu(self):
         for r in all_recs():
@@ -1370,6 +1430,11 @@ class Watch(object):
 
     def step(self, t):
         """-> '' or why this job must stop now."""
+        if self.health:
+            self.health.step()
+        elif t >= self.next_count:
+            self.next_count = t + (5.0 if t - self.meter.t0 > 3 else 1.0)
+            self.count.look()
         if t >= self.next_guard:
             self.next_guard = t + self.st["poll_ms"] / 1000.0
             snap = self.light()
@@ -1384,6 +1449,7 @@ class Watch(object):
                 if m.n == 1:
                     self.job.beat()
                 self.over()
+                self.give_back(t)
             if self.job["fit"]:
                 return self.guard(snap, t)
         return ""
@@ -1391,6 +1457,12 @@ class Watch(object):
     def over(self):
         v = self.job["reserve"]
         if not self.job["fit"] or not v or self.meter.peak <= v["mem"]:
+            return
+        back = self.job["gave_back"]
+        if back and not back.get("retaken") and self.meter.peak <= back["from"]:      # it had asked for this much: no breach
+            self.job.set(reserve=dict(v, mem=back["from"], wired=back["wired"]), gave_back=dict(back, retaken=now()))
+            say(self.pfx, "job %s grew to %d MB: it holds its first reservation of %d MB again" % (
+                self.job["id"], self.meter.peak // mem.MIB, back["from"] // mem.MIB))
             return
         had, now_b = v["mem"], int(self.meter.peak * 1.1)
         self.job.set(reserve=dict(v, mem=now_b, wired=max(v["wired"], now_b if v["uses_gpu"] else 0)),
@@ -1400,6 +1472,21 @@ class Watch(object):
             say(self.pfx, "job %s uses %d MB, more than the %d MB reserved for `%s`: reservation raised, profile updated" % (
                 self.job["id"], self.meter.peak // mem.MIB, had // mem.MIB, self.job["kind"]))
         sched.record(self.job["kind"], self.mach, self.meter.run_record(self.job["id"], False, False))
+
+    def give_back(self, t):
+        """A declared or guessed reservation much larger than the use keeps other jobs waiting beside free memory. After
+        [sched] give_back_s (180; 0 = off), with the peak flat for the last minute, the rest is given back. The guard stays."""
+        m, wait_s = self.meter, float(conf("sched", "give_back_s", 180.0))
+        if m.peak > self.flat * 1.05:
+            self.flat, self.flat_at = m.peak, t
+        if not wait_s or not self.job["fit"] or self.job["gave_back"] or self.job["over"] or t - m.t0 < wait_s or t - self.flat_at < min(60.0, wait_s / 3):
+            return
+        v = self.job["reserve"]
+        new = sched.spare(v, m.peak, self.settings, (sched.profile(self.job["kind"], self.mach) or {}).get("peak_mb"))
+        if new:
+            self.job.set(reserve=new, gave_back={"from": v["mem"], "wired": v["wired"], "to": new["mem"], "at": now()})
+            say(self.pfx, "job %s reserved %d MB and used at most %d MB: %d MB given back" % (
+                self.job["id"], v["mem"] // mem.MIB, m.peak // mem.MIB, (v["mem"] - new["mem"]) // mem.MIB))
 
     def guard(self, snap, t):
         """Several jobs see the same low memory. One stops at a time, in sched.stop_order(); the next one only when the
@@ -1419,6 +1506,17 @@ class Watch(object):
         if t - self.low_since >= rank * 4.0:
             return why
         return ""
+
+    def judge(self, died):
+        """The numbers of every job go into its record; with --health -> (exit code, end line)."""
+        if not self.health:
+            nums, n = self.count.numbers()
+            if n:
+                self.job.set(numbers=nums)
+            return 0, ""
+        d = self.health.end(died)
+        self.job.set(numbers=d["numbers"], health_verdict=d["verdict"], reds=d["reds"])
+        return health.code(d), health.line(d)
 
     def end(self, how):
         """how: sched.how_it_ended()."""
@@ -1507,7 +1605,9 @@ def parse_run_opts(argv, usage):
              "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
              "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
-             "--after-mark": ("after_mark", str)}
+             "--after-mark": ("after_mark", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
+             "--run-dir": ("run_dir", str), "--power": ("power", str), "--from-mark": ("from_mark", str), "--tail": ("tail", int)}
+    several = {"--cond": "cond", "--cond-file": "cond_file", "--path": "path"}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -1524,8 +1624,17 @@ def parse_run_opts(argv, usage):
                 sys.stderr.write("bad value for %s: %s. Fix: give a number, for example %s 4\n" % (x, argv[i + 1], x))
                 sys.exit(EX_USAGE)
             i += 2
+        elif x in several:
+            if i + 1 >= len(argv):
+                sys.stderr.write("missing value for %s. Fix: %s VALUE, before `-- COMMAND`\n" % (x, x))
+                sys.exit(EX_USAGE)
+            a.setdefault(several[x], []).append(argv[i + 1])
+            i += 2
         elif x == "--kill-idle":
             a["kill_idle"] = True
+            i += 1
+        elif x == "--force-need":
+            a["force_need"] = True
             i += 1
         elif x == "--json":
             a["json"] = True
@@ -1535,7 +1644,7 @@ def parse_run_opts(argv, usage):
             sys.exit(0)
         elif x.startswith("-"):
             import difflib
-            near = difflib.get_close_matches(x, list(flags) + ["--kill-idle", "--json", "--help"], 1, 0.5)
+            near = difflib.get_close_matches(x, list(flags) + list(several) + ["--kill-idle", "--force-need", "--json", "--help"], 1, 0.5)
             sys.stderr.write("unknown option %s. Fix: %s\n" % (x, "use " + near[0] if near else "-h lists the options; the command comes after `--`"))
             sys.exit(EX_USAGE)
         else:
@@ -1568,6 +1677,8 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --kind K         names the profile (peak memory, wired memory, cores, seconds) this job reads and updates; default
                    --name, else the program and its sub-command. `runkit jobs --profiles` lists them
   --need-mb M      gpu/cpu/timing: peak memory, used until the kind has been measured once (--need-wired-mb: its wired part)
+                   Once a run of the kind has ended well its measured peak counts, also over --need-mb; --force-need keeps
+                   the declared number. A job that uses much less than it declared gives the rest back after 3 minutes
   --cores C        gpu/cpu/timing: cores it will use at most (say it for a build that gets -j C). The job finds its share in
                    MPK_RUNKIT_CORES and MPK_RUNKIT_MEM_MB
   --priority P     integer, default 0: when the machine frees up, the highest priority queued job starts first
@@ -1587,10 +1698,16 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    slot jobs that end before the longest of them (by earlier runs, else their cap) still start
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
+  --health FILE    judge the run while it runs and at its end by the rules of FILE (`runkit health -h`): a red ends in the
+                   end line, a notification and exit 80 when the job itself returned 0. With --log F (default: --out),
+                   --scene S (compare with its last good run), --cond K=V, --cond-file F, --run-dir D, --power F, --path P,
+                   --from-mark RE
+  --tail N         runkit run: print only the last N lines of the output and then `RUN rc=N`; the exit code stays the
+                   command's own (a pipe into tail returns the code of tail)
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
   --result FILE    write id, outcome, job_rc, exit, reason as key=value lines when done
 Exit: the job's own status 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 idle kill |
-76 stopped by the wired guard | 128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
+76 stopped by the wired guard | 80 red by --health (81: it could not judge) | 128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
 """
 START_USAGE = """runkit start [options] [--] COMMAND...
   Start COMMAND in the background as a registered job. The normal case needs no option: `runkit start -- COMMAND`. What a
@@ -1630,10 +1747,23 @@ def default_class():
 def cmd_heavy(argv, pfx, cls=None):
     a = parse_run_opts(argv, HEAVY_USAGE)
     a["default_class"] = cls
+    tail = a.get("tail")
+    if tail is not None and not a.get("out"):
+        a["id"] = new_id()
+        a["out"] = os.path.join(jobs_dir(), a["id"] + ".all")
     job = Job(make_record(a), a["cmd"])
     job._save()
     save_env(job["id"])
-    return execute(job, True, pfx)
+    rc = execute(job, True, pfx)
+    if tail is not None:
+        import collections
+        try:
+            with open(job["out"], errors="replace") as f:
+                sys.stdout.write("".join(collections.deque(f, tail)))
+        except OSError as e:
+            print("no output: %s" % e)
+        print("RUN rc=%d outcome=%s out=%s" % (rc, job["outcome"], job["out"]), flush=True)
+    return rc
 
 
 def cmd_supervise(jid):
@@ -1753,6 +1883,8 @@ def show(r, st, note, as_json=False, first=False):
     if st == "lost":
         bits.append('reason="%s"' % note)
     bits.append("class=%s" % r["class"])
+    if st == "finished" and r.get("reason"):
+        bits.append('reason="%s"' % r["reason"][:300])
     if "gpu_restarts" in r:
         bits.append(gpurestart.words(r["gpu_restarts"], r.get("gpu_by")))
     if r.get("out"):
@@ -1959,7 +2091,8 @@ def cmd_relaunch(argv):
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
-         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark")}
+         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"),
+         "force_need": r.get("force_need"), "health_rec": r.get("health")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0
@@ -1989,7 +2122,17 @@ def share_text(r):
         mb(v["mem"]), mb(v["wired"]), v["cores"], v["basis"], mb(u.get("mem")), mb(u.get("peak")),
         "?" if u.get("cores") is None else u["cores"],
         "" if v["expect_s"] is None else "; expected end %s" % sched.at(r["started_at"] + v["expect_s"]),
-        "; ABOVE ITS RESERVATION of %sMB" % mb(r["over"]["reserved"]) if r.get("over") else "")
+        "; ABOVE ITS RESERVATION of %sMB" % mb(r["over"]["reserved"]) if r.get("over") else "") + unused_text(r, v, u)
+
+
+def unused_text(r, v, u):
+    back = r.get("gave_back")
+    if back:
+        return "; %s" % ("took its first reservation back" if back.get("retaken") else "gave back %sMB at %s" % (mb(back["from"] - back["to"]), sched.at(back["at"])))
+    age, wait_s = now() - (r.get("started_at") or now()), float(conf("sched", "give_back_s", 180.0))
+    new = sched.spare(v, u.get("peak"), sched.settings()) if age > min(20.0, wait_s or 20.0) else None
+    return "" if not new else "; HOLDS %sMB IT HAS NOT USED (%s)" % (
+        mb(v["mem"] - new["mem"]), "[sched] give_back_s = 0: never given back" if not wait_s else "given back from %s on" % sched.at(r["started_at"] + wait_s))
 
 
 def room_line():

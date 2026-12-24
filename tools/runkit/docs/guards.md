@@ -1,0 +1,91 @@
+# Guards: what a run must not hide
+
+Each of these cost somebody hours once, because the sign was there and nobody read it. Now a command reads it.
+`test/test_guards.py` puts every one of these failures in, sees it red, and runs the clean case beside it.
+
+## A run says by itself that it is not healthy
+
+```sh
+runkit run --health app.health.tsv --log RUN/app.log --run-dir RUN --scene harbour --cond cap=60 -- ./app      # it starts the program
+runkit health watch --pid N --dir RUN --config app.health.tsv --log RUN/app.log --scene harbour --cond cap=60   # the program runs already
+runkit health check --log RUN/app.log --config app.health.tsv                                                    # an old log
+runkit health show RUN                                                                                          # the verdict again
+```
+
+The config is a TSV (columns are separated by tabs; `runkit health -h` has the grammar):
+
+```
+# runkit.health 1
+rule	misaligned	red	max	100	emulated ([\d,]+) accesses a second	each one is a trap into the kernel
+rule	plugin	red	must	60	plugin ABI \d+ loaded	the feature is on	PLUGIN=1
+limit	sys_share_pct	20	30	5	kernel time does no work of ours
+cond	people	matters	people in view: (\d+)
+cond	*_DIR	note	-
+metric	gpu_ms	ms	gpu_ms=([\d.]+)
+```
+
+- A broken `red` rule is printed the moment its line appears, sent as a notification (`[health] notify_cmd`, empty = none), repeated in the
+  end line, and becomes exit code 80 when the program itself returned 0. A program that failed keeps its own code.
+- `must` is a line that has to come: a feature that did not load says nothing by itself.
+- The numbers come from the kernel's counts of the process tree (macOS, no root): user and system cores, system share, thread switches, faults,
+  BSD and Mach calls, messages, footprint. Clocks and watts come from a `powermetrics` text (`--power FILE`). Every job of `runkit run` and
+  `start` has them in its record (`numbers`), also without `--health`.
+- With `--scene` they are compared with the last good run of the scene on the same machine, and with the median of the last ten, so
+  that small steps up do not move the measure. Runs whose `matters` conditions differ are not compared, and the end line says so.
+- `VOID` (exit 81): it could not judge (no log, no value for a number that has a limit). It never reads as good.
+
+Limits: `--from-mark RE` keeps the start-up out of the numbers. The kernel stops a count at 2^31-1; such a number is left out with a warning.
+
+## The files of a build are those of its source
+
+```sh
+runkit-fresh-gate --artefacts build.artefacts.tsv --tree SRC --set out=BUILD              # after the build
+runkit-fresh-gate --artefacts build.artefacts.tsv --tree SRC --set out=BUILD --commit C   # again before a launch
+```
+```
+plugin	{out}/plugin.dylib	cmd:{out}/print-abi {path}	src:plugin/abi.h:^#define PLUGIN_ABI (\d+)	the host refuses another ABI
+host	{out}/app	text:commit=([0-9a-f]{7})	{commit7}	a binary of another commit
+```
+
+Each row: name, file, how its version is read, what the source says it must be, what goes wrong otherwise. A difference, a missing file,
+an empty list and a source with changed files are refused (exit 78).
+
+## Reservations that are not used
+
+A declared or guessed reservation is what other jobs wait behind. `runkit jobs` says `HOLDS n MB IT HAS NOT USED`. After `[sched] give_back_s`
+(180) with a flat peak the job keeps 25 % above its peak and gives the rest back; when it grows after all it takes its first
+reservation again. The wired guard watches all the time. A measured kind is left alone: its peak may come late. After one complete run
+the measured peak counts, also over `--need-mb`; `--force-need` keeps the declared number.
+
+## Two runs that cannot be compared
+
+`runkit-compare runs A B --under-test SWITCH` prints every condition that differs. When one that matters is not under test, or was not recorded,
+it prints the numbers without a percentage and exits 78. A condition nobody described matters; `cond NAME note` takes it out.
+
+## Milliseconds without their clock
+
+26 ms at 1593 MHz is more work than 30 ms at 950 MHz. `runkit-compare runs` prints ms only with the clock, adds the cycles, and gives no
+verdict without a clock. `runkit doctor --report FILE...` finds lines of a report that give ms of GPU, CPU or frame work with no clock on
+the line or in the head of the table; `--mark` prints the text with these lines marked. `runkit-report: ok` on a line leaves it out.
+
+## A disk that goes away
+
+`runkit-fresh-gate --media PATH` and `runkit health media PATH` warn about a program or cache on an external or network disk
+(`--media-refuse` refuses; a volume that is not mounted always is). When a job from such a disk dies, the kernel log of its run is
+read, and the reason says `media lost, no crash` with the line. The wording of these lines is not documented by Apple: when nothing matches, the
+job counts as dead by itself.
+
+## Files that tools leave behind
+
+`runkit-critpath record OUT.trace --template T --attach PID --time-limit 10s` is `xctrace record` in a temp folder of its own, which goes at the
+end; raw files that appeared in the user's temp folder meanwhile go only when no other recording runs and nobody has them open.
+`runkit doctor --dumps` lists the known places with sizes (`[dumps] places = ["name=glob"]`, `limit_gb`) and deletes nothing.
+
+## The exit code of a pipe
+
+`check | tail; echo $?` prints the code of `tail`. `runkit run --tail N -- check` prints the last lines and `RUN rc=N`, and returns the check's
+own code. `runkit doctor --scripts` finds the pipe (RK009).
+
+## Agents that stand still
+
+`agent/bin/agents-stale.py DIR` reads transcripts of sub-agents and names those with a call open for too long, or with nothing written.
