@@ -24,7 +24,8 @@ if [ -z "$only$PART" ]; then
   first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
   printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
   for p in $parts; do
-    grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"
+    if grep -q '^FAIL ' "$T/part-$p.txt"; then grep -E '^(ok  |FAIL|  \|) ' "$T/part-$p.txt"      # with what a failed suite says of itself
+    else grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"; fi
     l=$(tail -1 "$T/part-$p.txt")
     case $l in "runkit selftest: "*) set -- $l; pass=$((pass + $3)); fail=$((fail + $5));; *) echo "FAIL part $p did not finish: $l"; fail=$((fail + 1));; esac
   done
@@ -32,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=592
+  DECLARED=594
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1383,6 +1384,12 @@ if want beside; then
 fi
 
 if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
+
+# ---------------------------------------------------------------- guards: log rules, numbers of a run, artefacts, reservations, conditions, media, dumps, pipes
+if want guards; then
+  suite "guards tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_guards.py"
+  suite "agents-stale selftest" env MPK_TEST_DIR="$T" python3 "$ROOT/../../agent/bin/agents-stale.py" --selftest
+fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)
 if want lessons; then

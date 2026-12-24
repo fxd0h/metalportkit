@@ -104,7 +104,7 @@ class T(unittest.TestCase):
         self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
         tools = self.idle.rpc("tools/list")["result"]["tools"]
         names = {x["name"] for x in tools}
-        self.assertTrue(18 <= len(names) <= 22, len(names))
+        self.assertTrue(18 <= len(names) <= 25, len(names))
         for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
             if n not in ("list_machines", "is_memory_guarded"):
                 self.assertEqual(n in t, n in names, n)
@@ -333,6 +333,25 @@ class T(unittest.TestCase):
         r = self.idle.call("read_trace", file=f, where=["ret==0"], group="caller", box="10,10,10:20,20,20", agg="count,min:x")
         self.assertEqual([x[:2] for x in r["data"]["rows"]], [["0x40001000", 4], ["0x40002000", 2]])
         self.fails(self.idle.call("read_trace", file=f, event="other", limit=5), "lookup_call")
+
+    # ---- guards
+    def test_run_health(self):
+        rules = self.write("# runkit.health 1\nrule\ttraps\tred\tmax\t100\ttraps ([\\d,]+) a second\teach is a trap into the kernel\n", "guards", "h.tsv")
+        bad, good = self.write("traps 5,001 a second\n", "guards", "bad.log"), self.write("traps 3 a second\n", "guards", "good.log")
+        self.says(self.idle.call("is_run_healthy", log=bad, config=rules), "No: traps: 5001, limit 100")
+        self.says(self.idle.call("is_run_healthy", log=good, config=rules), "Yes")
+        self.fails(self.idle.call("is_run_healthy", run=self.p("guards")), "health.json")
+
+    def test_runs_and_traps(self):
+        def run(name, people, x, ms, mhz):
+            self.write(json.dumps({"format": "runkit.health", "version": 1, "verdict": "GREEN", "scene": "s", "machine": "m", "conds": {"people": people, "X": x}, "numbers": {"gpu_mhz": mhz},
+                                   "metrics": {"gpu_ms": {"unit": "ms", "value": ms, "n": 5}}, "reds": [], "void": []}), "guards", name, "health.json")
+            return self.p("guards", name)
+        a, b, c = run("a", "0", "0", 26, 1593), run("b", "1", "1", 30, 950), run("c", "0", "1", 30, 950)
+        self.says(self.idle.call("can_runs_be_compared", before=a, after=b, under_test=["X"]), "No verdict", "people differs: 0 against 1")
+        self.says(self.idle.call("can_runs_be_compared", before=a, after=c, under_test=["X"]), "They can be compared", "at 950 MHz")
+        self.says(self.idle.call("find_traps", kind="scripts", paths=[self.write("./check | tail; echo $?\n", "guards", "x.sh")]), "1 finding", "RK009")
+        self.says(self.idle.call("find_traps", kind="report", paths=[self.write("GPU 26 ms at 1593 MHz\n", "guards", "r.md")]), "Nothing found")
 
     # ---- knowledge
     def test_facts(self):

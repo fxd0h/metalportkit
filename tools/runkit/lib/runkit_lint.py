@@ -21,6 +21,8 @@ Rules (suppress one line with a trailing `# runkit-lint: ok`):
   RK007 error  lsof with neither -p nor a time limit in front of it (`timeout N lsof ...`)
   RK008 error  a wrapper (nice, env, nohup, timeout, lockf, runkit run --) in front of $* or $@ in an ssh command: the
                remote shell splits the text again, so only its first simple command runs under the wrapper
+  RK009 error  `CHECK | tail; echo $?`: the code is that of tail (head, tee, cat, sed, awk, ...), not of CHECK. Also `if CHECK | tail`;
+               `CHECK | tail && NEXT` is a warning. Not after `set -o pipefail`, nor with PIPESTATUS. Use `runkit run --tail N -- CHECK`
 """
 import os, re, sys
 
@@ -50,6 +52,55 @@ LIVENESS_AFTER = re.compile(r"^[^|]*?(&&|\|\||;\s*then|\}\s*)")
 SSH = re.compile(r"""(?:^|[;&|(){]|\bthen\b|\bdo\b|\belse\b)\s*(?:exec\s+)?(?:"?/[\w./-]*/)?ssh\b""")
 WRAPPED = re.compile(r"""(?<![\w-])(?:nice(?:\s+-n\s*\d+)?|nohup|env(?:\s+[A-Za-z_]\w*=[^\s;&|]*)*|timeout\s+\d+[smhd]?"""
                      r"""|lockf(?:\s+-\w+(?:\s+\d+)?)*\s+[^\s;&|]+|runkit\s+run\b[^;&|\n]*?\s--)\s+(?:\\?")?(?<!\\)\$(?:[*@]|\{[*@]\})""")
+
+
+# RK009: the exit code of a pipe is that of its last command. grep and test are left out: their code is often what is asked for.
+FILTER = r"(?:tail|head|tee|cat|sed|awk|cut|sort|uniq|tr|wc|column|less)"
+LASTPIPE = re.compile(r"(?<![|>])\|&?\s*" + FILTER + r"\b(?P<rest>[^|;&]*(?:[0-9]?>&[0-9][^|;&]*)*)(?P<end>$|;|&&|\|\||\)\s*;?|\})")
+MAKES_TEXT = re.compile(r"^\s*(?:\w+=)?(?:\$\(|\()?\s*(?:echo|printf|cat|ls|ps|sed|awk|sort|true)\b")
+STATUS = re.compile(r"\$\?|\$\{\?\}")
+
+
+def piped_status(text):
+    """-> [(line, severity)] where the code of a filter is taken for the code of the command before it."""
+    out, waits = [], 0
+    for n, raw in enumerate(text.splitlines(), 1):
+        if re.search(r"\bset\s+-\w*o?\s*pipefail|\bset\s+-[A-Za-z]*o\s+pipefail|setopt\s+pipe_?fail", raw, re.I):
+            return out
+        l = strip_comment(raw)
+        if not l.strip():
+            continue
+        if "runkit-lint: ok" in raw or re.search(r"pipestatus", raw, re.I):
+            waits = 0
+            continue
+        inner = INLINE.search(l)
+        for t in [l] + ([inner.group("body")] if inner else []):
+            b = blank_quotes(t)
+            s = STATUS.search(t)
+            if waits == n - 1 and waits and s and not re.search(r"[;|&]", b[:s.start()]):
+                out.append((n, "error"))
+                break
+            hit = None
+            for m in LASTPIPE.finditer(b):
+                start = max([b.rfind(x, 0, m.start()) for x in (";", "&&", "||", "{", "then ", "do ")] + [-1])
+                first = b[max(start, 0):m.start()].lstrip(";&|{ ")
+                if MAKES_TEXT.search(re.sub(r"^(?:if|while|until|then|do|!)\s+", "", first)):
+                    continue
+                if re.search(r"""^\|&?\s*awk\b[^'"]*(?:'[^']*'[^'"]*)*?'[^']*\bexit\b""", t[m.start():]):      # an awk that is the check itself
+                    continue
+                after = STATUS.search(t, m.end())
+                if m.group("end") in ("&&", "||"):
+                    hit = hit or "warn"
+                elif after and not LASTPIPE.search(b, m.end(), after.start()) and not re.search(r"[;&|]", b[m.end():after.start()].strip()):
+                    hit = "error"
+                elif re.match(r"(?:if|while|until)\b", first.strip()) and m.group("end").startswith(";"):
+                    hit = "error"
+                elif m.group("end") == "" and t is l:
+                    waits = n
+            if hit:
+                out.append((n, hit))
+                break
+    return out
 
 
 def unquoted_remote(text):
@@ -302,6 +353,9 @@ def lint_text(text):
         found.append((n, "error", "RK008", "a wrapper in front of $*/$@ in an ssh command: the remote shell splits the text "
                       "again, so whatever follows the first `;` or `&&` runs outside it. Send one quoted word (`printf %q`, "
                       "or the script on stdin)."))
+    for n, sev in piped_status(text):
+        found.append((n, sev, "RK009", "the exit code of a pipe is that of its last command, not of the check in front of it. Use "
+                      "`runkit run --tail N -- CHECK`, `set -o pipefail` or ${PIPESTATUS[0]}."))
     return sorted(found)
 
 

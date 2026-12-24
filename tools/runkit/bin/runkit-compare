@@ -20,6 +20,10 @@ under-sample noise (items that differ only across more runs): use as many OFF ru
       runs (a value inside the OFF range is noise). With two OFF runs this is the original rule. F is the smallest
       difference that matters (default 12 on a 0..255 scale: an example, not a finding; set your own from your own
       repeat runs). Exit 1 when any key changed. --noise-out writes `key<TAB>noise` so later comparisons can reuse it.
+  runkit-compare runs [--json] [--config FILE] --under-test NAME[,NAME] A B
+      Two run directories with a health.json (`runkit health`). Prints every condition that differs, the numbers side by side and
+      ms only with their clock (and cycles). REFUSED, exit 78, when a condition that matters differs and is not under test, was
+      recorded in one run only or in none, or when ms have no clock. Rows `cond NAME note` of the config take a condition out.
 Also accepts directories: DIR is read as DIR/digests.tsv (digest) or DIR/signatures.tsv (sig)."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
@@ -104,6 +108,10 @@ def main(a):
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return 2
     c, rest = a[0], a[1:]
+    if c == "runs":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        import runkit_runs
+        return runkit_runs.main(rest)
     if c == "digest":
         js = "--json" in rest
         rest = [x for x in rest if x != "--json"]

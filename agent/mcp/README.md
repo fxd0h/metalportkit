@@ -14,6 +14,10 @@ threshold, format or logic of its own.
 | will N GB fit | `does_memory_fit` | `runkit-memfit` |
 | which other machines are there | `list_machines` | `labfarm hosts`, `status`, `claims list` |
 | is this binary and cache current | `is_build_fresh` | `runkit-fresh-gate --dry` |
+| are the built files those of this source; is one on a disk that can go away | `is_build_fresh` | `runkit-fresh-gate --artefacts`, `--media` |
+| did the run go as it should | `is_run_healthy` | `runkit health show`, `check` |
+| may these two runs be compared | `can_runs_be_compared` | `runkit-compare runs` |
+| ms without a clock, lost exit codes, large leftovers | `find_traps` | `runkit doctor --report`, `--scripts`, `--dumps` |
 | may these settings go together | `check_switches` | `runkit-switches explain` |
 | is my A/B plan valid | `check_experiment` | `runkit-experiment check` |
 | who won the A/B | `read_experiment` | `verdict.json` of `runkit-experiment` |

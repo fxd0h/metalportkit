@@ -11,6 +11,7 @@ for Claude Code (Agent Skills, MCP, hooks) but the skills are plain Markdown and
 | skills | eight short method documents, each with the mistakes that produced its rules | [skills/](skills) |
 | MCP server | one tool per question ("may I measure now", "did the output change", "run this and tell me if it passed"): the way in for an agent that does not know the commands; starting a job is guarded | [mcp/](mcp/README.md) |
 | hooks | Bash `PreToolUse` scripts: no deleting, freshness gate before a measured run, no heavy job under the timing lock, machine-role warning | [hooks/](hooks/README.md) |
+| stale agents | `agents-stale.py DIR`: sub-agents that hang on a call nobody answers, or that have written nothing for half an hour | [bin/](bin) |
 
 ## Skills
 

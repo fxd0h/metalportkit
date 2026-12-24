@@ -23,6 +23,16 @@ idle_poll = 10                # seconds between idle samples
 heartbeat = 5                 # seconds between heartbeats written to the job record
 keep_output_mb = 16           # a job without --out that writes to a pipe or a terminal: keep the last MB in jobs/<id>.out (0 = off)
 
+[sched]                       # admission by memory (runkit start / run)
+give_back_s = 180             # a declared or guessed reservation far above the use goes back after this long (0 = off)
+
+[health]                      # runkit health, runkit run --health
+# notify_cmd = "/path/to/notify"   # gets one argument, the text of a red; default: a macOS notification; "" = none
+
+[dumps]                       # runkit doctor --dumps
+limit_gb = 5                  # a place above this is a finding
+places = []                   # more places: ["my captures=~/work/captures/*"]
+
 [pending]                     # runkit-pending
 registry = "$MPK_RUNKIT_HOME/pending-jobs.tsv"
 requeue_glob = "*requeue*.out"
