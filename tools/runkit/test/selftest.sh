@@ -766,7 +766,7 @@ if want selftests17; then
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-DECLARED=349
+DECLARED=350
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then
   echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
 fi
