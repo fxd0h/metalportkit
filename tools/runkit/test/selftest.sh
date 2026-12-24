@@ -762,7 +762,7 @@ fi
 
 # ---------------------------------------------------------------- lessons 17 Dec (ab-read, thermal, critpath, remote-guard)
 if want selftests17; then
-  for t in ab-read thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
+  for t in ab-read passtimes thermal critpath remote-guard waitfor cost-drift sharedbuild; do MPK_RUNKIT_TEST_DIR=$T "$B/runkit-$t" --selftest >/dev/null 2>&1; ok "runkit-$t --selftest" $?; done
 fi
 
 # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
