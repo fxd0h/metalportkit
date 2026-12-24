@@ -7,7 +7,9 @@ that can be fast, slow or fork from fast to slow, switches with effect counters,
 
 Environment: FAKE_SCENE fast|slow|fork, FAKE_FORK_S (fork: seconds after world), FAKE_WORLD_S, FAKE_DT, FAKE_RUN_S,
 FAKE_SEED, FAKE_NOISE (ms sd). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
-does nothing when APP_LEGACY=1), APP_INERT (counter inert_hits never moves), APP_LANES (log 'pool: lanes=N').
+does nothing when APP_LEGACY=1), APP_INERT (counter inert_hits never moves), APP_LANES (log 'pool: lanes=N'),
+APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
+PATH creates it and prints one GPU error line.
 """
 import os
 import random
@@ -68,8 +70,13 @@ def run():
         if sw.get("APP_TURBO", "0") not in ("0", "") and sw.get("APP_LEGACY", "0") in ("0", ""):
             turbo += 1
         ms += rng.gauss(0, noise)
-        print("stats t=%.3f frame_ms=%.3f tris=%d world=%d turbo_hits=%d inert_hits=%d" % (t, ms, tris, int(world), turbo, inert),
-              flush=True)
+        draws = 1100 if sw.get("APP_MORE", "0") not in ("0", "") else 1000
+        print("stats t=%.3f frame_ms=%.3f tris=%d world=%d turbo_hits=%d inert_hits=%d draws=%d"
+              % (t, ms, tris, int(world), turbo, inert, draws), flush=True)
+        once = e.get("FAKE_GPU_ERR")
+        if world and once and not os.path.exists(once):
+            open(once, "w").close()
+            print("gpu error: command buffer failed", flush=True)
         if k % 10 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
             print("pool: lanes=%d" % (0 if sw.get("APP_LEGACY", "0") not in ("0", "") else 4), flush=True)
         k += 1

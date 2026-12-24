@@ -1,10 +1,10 @@
-//! Tests on a real Metal device (macOS only; they skip, loudly, when there is none).
+//! Tests on a real Metal 4 device (macOS 26; without one each prints a SKIPPED line). No Metal 3 queue.
 //! Run: cargo test --release --test metal_live -- --nocapture --test-threads=1
 #![cfg(all(target_os = "macos", feature = "metal"))]
 
 use metalbits::clock::{mask, Clock};
 use metalbits::deps::{self, Access};
-use metalbits::metal::{track, ComputeDedup, RenderDedup};
+use metalbits::metal::{track, ArgumentDedup, ComputeDedup, RenderDedup};
 use metalbits::retire::{Moved, Retire};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -15,12 +15,61 @@ use std::time::{Duration, Instant};
 
 type Dev = Retained<ProtocolObject<dyn MTLDevice>>;
 
-fn device() -> Option<Dev> {
-    let d = MTLCreateSystemDefaultDevice();
+/// A device that does Metal 4, or None with a SKIPPED line. The line goes to the process's stderr itself: libtest hides
+/// what a passing test prints with `eprintln!`.
+fn device(test: &str) -> Option<Dev> {
+    let d = MTLCreateSystemDefaultDevice().filter(|d| d.supportsFamily(MTLGPUFamily::Metal4));
     if d.is_none() {
-        eprintln!("SKIP: no Metal device");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("SKIPPED metal_live::{test}: no Metal 4 device\n").as_bytes());
     }
     d
+}
+
+struct M4 {
+    queue: Retained<ProtocolObject<dyn MTL4CommandQueue>>,
+    alloc: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
+    cb: Retained<ProtocolObject<dyn MTL4CommandBuffer>>,
+}
+
+/// A queue and a begun command buffer with `resident` in its residency set.
+fn begin(dev: &Dev, resident: &[&ProtocolObject<dyn MTLAllocation>]) -> M4 {
+    let queue = dev.newMTL4CommandQueue().expect("Metal 4 queue");
+    let alloc = dev.newCommandAllocator().unwrap();
+    let cb = dev.newCommandBuffer().unwrap();
+    let set = dev.newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new()).unwrap();
+    for a in resident {
+        set.addAllocation(a);
+    }
+    set.commit();
+    queue.addResidencySet(&set);
+    cb.beginCommandBufferWithAllocator(&alloc);
+    M4 { queue, alloc, cb }
+}
+
+/// Commits and waits for the feedback; panics on a GPU error.
+fn commit(m: &M4, options: &MTL4CommitOptions) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let block = block2::RcBlock::new(move |f: NonNull<ProtocolObject<dyn MTL4CommitFeedback>>| {
+        // SAFETY: Metal hands a live feedback object to the handler.
+        let f = unsafe { f.as_ref() };
+        tx.send(f.error().map(|e| e.localizedDescription().to_string())).unwrap();
+    });
+    unsafe { options.addFeedbackHandler(block2::RcBlock::as_ptr(&block)) };
+    m.cb.endCommandBuffer();
+    let mut cbs = [NonNull::from(&*m.cb)];
+    unsafe { m.queue.commit_count_options(NonNull::new(cbs.as_mut_ptr()).unwrap(), 1, options) };
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)).expect("no feedback"), None);
+    let _ = &m.alloc; // alive until the GPU is done
+}
+
+fn table(dev: &Dev) -> Retained<ProtocolObject<dyn MTL4ArgumentTable>> {
+    let d = MTL4ArgumentTableDescriptor::new();
+    d.setMaxBufferBindCount(3);
+    dev.newArgumentTableWithDescriptor_error(&d).unwrap()
+}
+
+fn alloc_of(b: &ProtocolObject<dyn MTLBuffer>) -> &ProtocolObject<dyn MTLAllocation> {
+    ProtocolObject::from_ref(b)
 }
 
 fn library(dev: &Dev, src: &str) -> Retained<ProtocolObject<dyn MTLLibrary>> {
@@ -60,23 +109,25 @@ fn cpu_step(a: &[u32], k: u32) -> Vec<u32> {
 
 #[test]
 fn a_retired_buffer_is_freed_only_after_its_command_buffer_landed() {
-    let Some(dev) = device() else { return };
+    let Some(dev) = device("retire") else { return };
     let clock = Clock::new(1);
     let owner = Retire::new(clock.clone());
     let pso = compute(&dev, STEP, "step");
     let (a, o) = (buffer(&dev, &vec![1u32; 4096]), buffer(&dev, &vec![0u32; 4096]));
-    let kbuf = [3u32];
-    let queue = dev.newCommandQueue().unwrap();
-    let cb = queue.commandBuffer().unwrap();
+    let k = buffer(&dev, &[3u32]);
+    let m = begin(&dev, &[alloc_of(&a), alloc_of(&o), alloc_of(&k)]);
+    let t = table(&dev);
+    let options = MTL4CommitOptions::new();
     let sub = clock.begin(0);
-    track(&sub, &cb);
-    let enc = cb.computeCommandEncoder().unwrap();
+    track(&sub, &options);
+    let enc = m.cb.computeCommandEncoder().unwrap();
     enc.setComputePipelineState(&pso);
     unsafe {
-        enc.setBuffer_offset_atIndex(Some(&a), 0, 0);
-        enc.setBuffer_offset_atIndex(Some(&o), 0, 1);
-        enc.setBytes_length_atIndex(NonNull::new(kbuf.as_ptr() as *mut _).unwrap(), 4, 2);
+        t.setAddress_atIndex(a.gpuAddress(), 0);
+        t.setAddress_atIndex(o.gpuAddress(), 1);
+        t.setAddress_atIndex(k.gpuAddress(), 2);
     }
+    enc.setArgumentTable(Some(&t));
     enc.dispatchThreads_threadsPerThreadgroup(MTLSize { width: 4096, height: 1, depth: 1 }, MTLSize { width: 64, height: 1, depth: 1 });
     enc.endEncoding();
     // The host is done with `a` now, but the GPU has not started: retire it.
@@ -84,10 +135,9 @@ fn a_retired_buffer_is_freed_only_after_its_command_buffer_landed() {
     // SAFETY: Metal objects may be released from any thread.
     owner.retire(0, mask(0), bytes, Box::new(unsafe { Moved::new(a) }));
     assert_eq!(owner.reap(), 0, "encoding and not committed: covered");
-    drop(sub); // the encoding thread is done; the committed command buffer still holds the number
+    drop(sub); // the encoding thread is done; the commit options still hold the number
     assert_eq!(owner.reap(), 0, "not committed yet, but the landing token is held");
-    cb.commit();
-    cb.waitUntilCompleted();
+    commit(&m, &options);
     let t0 = Instant::now();
     while owner.reap() == 0 {
         assert!(t0.elapsed() < Duration::from_secs(5), "the completion handler never landed");
@@ -99,51 +149,51 @@ fn a_retired_buffer_is_freed_only_after_its_command_buffer_landed() {
 
 #[test]
 fn compute_dedup_gives_the_same_words_and_drops_the_repeats() {
-    let Some(dev) = device() else { return };
+    let Some(dev) = device("compute_dedup") else { return };
     let pso = compute(&dev, STEP, "step");
     let init: Vec<u32> = (0..4096u32).map(|i| i.wrapping_mul(2654435761)).collect();
     let run = |dedup: bool| -> (Vec<u32>, u64) {
         let (x, y) = (buffer(&dev, &init), buffer(&dev, &vec![0u32; 4096]));
-        let queue = dev.newCommandQueue().unwrap();
-        let cb = queue.commandBuffer().unwrap();
-        let enc = cb.computeCommandEncoder().unwrap();
-        let d = ComputeDedup::new(&enc);
+        let (k3, k5) = (buffer(&dev, &[3u32]), buffer(&dev, &[5u32]));
+        let m = begin(&dev, &[alloc_of(&x), alloc_of(&y), alloc_of(&k3), alloc_of(&k5)]);
+        let t = table(&dev);
+        let enc = m.cb.computeCommandEncoder().unwrap();
+        let (d, args) = (ComputeDedup::new(&enc), ArgumentDedup::new(&t));
+        enc.setArgumentTable(Some(&t));
         let sz = (MTLSize { width: 4096, height: 1, depth: 1 }, MTLSize { width: 64, height: 1, depth: 1 });
-        // 8 passes ping-ponging x <-> y, with the same program and bytes repeated and the bytes changed halfway.
+        // 8 passes ping-ponging x <-> y, with the same program and constant repeated and the constant changed halfway.
         for r in 0..8u32 {
             let (from, to) = if r % 2 == 0 { (&x, &y) } else { (&y, &x) };
-            let k = [if r < 4 { 3u32 } else { 5 }];
-            let bytes = unsafe { std::slice::from_raw_parts(k.as_ptr() as *const u8, 4) };
+            let k = if r < 4 { &k3 } else { &k5 };
             if dedup {
                 d.set_pipeline(&pso);
                 unsafe {
-                    d.set_buffer(Some(from), 0, 0);
-                    d.set_buffer(Some(to), 0, 1);
+                    args.set_address(from.gpuAddress(), 0);
+                    args.set_address(to.gpuAddress(), 1);
+                    args.set_address(k.gpuAddress(), 2);
                 }
-                d.set_bytes(bytes, 2);
             } else {
                 enc.setComputePipelineState(&pso);
                 unsafe {
-                    enc.setBuffer_offset_atIndex(Some(from), 0, 0);
-                    enc.setBuffer_offset_atIndex(Some(to), 0, 1);
-                    enc.setBytes_length_atIndex(NonNull::new(bytes.as_ptr() as *mut _).unwrap(), 4, 2);
+                    t.setAddress_atIndex(from.gpuAddress(), 0);
+                    t.setAddress_atIndex(to.gpuAddress(), 1);
+                    t.setAddress_atIndex(k.gpuAddress(), 2);
                 }
             }
             enc.dispatchThreads_threadsPerThreadgroup(sz.0, sz.1);
-            enc.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+            enc.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions(MTLStages::Dispatch, MTLStages::Dispatch, MTL4VisibilityOptions::Device);
         }
         enc.endEncoding();
-        cb.commit();
-        cb.waitUntilCompleted();
-        let c = d.counts();
-        (read(&x, 4096), (0..4).map(|k| c.0[k][1]).sum())
+        commit(&m, &MTL4CommitOptions::new());
+        let (c, a) = (d.counts(), args.counts());
+        (read(&x, 4096), (0..4).map(|k| c.0[k][1] + a.0[k][1]).sum())
     };
     let (plain, d0) = run(false);
     let (filtered, dropped) = run(true);
     assert_eq!(d0, 0);
     assert_eq!(plain, filtered, "same words with the filter");
-    // 8 calls of each of 4 kinds: pipeline repeats 7, bytes repeats 6 (changes at r=4), buffers never repeat (ping-pong).
-    assert_eq!(dropped, 7 + 6, "the pipeline 7 times and the bytes 6 times");
+    // 8 passes: the pipeline repeats 7 times, the constant's address 6 (it changes at r=4), x and y never (ping-pong).
+    assert_eq!(dropped, 7 + 6, "the pipeline 7 times and the constant 6 times");
     // The filter must not have swallowed the one real change.
     let mut v = init.clone();
     for r in 0..8u32 {
@@ -159,7 +209,7 @@ const DRAW: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
 
 #[test]
 fn render_dedup_gives_the_same_pixels() {
-    let Some(dev) = device() else { return };
+    let Some(dev) = device("render_dedup") else { return };
     let lib = library(&dev, DRAW);
     let desc = MTLRenderPipelineDescriptor::new();
     desc.setVertexFunction(lib.newFunctionWithName(&NSString::from_str("vs")).as_deref());
@@ -172,52 +222,52 @@ fn render_dedup_gives_the_same_pixels() {
         td.setUsage(MTLTextureUsage::RenderTarget);
         td.setStorageMode(MTLStorageMode::Shared);
         let tex = dev.newTextureWithDescriptor(&td).unwrap();
-        let rp = MTLRenderPassDescriptor::new();
+        let rp = MTL4RenderPassDescriptor::new();
         let ca = unsafe { rp.colorAttachments().objectAtIndexedSubscript(0) };
         ca.setTexture(Some(&tex));
         ca.setLoadAction(MTLLoadAction::Clear);
         ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
         ca.setStoreAction(MTLStoreAction::Store);
-        let queue = dev.newCommandQueue().unwrap();
-        let cb = queue.commandBuffer().unwrap();
-        let enc = cb.renderCommandEncoderWithDescriptor(&rp).unwrap();
+        let floats = |v: &[f32]| buffer(&dev, &v.iter().map(|f| f.to_bits()).collect::<Vec<u32>>());
+        let off = floats(&[0.0, 0.0]);
+        let (red, green, blue) = (floats(&[1.0, 0.0, 0.0, 1.0]), floats(&[0.0, 1.0, 0.0, 1.0]), floats(&[0.0, 0.0, 1.0, 1.0]));
+        let m = begin(&dev, &[alloc_of(&off), alloc_of(&red), alloc_of(&green), alloc_of(&blue), ProtocolObject::from_ref(&*tex)]);
+        let (vt, ft) = (table(&dev), table(&dev));
+        let enc = m.cb.renderCommandEncoderWithDescriptor(&rp).unwrap();
         let d = RenderDedup::new(&enc);
-        let f32b = |v: &[f32]| unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) }.to_vec();
-        // Draws: red full, red again (all repeats), green left half (scissor + colour change), green again, red back with full scissor.
-        let draws: [(MTLScissorRect, [f32; 4]); 5] = [
-            (MTLScissorRect { x: 0, y: 0, width: W, height: W }, [1.0, 0.0, 0.0, 1.0]),
-            (MTLScissorRect { x: 0, y: 0, width: W, height: W }, [1.0, 0.0, 0.0, 1.0]),
-            (MTLScissorRect { x: 0, y: 0, width: W / 2, height: W }, [0.0, 1.0, 0.0, 1.0]),
-            (MTLScissorRect { x: 0, y: 0, width: W / 2, height: W }, [0.0, 1.0, 0.0, 1.0]),
-            (MTLScissorRect { x: W / 2, y: 0, width: W / 2, height: W }, [0.0, 0.0, 1.0, 1.0]),
-        ];
-        for (sc, col) in draws {
-            let off = f32b(&[0.0, 0.0]);
-            let c = f32b(&col);
+        let (va, fa) = (ArgumentDedup::new(&vt), ArgumentDedup::new(&ft));
+        enc.setArgumentTable_atStages(&vt, MTLRenderStages::Vertex);
+        enc.setArgumentTable_atStages(&ft, MTLRenderStages::Fragment);
+        // Draws: red full, red again (all repeats), green left half (scissor + colour change), green again, blue on the right.
+        let left = MTLScissorRect { x: 0, y: 0, width: W / 2, height: W };
+        let full = MTLScissorRect { x: 0, y: 0, width: W, height: W };
+        let right = MTLScissorRect { x: W / 2, y: 0, width: W / 2, height: W };
+        for (sc, col) in [(full, &red), (full, &red), (left, &green), (left, &green), (right, &blue)] {
             if dedup {
                 d.set_pipeline(&pso);
                 d.set_cull_mode(MTLCullMode::None);
                 d.set_scissor(sc);
-                d.set_vertex_bytes(&off, 0);
-                d.set_fragment_bytes(&c, 0);
+                unsafe {
+                    va.set_address(off.gpuAddress(), 0);
+                    fa.set_address(col.gpuAddress(), 0);
+                }
             } else {
                 enc.setRenderPipelineState(&pso);
                 enc.setCullMode(MTLCullMode::None);
                 enc.setScissorRect(sc);
                 unsafe {
-                    enc.setVertexBytes_length_atIndex(NonNull::new(off.as_ptr() as *mut _).unwrap(), off.len(), 0);
-                    enc.setFragmentBytes_length_atIndex(NonNull::new(c.as_ptr() as *mut _).unwrap(), c.len(), 0);
+                    vt.setAddress_atIndex(off.gpuAddress(), 0);
+                    ft.setAddress_atIndex(col.gpuAddress(), 0);
                 }
             }
             unsafe { enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3) };
         }
         enc.endEncoding();
-        cb.commit();
-        cb.waitUntilCompleted();
+        commit(&m, &MTL4CommitOptions::new());
         let mut px = vec![0u8; W * W * 4];
         unsafe { tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(px.as_mut_ptr().cast()).unwrap(), W * 4, MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: W, height: W, depth: 1 } }, 0) };
-        let c = d.counts();
-        (px, (0..4).map(|k| c.0[k][1]).sum())
+        let (c, v, f) = (d.counts(), va.counts(), fa.counts());
+        (px, (0..4).map(|k| c.0[k][1] + v.0[k][1] + f.0[k][1]).sum())
     };
     let (plain, d0) = run(false);
     let (filtered, dropped) = run(true);
@@ -226,13 +276,13 @@ fn render_dedup_gives_the_same_pixels() {
     // The picture is what we drew: left half green then blue on the right half over red.
     assert_eq!(&plain[0..4], &[0, 255, 0, 255]);
     assert_eq!(&plain[(W - 1) * 4..W * 4], &[0, 0, 255, 255]);
-    // pipeline 4 repeats, cull 4, scissor 2 (draw 1 and 3), bytes: vertex 4 repeats; fragment 2 repeats (draws 1 and 3).
+    // pipeline 4 repeats, cull 4, scissor 2 (draws 1 and 3), vertex table 4, fragment table 2 (draws 1 and 3).
     assert_eq!(dropped, 4 + 4 + 2 + 4 + 2);
 }
 
 #[test]
 fn fences_from_deps_for_give_the_cpu_words_for_interleaved_chains() {
-    let Some(dev) = device() else { return };
+    let Some(dev) = device("fences") else { return };
     const CHAINS: usize = 4;
     const K: usize = 6;
     let pso = compute(&dev, STEP, "step");
@@ -255,29 +305,29 @@ fn fences_from_deps_for_give_the_cpu_words_for_interleaved_chains() {
     assert!(deps::check(&acc, &waits).is_empty());
     assert_eq!(deps::critical_path(&waits), K, "four chains are independent: the depth is one chain");
     assert!(waits.iter().all(|w| w.len() <= 1));
-    let queue = dev.newCommandQueue().unwrap();
-    let cb = queue.commandBuffer().unwrap();
+    let k = buffer(&dev, &[1u32]);
+    let resident: Vec<&ProtocolObject<dyn MTLAllocation>> = blocks.iter().flat_map(|b| b.iter().map(|x| alloc_of(x))).chain([alloc_of(&k)]).collect();
+    let m = begin(&dev, &resident);
+    let t = table(&dev);
     let fences: Vec<_> = (0..passes).map(|_| dev.newFence().unwrap()).collect();
     for p in 0..passes {
         let (c, r) = (p % CHAINS, p / CHAINS);
-        let enc = cb.computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent).unwrap();
+        let enc = m.cb.computeCommandEncoder().unwrap();
         for &j in &waits[p] {
-            enc.waitForFence(&fences[j]);
+            enc.waitForFence_beforeEncoderStages(&fences[j], MTLStages::Dispatch);
         }
         enc.setComputePipelineState(&pso);
-        let k = [1u32];
         unsafe {
-            enc.setBuffer_offset_atIndex(Some(&blocks[c][r % 2]), 0, 0);
-            enc.setBuffer_offset_atIndex(Some(&blocks[c][1 - r % 2]), 0, 1);
-            enc.setBytes_length_atIndex(NonNull::new(k.as_ptr() as *mut _).unwrap(), 4, 2);
+            t.setAddress_atIndex(blocks[c][r % 2].gpuAddress(), 0);
+            t.setAddress_atIndex(blocks[c][1 - r % 2].gpuAddress(), 1);
+            t.setAddress_atIndex(k.gpuAddress(), 2);
         }
+        enc.setArgumentTable(Some(&t));
         enc.dispatchThreads_threadsPerThreadgroup(MTLSize { width: 4096, height: 1, depth: 1 }, MTLSize { width: 64, height: 1, depth: 1 });
-        enc.updateFence(&fences[p]);
+        enc.updateFence_afterEncoderStages(&fences[p], MTLStages::Dispatch);
         enc.endEncoding();
     }
-    cb.commit();
-    cb.waitUntilCompleted();
-    assert_eq!(cb.status(), MTLCommandBufferStatus::Completed);
+    commit(&m, &MTL4CommitOptions::new());
     for c in 0..CHAINS {
         let mut v = init[c].clone();
         for _ in 0..K {

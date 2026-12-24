@@ -16,7 +16,7 @@ can be used alone, and the bash and Python tools are installed with one script.
 metalportkit ships three parts for AI coding agents in [`agent/`](agent/README.md):
 
 - **Skills** (plain Markdown with frontmatter): the method — measure honestly, find the biggest term, oracle-check a shader translator, batch runs on one timing machine, brief sub-agents. Link them with `agent/install.sh skills` (into `~/.claude/skills`, or `agent/install.sh skills PROJECT/.claude/skills` for one project).
-- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): read access to runkit state, labfarm, ringtrace, framediff and the facts store, plus one guarded action. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
+- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): one tool per question, for jobs, machine state, comparisons, traces and stored facts; starting a job is guarded. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
 - **Hooks** (`PreToolUse` scripts for Bash): block deletes, require the freshness gate before a measured run, refuse heavy jobs while a timing run holds the lock, warn on the wrong machine role. Copy `agent/hooks/hooks.example.json` to `~/.metalportkit-agent/hooks.json` and merge `agent/hooks/settings.example.json` into your agent settings.
 
 Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.py`. Details and the rules behind all three parts: [agent/README.md](agent/README.md).
@@ -27,11 +27,22 @@ Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/
 |---|---|---|
 | everything | macOS on Apple Silicon (the target) or Linux | Linux gets the platform-neutral crates and tools, no Metal |
 | install | `git`, `curl`, `zstd`, Python 3.9+ with `venv`, Rust (offered via rustup when missing) | `./install.sh` checks all of it; `metalportkit doctor` re-checks later |
-| Metal tools (framediff-metal, metalbits, MTL4 archive repro) | Xcode command line tools and the Metal compiler | macOS only |
+| Metal tools (framediff-metal, metalbits, dcap, MTL4 archive repro) | macOS 26, a GPU with Metal 4, Xcode command line tools and the Metal compiler | see "Which macOS" below |
 | reverse-engineering facts (`revfacts`) | nothing extra to store and query facts; **REA** to produce them from a binary | REA is a third-party reverse-engineering tool server (MCP), not included and installed from its own project; revfacts imports its evidence bundles. Ghidra or any disassembler works too through TSV import. Workflow: [docs/revfacts/rea-workflow.md](docs/revfacts/rea-workflow.md) |
 | coding agents | Claude Code or any MCP client | see the section above |
 
 Nothing in metalportkit is tied to a particular game or application: project specifics live in your own config.
+
+### Which macOS
+
+GPU work submitted by metalportkit is Metal 4 only; there is no Metal 3 path (`tools/selftest.sh` fails when a Metal 3 queue comes into the tree).
+
+| piece | macOS 26 with Metal 4 | older macOS, or a GPU without Metal 4 (virtual machines, CI runners) |
+|---|---|---|
+| the pure crates (`metalbits` `deps`, `clock`, `retire`, `encdedup`; framediff), runkit, labfarm, the Python tools | works | works |
+| `metalbits::metal`, `framediff-metal` | works | not supported: check `supportsFamily(MTLGPUFamily::Metal4)` first. Their tests and sample print `SKIPPED` |
+| `dcap` capture and replay | works | not supported (the build needs the macOS 26 SDK) |
+| `runkit-gpucap` | works; its test captures a Metal 4 program | the tool is as before; its test prints `SKIPPED` |
 
 ## Install
 
@@ -54,7 +65,7 @@ Python tools into `~/.local/bin`, writes a default `~/.metalportkit/metalportkit
 To see what a function does at run time (every call: arguments, result, caller, frame), place one line,
 `ringtrace::event!(ID, "name", x: f32 = x, ret: u32 = r, caller: Addr = ra, ...)` (C: `PJ_RECORD`), run with
 `ringtrace-collect`, then ask offline: `ringtrace-query.py run.rtr.zst -e name -w 'ret==0' --box 0,0,0:10,10,10 --group caller`.
-No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `ringtrace.query`.
+No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `read_trace`.
 
 ## Start here: probejack
 

@@ -20,21 +20,32 @@ Checks, each logged as one line; any refusal exits 78 and prints why; stdout end
              no token matches [gate] run_markers (a regex; a tool job must not run the program).
   MANIFEST   With --manifest FILE (or [gate] manifest_required = true: <bindir>/labfarm.manifest.json), every binary
              must be listed in a labfarm.manifest whose files all re-hash equal on this machine (labfarm verify).
+  ARTEFACTS  With --artefacts FILE --tree DIR [--commit C] [--set K=V]: every row of the list must be what the source at commit C (default
+             HEAD) says. Run it after a build and again before a launch: a build that reused old objects is refused. TSV, columns
+               NAME  PATH  HOW  EXPECT  MEANING
+             HOW: cmd:COMMAND (first line it prints; {path} is the file) | text:REGEX (group 1, else the match, in the file's bytes) |
+                  symbol:NAME (nm: `present` or `absent`) | exists
+             EXPECT: src:FILE:REGEX (group 1 in FILE at commit C) | a word, where {commit} {commit7} {commit9} {branch} {tree} and {K} are filled in
+             PATH may hold {K} too. A changed tracked file in DIR is refused (the commit does not describe it) unless --commit is given.
+  MEDIA      With --media PATH (repeatable), and then also for --bin and --cache (always with [gate] media = true): a file on a disk that can go away is reported (warning);
+             --media-refuse makes it a refusal. A volume that is not mounted is always refused.
   EXTRA      [gate] extra_check = "COMMAND": run with the binaries as arguments and NAME=VALUE lines in $FRESH_VARS;
              a non-zero exit (or a command that cannot start) refuses; its first stdout line is the message.
 
   runkit-fresh-gate --wrap [--job J] [--kind run|tool] -- COMMAND...
   runkit-fresh-gate --bin B [--bin B2] [--cache D] [--env "K=V .."] [--config F] [--section S] [--probe] [--probe-ok A,B]
                     [--manifest M]
+  runkit-fresh-gate --artefacts FILE --tree DIR [--commit C] [--set K=V]... [--media PATH]...
   runkit-fresh-gate --identity FILE [--cache D] [--probe] [--probe-ok A,B]
   runkit-fresh-gate --register BIN COMMIT                 record which commit a binary was built from
   runkit-fresh-gate --queue-file F [--dry] ...            one gate run per row of a TSV table (columns: [gate] queue_cols)
   runkit-fresh-gate --grant CHECK --job GLOB --reason TEXT [--bin-glob G] [--ttl S] [--uses N]
-                    write a ONE-TIME override token (CHECK = BINARY|LIST|CACHE|VARIABLES|WRAP|MANIFEST|EXTRA|ALL) to
+                    write a ONE-TIME override token (CHECK = BINARY|LIST|CACHE|VARIABLES|WRAP|MANIFEST|ARTEFACTS|MEDIA|EXTRA|ALL) to
                     $MPK_RUNKIT_HOME/overrides/. The first gate run with a matching refusal spends it (moved to used/,
                     logged as OVERRIDE with id and reason). This is the ONLY way to lift a refusal.
   --dry       REPORT ONLY: prints what would be refused (WOULD-REFUSE), spends no token, exits 0. Never a launch decision.
   --no-cache / --no-env  skip a check: allowed only when a token for CACHE / VARIABLES matches (else refused).
+  --json      stdout is one JSON object (verdict, checks, refusals); the log lines go only to the log.
   --log F     also append the log lines to F;  --measure-ok  allow the names of [gate] measure_ok like --probe-ok.
   A REJECTED or PROBE name set to an OFF value ([gate] off_values, default 0,off,false,unset,empty) is a pin to the old
   path and is allowed; DEAD never is.
@@ -74,15 +85,18 @@ MEASURE_OK = {x for x in str(cfg.get("gate", "measure_ok", "")).replace(" ", "")
 EXTRA = cfg.get("gate", "extra_check", "")
 MANIFEST_REQUIRED = str(cfg.get("gate", "manifest_required", "false")).lower() in ("1", "true", "yes", "on")
 HEX = re.compile(r"(?:^|[-_/.])([0-9a-f]{7,40})(?=[-_/.]|$)")
-CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "EXTRA", "ALL")
+CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "ARTEFACTS", "MEDIA", "EXTRA", "ALL")
 
 def git(*a):
     return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+JS, LINES, GATES = False, [], []
 
 class Gate:
     def __init__(s, job, dry, logs=()):
         s.job, s.dry, s.refusals, s.logs = job, dry, [], list(logs)
         s.bins, s.lifted, s.overrides = [], {}, 0
+        GATES.append(s)
     def log(s, check, result, detail):
         line = "%s job=%s check=%s %s %s" % (time.strftime("%F %T"), s.job, check, result, detail)
         for path in [LOG] + s.logs:
@@ -92,7 +106,9 @@ class Gate:
                     f.write(line + "\n")
             except OSError:
                 pass
-        print("runkit-fresh-gate: " + line, file=sys.stderr if result == "ok" else sys.stdout)
+        LINES.append(dict(check=check, result=result, detail=detail))
+        if not JS:
+            print("runkit-fresh-gate: " + line, file=sys.stderr if result == "ok" else sys.stdout)
     def token(s, check):
         """A token that lifts refusals of `check` in this run (spent once per run and check)."""
         if s.dry:
@@ -328,6 +344,87 @@ def check_manifest(g, bins, manifests):
         if not found:
             g.refuse("MANIFEST", "%s is in no verified manifest (%s): sync it with labfarm build --artefact or labfarm verify" % (b, ", ".join(cands)))
 
+def artefact_value(how, path, tree):
+    """-> (value, '') or (None, why)."""
+    kind, _, arg = how.partition(":")
+    if not os.path.isfile(path):
+        return None, "no such file: %s" % path
+    if kind == "exists":
+        return "present", ""
+    if kind == "cmd":
+        try:
+            r = subprocess.run([a.replace("{path}", path) for a in shlex.split(arg)], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=60, cwd=tree)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            return None, "`%s` could not run: %s" % (arg, e)
+        out = (r.stdout.strip().splitlines() or [""])[0].strip()
+        return (out, "") if r.returncode == 0 and out else (None, "`%s` gave no value (exit %d)" % (arg, r.returncode))
+    if kind == "text":
+        with open(path, "rb") as f:
+            m = re.search(arg.encode(), f.read())
+        return (((m.group(1) if m.re.groups else m.group(0)) or b"").decode("utf8", "replace"), "") if m else (None, "the file holds no text like `%s`" % arg)
+    if kind == "symbol":
+        r = subprocess.run(["nm", path], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+        if r.returncode:
+            return None, "nm cannot read it"
+        return ("present" if re.search(r" [A-TV-Z] _?%s$" % re.escape(arg), r.stdout, re.M) else "absent"), ""
+    return None, "HOW `%s` is not cmd:, text:, symbol: or exists" % how
+
+def check_artefacts(g, listfile, tree, commit, sets):
+    if not tree:
+        g.refuse("ARTEFACTS", "--artefacts needs --tree DIR, the source it was built from"); return
+    git_ = lambda *a: subprocess.run(["git", "-C", tree] + list(a), capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    r = git_("rev-parse", "--verify", (commit or "HEAD") + "^{commit}")
+    if r.returncode:
+        g.refuse("ARTEFACTS", "no commit %s in %s" % (commit or "HEAD", tree)); return
+    c = r.stdout.strip()
+    if not commit and git_("status", "--porcelain", "-uno").stdout.strip():
+        g.refuse("ARTEFACTS", "%s has changed files: no commit describes this source" % tree)
+    names = dict(sets, commit=c, commit7=c[:7], commit9=c[:9], tree=tree, branch=git_("branch", "--show-current").stdout.strip())
+    fill = lambda t: re.sub(r"\{(\w+)\}", lambda m: str(names.get(m.group(1), m.group(0))), t)
+    try:
+        rows = [l.split("\t") for l in open(listfile, encoding="utf8").read().splitlines() if l.strip() and not l.startswith("#")]
+    except OSError as e:
+        g.refuse("ARTEFACTS", "artefact list %s: %s" % (listfile, e.strerror or e)); return
+    if not rows:
+        g.refuse("ARTEFACTS", "artefact list %s has no row: nothing was checked" % listfile); return
+    for f in rows:
+        if len(f) != 5:
+            g.refuse("ARTEFACTS", "a row of %s has %d columns, not 5: %s" % (listfile, len(f), f[0])); continue
+        name, path, how, want, meaning = f
+        path = fill(path)
+        have, why = artefact_value(fill(how) if how.startswith("cmd:") else how, path, tree)
+        if want.startswith("src:"):
+            _, src, rx = want.split(":", 2) if want.count(":") >= 2 else ("", "", "")
+            t = git_("show", "%s:%s" % (c, src))
+            try:
+                m = re.search(rx, t.stdout, re.M) if t.returncode == 0 and rx else None
+            except re.error as e:
+                g.refuse("ARTEFACTS", "%s: bad pattern in EXPECT: %s" % (name, e)); continue
+            if not m or not m.re.groups:
+                g.refuse("ARTEFACTS", "%s: the source does not give the expected value (%s at %s)" % (name, want, c[:9])); continue
+            exp = m.group(1)
+        else:
+            exp = fill(want)
+        if re.search(r"\{\w+\}", exp + path):
+            g.refuse("ARTEFACTS", "%s: a name in {} has no value (--set K=V)" % name)
+        elif have is None:
+            g.refuse("ARTEFACTS", "%s: %s; %s" % (name, why, meaning))
+        elif have != exp:
+            g.refuse("ARTEFACTS", "STALE ARTEFACT %s: it is `%s`, the source at %s wants `%s`: %s (%s)" % (name, have[:80], c[:9], exp[:80], meaning, path))
+        else:
+            g.log("ARTEFACTS", "ok", "%s is `%s`, as the source at %s says" % (name, have[:80], c[:9]))
+
+def check_media(g, paths, refuse):
+    import runkit_health
+    for p in paths:
+        m = runkit_health.media_of(p)
+        if m["state"] == "fixed":
+            g.log("MEDIA", "ok", "%s is on a built-in disk" % p)
+        elif refuse or "not mounted" in m["why"]:
+            g.refuse("MEDIA", "%s: %s" % (p, m["why"] or m["state"]))
+        else:
+            g.log("MEDIA", "WARN", "%s is on %s, %s: when the disk goes away the run dies and looks like a crash" % (p, m["volume"] or "?", m["why"] or m["state"]))
+
 def extra_check(g, bins, pairs):
     if not EXTRA:
         return
@@ -395,7 +492,8 @@ def main(argv):
         return 0
     job, bins, cache, envs, confs, section, probe, probe_ok = "gate", [], None, [], [], None, False, set()
     idents, logs, qfiles, manifests = [], [], [], []
-    dry = no_cache = no_env = wrap = inner_noenv = False
+    dry = no_cache = no_env = wrap = inner_noenv = media_refuse = False
+    lists, tree, commit, sets, media = [], None, None, {}, []
     kind = os.environ.get("MPK_RUNKIT_JOB_KIND", "")
     cmd = []
     i = 0
@@ -415,6 +513,12 @@ def main(argv):
         elif a == "--queue-file": qfiles.append(nxt); i += 1
         elif a == "--manifest": manifests.append(nxt); i += 1
         elif a == "--kind": kind = nxt; i += 1
+        elif a == "--artefacts": lists.append(nxt); i += 1
+        elif a == "--tree": tree = nxt; i += 1
+        elif a == "--commit": commit = nxt; i += 1
+        elif a == "--set" and "=" in nxt: sets.update([nxt.split("=", 1)]); i += 1
+        elif a == "--media": media.append(nxt); i += 1
+        elif a == "--media-refuse": media_refuse = True
         elif a == "--measure-ok": probe_ok |= MEASURE_OK
         elif a == "--probe-ok": probe_ok |= {x for x in nxt.split(",") if x}; i += 1
         elif a == "--probe": probe = True
@@ -505,6 +609,10 @@ def main(argv):
             g.refuse("CACHE", "no --cache and no [cache] key_cmd: the cache of %s cannot be checked" % b)
     if bins and (manifests or MANIFEST_REQUIRED):
         check_manifest(g, bins, manifests)
+    for f in lists:
+        check_artefacts(g, f, tree, commit, sets)
+    if media or media_refuse or cfg.get("gate", "media", None):
+        check_media(g, list(dict.fromkeys(media + bins + ([cache] if cache else []))), media_refuse)
     names = []
     if not no_env:
         for e in envs:
@@ -521,17 +629,39 @@ def main(argv):
             check_vars(g, names, probe, probe_ok)
     if names or bins:
         extra_check(g, bins, names)
-    if not (bins or idents or names or wrap or envs or confs):
+    if not (lists or media or bins or idents or names or wrap or envs or confs):
         g.refuse("ALL", "nothing to check (no --bin, --identity, --env, --config or --wrap): a gate that checked nothing proves nothing")
     return summary(g)
 
 def summary(g):
     n = len(g.refusals)
     word = "PASS" if not n else ("WOULD-REFUSE" if g.dry else "REFUSED")
+    if JS:
+        return 78 if n and not g.dry else 0
     print("FRESH-GATE verdict=%s refusals=%d overrides=%d job=%s%s" % (word, n, g.overrides, g.job, " dry=1 (report only)" if g.dry else ""))
     if n and not g.dry:
         print("runkit-fresh-gate: REFUSED (%d): not running" % n, file=sys.stderr)
         return 78
     return 0
 
-sys.exit(main(sys.argv[1:]))
+def json_main(argv):
+    """main() with its lines collected: the same checks, one JSON object."""
+    global JS
+    import json
+    JS = True
+    rc = main(argv)
+    if rc in (2, 3) or not GATES:
+        return rc
+    refusals = [m for g in GATES for m in g.refusals]
+    dry = GATES[0].dry
+    print(json.dumps(dict(format="runkit.fresh-gate", version=1, verdict="PASS" if not refusals else "WOULD-REFUSE" if dry else "REFUSED", dry=dry,
+                          refusals=refusals, checks=LINES, required_fixes=FIXES, switches=SWITCHES, repo=REPO)))
+    return rc
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    k = a.index("--") if "--" in a else len(a)
+    if "--json" in a[:k]:
+        a.remove("--json")
+        sys.exit(json_main(a))
+    sys.exit(main(a))

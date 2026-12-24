@@ -6,7 +6,7 @@ description: Use when a question is about what a closed binary does (addresses, 
 # Reverse engineering with revfacts
 
 Requires: a reverse-engineering tool that can open the binary (REA, a disassembler with a scripting interface), and a
-facts store. The metalportkit MCP server exposes one as `revfacts.query` and `revfacts.add` (SQLite, one file).
+facts store. The metalportkit MCP server exposes one as `find_fact` and `add_fact` (SQLite, one file).
 
 ## Loop
 1. Query the store first: `revfacts.query` with the words, the address or the hash. If a fact answers it, use it and

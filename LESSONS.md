@@ -27,8 +27,11 @@ Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append 
 | 24 | A wait that ended by a timeout has no waker; the trace names the thread that was on the core | `runkit-critpath` (section 24) | `--selftest` |
 | 25 | A loop that waits for all N workers belongs to the last one, not to each in turn | `runkit-critpath` (section 25) | `--selftest` |
 | 26 | A synthetic compute bench whose threads all write the same texels measures contention, not the shader | doc (section 26) | n/a |
-| 27 | Judge a small code change by counted work per kind, never by the total instruction count | doc (section 27) | n/a |
+| 27 | A gain too small to time is judged by counted work, kind by kind, never by the total | `runkit-verdict work` (section 27) | `test_work.py` |
 | 28 | Time a small dispatch both overlapped and in series; the two can differ several times over | doc (section 28) | n/a |
+| 29 | Threads against processes are compared behind one start gate that both sides see; an in-process barrier aligns threads only | doc (section 29) | n/a |
+| 30 | A mutant control proves the mutant is what ran: best one binary, fault switched by an environment variable | doc (section 30) | n/a |
+| 31 | A corpus test on one thread holds its slot and the queue: split it into parts inside one slot | doc (section 31) | n/a |
 
 ## 19. Nondeterministic scenes void A/B runs (18 Dec)
 Scripted runs from the same save and the same key presses can land in different game states (here: two scene states ~10 ms GPU apart, plus a menu-like "no world" state that still shows 30+ fps). Timing the key press to an internal milestone did not fix it. Classify every run by a scene signature read from the log (e.g. acceleration-structure instance counts and bounds), keep only runs in the expected state, retry the arm otherwise. fps and GPU ms alone cannot tell world from menu.
@@ -44,3 +47,4 @@ A build that starts seconds before a measured run is not refused by a start-time
 
 ## 23. Clean-install gate before publishing (18 Dec)
 Every path a launcher reads outside the repository must be created by the setup, shipped, or reported by a doctor check. Before a public release, install from the export alone in a fresh account and reach gameplay with the doctor all green. (A mod's data folder existed only on the developer's main machine.)
+| 32 | A guard that must be remembered does not protect the machine: watch the machine too, and stop only what is provably yours | `runkit memwatch`; test/test_memwatch.py | yes |

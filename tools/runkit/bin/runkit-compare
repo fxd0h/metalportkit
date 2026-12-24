@@ -13,13 +13,17 @@ under-sample noise (items that differ only across more runs): use as many OFF ru
       With more than two OFF runs it also reports apart the noisy keys whose ON digest is outside the set of OFF
       digests seen for that key (not counted as a change: a value inside the set is noise; one outside it is new
       but noise is already proven for that key).
-  runkit-compare sig [--floor F] [--noise-out FILE] OFF1 OFF2 [OFF3 ...] ON
+  runkit-compare sig [--json] [--floor F] [--noise-out FILE] OFF1 OFF2 [OFF3 ...] ON
       Each argument is a TSV `key<TAB>v1,v2,...` of numbers (a signature: pixel cells, timings per bucket...).
       distance(X, Y) = max over positions of |x - y|. noise(key) = largest distance between any two OFF runs. A key
       changed when distance(OFF1, ON) > max(F, noise + F) and ON lies outside the per-position min..max of the OFF
       runs (a value inside the OFF range is noise). With two OFF runs this is the original rule. F is the smallest
       difference that matters (default 12 on a 0..255 scale: an example, not a finding; set your own from your own
       repeat runs). Exit 1 when any key changed. --noise-out writes `key<TAB>noise` so later comparisons can reuse it.
+  runkit-compare runs [--json] [--config FILE] --under-test NAME[,NAME] A B
+      Two run directories with a health.json (`runkit health`). Prints every condition that differs, the numbers side by side and
+      ms only with their clock (and cycles). REFUSED, exit 78, when a condition that matters differs and is not under test, was
+      recorded in one run only or in none, or when ms have no clock. Rows `cond NAME note` of the config take a condition out.
 Also accepts directories: DIR is read as DIR/digests.tsv (digest) or DIR/signatures.tsv (sig)."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
@@ -70,7 +74,7 @@ def envelope_dist(offs, x):
         return float("inf")
     return max((max(min(r[i] for r in v) - y[i], y[i] - max(r[i] for r in v), 0.0) for i in range(len(y))), default=0.0)
 
-def sig(a, floor, noise_out):
+def sig(a, floor, noise_out, as_json=False):
     runs = [read(p, "sig") for p in a]
     offs, on = runs[:-1], runs[-1]
     o1 = offs[0]
@@ -90,6 +94,11 @@ def sig(a, floor, noise_out):
     if noise_out:
         with open(noise_out, "w") as f:
             f.write("".join("%s\t%g\n" % kv for kv in sorted(noise.items())))
+    if as_json:
+        import json
+        print(json.dumps({"keys": len(o1), "baselines": len(offs), "noise_max": max(noise.values(), default=0), "floor": floor, "missing": missing,
+                          "changed": [{"key": k, "distance": d, "allowed": al} for k, d, al in sorted(changed, key=lambda x: -x[1])]}))
+        return 1 if changed else 0
     for k, d, al in sorted(changed, key=lambda x: -x[1])[:20]:
         print("CHANGED %s distance=%g allowed=%g" % (k, d, al))
     print("keys %d noise_max=%g changed=%d missing=%d floor=%g" % (len(o1), max(noise.values(), default=0), len(changed), len(missing), floor))
@@ -99,12 +108,18 @@ def main(a):
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return 2
     c, rest = a[0], a[1:]
+    if c == "runs":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        import runkit_runs
+        return runkit_runs.main(rest)
     if c == "digest":
         js = "--json" in rest
         rest = [x for x in rest if x != "--json"]
         if len(rest) >= 3:
             return digest(rest, js)
     if c == "sig":
+        js = "--json" in rest
+        rest = [x for x in rest if x != "--json"]
         floor, nout, pos = 12.0, None, []
         i = 0
         while i < len(rest):
@@ -112,7 +127,7 @@ def main(a):
             elif rest[i] == "--noise-out": nout = rest[i + 1]; i += 2
             else: pos.append(rest[i]); i += 1
         if len(pos) >= 3:
-            return sig(pos, floor, nout)
+            return sig(pos, floor, nout, js)
     print(__doc__); return 2
 
 sys.exit(main(sys.argv[1:]))

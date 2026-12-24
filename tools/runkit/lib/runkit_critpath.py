@@ -4,12 +4,21 @@
   runkit-critpath --input thread-state.xml --thread NAME [--frames N | --frame-ms MS] [--depth 3] [--min-ms 0.3]
                   [--window T0,T1] [--format table|tsv] [--syscalls FILE] [--merge-us 30]       wait-for chain of one thread
   runkit-critpath waste DIR --frames N|--fps F [--config FILE] [...]    exact partition of the wall time (waste -h)
+  runkit-critpath wakes DIR --frames N|--fps F [--config FILE] [...]    who wakes whom, per frame (wakes -h)
+  runkit-critpath stretches INPUT --workers SPEC [...]                  when few of a pool's threads run, and why not more (stretches -h)
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
-  runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace
+  runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
+  runkit-critpath threads PID SECONDS [--config FILE] [--every S] [--split S] [--out DIR] [--frame-log LOG] [--frame-re RE]
+                  the same per thread role and per frame (the number RE finds last in LOG; else per second): CPU ms, instructions,
+                  cycles, IPC, GHz. --split S records S s of Time Profiler after the window and splits each role's cycles
+                  into the classes of the config (needs --out; DIR gets where.tsv and series.tsv, one row a thread and interval).
+                  Not `sample`: it stops the program, and it gave one class 9 to 43 points too much
+  runkit-critpath profwin START.profraw END.profraw OUT.profraw         the counts of a window of a run, from two copies of its live profile
   runkit-critpath --selftest
 
 Input of the chain: the `thread-state` table exported with
+  runkit-critpath record X.trace --template 'System Trace' --attach PID --time-limit 10s     (records, and takes away xctrace's raw files)
   xctrace export --input X.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="thread-state"]' --output thread-state.xml
 (columns found by mnemonic: start, duration, thread, state, and the column whose mnemonic contains `runnable-by` = the
 thread that made this one runnable; id/ref sharing in the XML is resolved), or a flat TSV with the same columns in the order
@@ -36,6 +45,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_config, mpk_exit  # noqa: E402
+import runkit_critpath_counts as counts  # noqa: E402
 
 CORE = ("Runnable", "Preempted", "Interrupted")
 BLK = ("Blocked", "Idle", "Waiting", "Unknown", "Suspended")
@@ -777,6 +787,34 @@ def options(argv, known, flags=()):
     return pos, o
 
 
+def config(given):
+    path = mpk_config.get("runkit", "critpath.config", flag=given, default=None)
+    if path and not os.path.isfile(path):
+        raise BadConfig("no config file %s" % path)
+    try:
+        return Config(mpk_config.parse_file(path) if path else NO_CONFIG)
+    except (ValueError, KeyError, AttributeError, TypeError) as e:
+        raise BadConfig("%s: %s" % (path, e))
+
+
+def window(w, o):
+    one = lambda k: o[k][-1] if o[k] else None
+    t0, t1 = (int(x) for x in one("--window").split(",")) if one("--window") else (w.tr.t0_common(), w.tr.t1)
+    if t1 <= t0:
+        raise ValueError("empty window %d,%d" % (t0, t1))
+    nfr = float(one("--fps")) * (t1 - t0) / 1e9 if one("--fps") else float(one("--frames"))
+    if not nfr > 0:
+        raise ValueError("the number of frames must be positive")
+    return t0, t1, nfr
+
+
+def opened(pos, o, merge_ns, counters):
+    if len(pos) != 1 or bool(o["--frames"]) == bool(o["--fps"]):
+        raise ValueError("needs one DIR and either --frames or --fps")
+    w = Waste(pos[0], config(o["--config"][-1] if o["--config"] else None), o["--pid"][-1] if o["--pid"] else None, merge_ns, counters)
+    return (w,) + window(w, o)
+
+
 def cmd_waste(argv):
     pos, o = options(argv, ("--frames", "--fps", "--config", "--root", "--frames-of", "--pid", "--window", "--depth", "--merge-us",
                             "--top", "--json"), ("--no-counters",))
@@ -785,23 +823,12 @@ def cmd_waste(argv):
     if len(pos) != 1 or bool(o["--frames"]) == bool(o["--fps"]):
         raise ValueError("needs one DIR and either --frames or --fps")
     roots, frames_of = pair("--root"), {k: float(v) for k, v in pair("--frames-of").items()}
-    path = mpk_config.get("runkit", "critpath.config", flag=one("--config"), default=None)
-    if path and not os.path.isfile(path):
-        raise BadConfig("no config file %s" % path)
-    try:
-        cfg = Config(mpk_config.parse_file(path) if path else NO_CONFIG)
-    except (ValueError, KeyError, AttributeError, TypeError) as e:
-        raise BadConfig("%s: %s" % (path, e))
+    cfg = config(one("--config"))
     names = cfg.roots + [r for r in roots if r not in cfg.roots]
     if not names:
         raise ValueError("no root thread: --root ROLE=THREAD or `roots` in the config")
     w = Waste(pos[0], cfg, one("--pid"), int(float(one("--merge-us", 30)) * 1000), not o["--no-counters"])
-    t0, t1 = (int(x) for x in one("--window").split(",")) if one("--window") else (w.tr.t0_common(), w.tr.t1)
-    if t1 <= t0:
-        raise ValueError("empty window %d,%d" % (t0, t1))
-    nfr = float(one("--fps")) * (t1 - t0) / 1e9 if one("--fps") else float(one("--frames"))
-    if not nfr > 0:
-        raise ValueError("the number of frames must be positive")
+    t0, t1, nfr = window(w, o)
     print("# %s: window %.1f ms, %d threads, %d samples; roles %s" % (pos[0], (t1 - t0) / 1e6, len(w.tr.segs), sum(map(len, w.smp.values())),
           " ".join("%s=%d" % x for x in collections.Counter(w.role.values()).items())))
     if not w.ctr:
@@ -818,6 +845,225 @@ def cmd_waste(argv):
         with open(one("--json"), "w") as f:
             json.dump(out, f, indent=1)
     return bad
+
+
+# ---- wakes: who wakes whom ----------------------------------------------------------------------------------------
+
+WAKES_USAGE = """runkit-critpath wakes DIR --frames N | --fps F [--config FILE] [--pid P] [--window T0,T1] [--min 0.05] [--json OUT]
+
+Every end of a block in the window, counted once and given to the group of the thread that ended it (DIR and config as for `waste`).
+A group is the role of the config, else the thread's name without its last number (`worker-3` -> `worker`).
+Per row, per frame: wakes; short = the woken thread ran less than 20 us before it blocked again (the wake cost about as much as the work);
+run us = median time on a core after the wake; latency us = median from runnable to on a core.
+`timer` = the wait timed out, `interrupt` = a device or timer, `external` = the kernel or another process."""
+SHORT = 20000
+
+
+def group(name):
+    return re.sub(r"[\s\-_#]*\d+$", "", name) or name
+
+
+def wakes(w, t0, t1):
+    """{(waker group, woken group): [(run ns after the wake, latency ns)]} over the wakes in [t0, t1)."""
+    out, tr = collections.defaultdict(list), w.tr
+    for t, v in tr.segs.items():
+        for i in range(1, len(v)):
+            if v[i][2] != "Runnable" or v[i - 1][2] not in BLK or not t0 <= v[i][0] < t1:
+                continue
+            by = v[i][3]
+            who = ("timer" if by in (None, TIMEOUT) or tr.site(t, *v[i - 1][:2])[3] else "external" if by.startswith("ext:") or by not in tr.segs
+                   else "interrupt" if tr.in_irq(by, v[i][0]) else group(w.R(by)))
+            j, run, first = i, 0, None
+            while j < len(v) and v[j][2] not in BLK:
+                if v[j][2] == "Running":
+                    run += v[j][1] - v[j][0]
+                    first = v[j][0] if first is None else first
+                j += 1
+            out[who, group(w.R(t))].append((run, (first or v[i][1]) - v[i][0]))
+    return out
+
+
+def cmd_wakes(argv):
+    pos, o = options(argv, ("--frames", "--fps", "--config", "--pid", "--window", "--min", "--json"))
+    w, t0, t1, nfr = opened(pos, o, 0, False)
+    d, med = wakes(w, t0, t1), lambda x: sorted(x)[len(x) // 2] / 1000
+    n = sum(map(len, d.values()))
+    print("# %s: window %.1f ms, %.1f frames, %d wakes = %.1f per frame" % (pos[0], (t1 - t0) / 1e6, nfr, n, n / nfr))
+    print("%-28s %-28s %9s %9s %9s %10s" % ("woken by", "thread", "wakes/f", "short/f", "run us", "latency us"))
+    js = []
+    for (a, b), v in sorted(d.items(), key=lambda x: (-len(x[1]), x[0])):
+        r = dict(waker=a, woken=b, wakes=len(v) / nfr, short=sum(x[0] < SHORT for x in v) / nfr, run_us=med([x[0] for x in v]), latency_us=med([x[1] for x in v]))
+        js.append(r)
+        if r["wakes"] >= float(o["--min"][-1] if o["--min"] else .05):
+            print("%-28s %-28s %9.2f %9.2f %9.1f %10.1f" % (a[:28], b[:28], r["wakes"], r["short"], r["run_us"], r["latency_us"]))
+    if o["--json"]:
+        with open(o["--json"][-1], "w") as f:
+            json.dump(js, f, indent=1)
+    return mpk_exit.OK
+
+
+# ---- stretches: when few threads of a pool run ---------------------------------------------------------------------
+
+STRETCHES_USAGE = """runkit-critpath stretches INPUT --workers SPEC [--group NAME=SPEC]... [--low 2] [--wake-us 100]
+                  [--mark THREAD [--mark-gap-ms 2] | --marks FILE] [--bin-ms 1] [--span-ms N] [--window T0,T1] [--pid P] [--format table|tsv]
+                  [--config FILE]
+
+When do at most --low threads of a pool run, and why not more? INPUT is a thread-state export (.xml or .tsv) or the directory of one.
+SPEC is a comma list of tids (0x..) and regular expressions on the thread name; --group adds other threads to the table.
+role:NAME is every thread of that role of --config FILE (the config of `waste`: entry functions on the stacks; INPUT must then be a
+directory that `export` wrote). --mark takes role:NAME too: its busiest thread.
+The time with at most --low workers running is split into rows that add up. Each instant goes to the first that is true:
+  no core     a worker is ready to run for longer than --wake-us in one piece, or was preempted: there is work and no core for it
+  waking      a worker is ready since less than --wake-us: the price of a wake
+  asleep      every other worker is blocked: no work was given to it
+A sampling profiler sees running threads only, so it shows all three as an idle worker.
+With a mark (each time THREAD starts to run after --mark-gap-ms or more without running, or the ns timestamps in FILE, one a line)
+a second table gives the mean for each --bin-ms after the mark: workers running / ready / blocked, low share, the groups, all threads
+of the trace that run, by cluster. ms per frame are per mark; without marks they are per second of trace.
+Limits: only threads that are in the trace count (attach to one process and the cores others use are not seen). A thread is one
+state from one row to its next; time that no row covers counts as blocked and is printed as `uncovered`.
+Exit: 0 done, 2 usage, 3 unusable input or no worker thread."""
+
+
+def match_threads(tr, spec, role={}):
+    out = set()
+    for part in filter(None, spec.split(",")):
+        if part.startswith("role:"):
+            hit = [t for t, r in role.items() if r == part[5:]]
+        elif part.startswith("0x"):
+            hit = [k for k in tr.segs if k == part]
+        else:
+            try:
+                rx = re.compile(part)
+            except re.error as e:
+                raise ValueError("bad pattern %r: %s" % (part, e))
+            hit = [k for k in tr.segs if rx.search(tr.names[k])]
+        if not hit:
+            raise BadInput("no thread matches %r" % part)
+        out.update(hit)
+    return out
+
+
+def marks_of(tr, thread, gap_ns, t0, t1, role={}):
+    out, end = [], None
+    run = lambda t: sum(s[1] - s[0] for s in tr.segs[t] if s[2] == "Running")
+    t = max(match_threads(tr, thread, role), key=run) if thread.startswith("role:") else tr.find(thread)
+    for a, b, st, *_ in tr.segs[t]:
+        if st == "Running":
+            if end is not None and a - end >= gap_ns and t0 <= a < t1:
+                out.append(a)
+            end = b
+    return out
+
+
+def stretches(tr, workers, groups, low, wake_ns, marks, bin_ns, span_ns, t0, t1):
+    """Exact sweep over the state changes. (why {row: ns}, bins [{column: ns}], ns with low workers by number of workers, uncovered ns)."""
+    ev = []
+    for t, segs in tr.segs.items():
+        w = t in workers
+        cols = [g for g, ts in groups.items() if t in ts]
+        for a, b, st, _, core in segs:
+            a, b = max(a, t0), min(b, t1)
+            if b <= a:
+                continue
+            if st == "Running":
+                keys = ["all", "on " + (core[1] if core else "core unknown")] + cols + (["running"] if w else [])
+            elif w and st in CORE:
+                full = segs[bisect.bisect_right(tr.idx[t], a) - 1]
+                keys = ["ready", "long" if st == "Preempted" or full[1] - full[0] >= wake_ns else "short"]
+            else:
+                keys = []
+            if w:
+                keys.append("covered")
+            for k in keys:
+                ev.append((a, 1, k))
+                ev.append((b, -1, k))
+    cuts = {t0, t1} | {m + i * bin_ns for m in marks for i in range(span_ns // bin_ns + 1)}
+    ev += [(c, 0, "") for c in cuts if t0 <= c <= t1]
+    ev.sort(key=lambda e: e[0])
+    now, why, byn = collections.Counter(), collections.Counter(), collections.Counter()
+    bins, last, uncovered = [collections.Counter() for _ in range(span_ns // bin_ns)], t0, 0
+    for at, d, k in ev:
+        dt = at - last
+        if dt:
+            uncovered += dt * (len(workers) - now["covered"])
+            is_low = now["running"] <= low
+            if is_low:
+                why["no core" if now["long"] else "waking" if now["short"] else "asleep"] += dt
+                byn[now["running"]] += dt
+            j = bisect.bisect_right(marks, last) - 1
+            if j >= 0 and last - marks[j] < span_ns:
+                b = bins[(last - marks[j]) // bin_ns]
+                b["ns"] += dt
+                b["low"] += dt * is_low
+                b["low no core"] += dt * (is_low and now["long"] > 0)
+                for c, v in now.items():
+                    b[c] += dt * v
+        now[k] += d
+        last = at
+    return why, bins, byn, uncovered
+
+
+def cmd_stretches(argv):
+    pos, o = options(argv, ("--workers", "--group", "--low", "--wake-us", "--mark", "--mark-gap-ms", "--marks", "--bin-ms", "--span-ms",
+                            "--window", "--pid", "--format", "--config"))
+    one = lambda k, d=None: o[k][-1] if o[k] else d
+    by_role = "role:" in " ".join(o["--workers"] + o["--group"] + o["--mark"])
+    if by_role and not one("--config"):
+        raise ValueError("role:NAME needs --config FILE")
+    if len(pos) != 1 or not o["--workers"] or (o["--mark"] and o["--marks"]) or any("=" not in g for g in o["--group"]):
+        raise ValueError("needs one INPUT, --workers SPEC, and at most one of --mark and --marks (stretches -h)")
+    path = pos[0]
+    if os.path.isdir(path):
+        path = next((p for p in (os.path.join(path, "thread-state" + e) for e in (".xml", ".tsv")) if os.path.isfile(p)), None)
+    if not path or not os.path.isfile(path):
+        raise BadInput("no thread-state export at %s" % pos[0])
+    role = {}
+    if by_role:
+        w = Waste(os.path.dirname(os.path.abspath(path)), config(one("--config")), one("--pid"), 0, False)
+        tr, role = w.tr, w.role
+    else:
+        tr = Trace(load_states(path), one("--pid"))
+    t0, t1 = (int(x) for x in one("--window").split(",")) if one("--window") else (tr.t0_common(), tr.t1)
+    low, wake, binw = int(one("--low", 2)), int(float(one("--wake-us", 100)) * 1000), int(float(one("--bin-ms", 1)) * 1e6)
+    if t1 <= t0 or binw <= 0 or low < 0:
+        raise ValueError("empty window, or a bin or a limit that is not positive")
+    workers = match_threads(tr, one("--workers"), role)
+    groups = {k: match_threads(tr, v, role) for k, v in (g.split("=", 1) for g in o["--group"])}
+    if o["--marks"]:
+        try:
+            with open(one("--marks")) as f:
+                marks = sorted(int(x) for x in f.read().split())
+        except (OSError, ValueError) as e:
+            raise BadInput("--marks %s: %s" % (one("--marks"), e))
+        marks = [m for m in marks if t0 <= m < t1]
+    else:
+        marks = marks_of(tr, one("--mark"), int(float(one("--mark-gap-ms", 2)) * 1e6), t0, t1, role) if o["--mark"] else []
+    if (o["--mark"] or o["--marks"]) and len(marks) < 2:
+        raise BadInput("%d marks in the window: no frame to fold on" % len(marks))
+    gaps = sorted(b - a for a, b in zip(marks, marks[1:]))
+    span = int(float(one("--span-ms")) * 1e6) if o["--span-ms"] else gaps[len(gaps) // 2] if gaps else 0
+    span = max(binw, span // binw * binw) if marks else 0
+    why, bins, byn, unc = stretches(tr, workers, groups, low, wake, marks, binw, span, t0, t1)
+    n, unit = (len(marks), "ms/mark") if marks else ((t1 - t0) / 1e9, "ms/s")
+    ms = lambda ns: ns / 1e6 / n
+    tsv = one("--format", "table") == "tsv"
+    print("# window %.1f ms, %d workers, %s; low = at most %d running" % ((t1 - t0) / 1e6, len(workers),
+          "%d marks, median distance %.2f ms" % (len(marks), gaps[len(gaps) // 2] / 1e6) if marks else "no marks", low))
+    print("# uncovered %.2f %% of the workers' time" % (100 * unc / ((t1 - t0) * len(workers))))
+    for k in ("no core", "waking", "asleep"):
+        print("why\t%s\t%.3f" % (k, ms(why[k])) if tsv else "low, %-8s %8.3f %s" % (k, ms(why[k]), unit))
+    print("why\ttotal\t%.3f" % ms(sum(why.values())) if tsv else "low, %-8s %8.3f %s (%s)" % ("total", ms(sum(why.values())), unit,
+          ", ".join("%d running %.3f" % (k, ms(v)) for k, v in sorted(byn.items()))))
+    if marks:
+        clusters = sorted({k for b in bins for k in b if k.startswith("on ")})
+        cols = ["running", "ready"] + list(groups) + ["all"] + clusters
+        print("\t".join(["ms after mark", "marks", "low share", "low no core"] + cols + ["blocked"]))
+        for i, b in enumerate(bins):
+            t = b["ns"] or 1
+            print("\t".join(["%.3g" % (i * binw / 1e6), "%.0f" % (b["ns"] / binw), "%.3f" % (b["low"] / t), "%.3f" % (b["low no core"] / t)] +
+                            ["%.2f" % (b[c] / t) for c in cols] + ["%.2f" % (len(workers) - (b["running"] + b["ready"]) / t)]))
+    return mpk_exit.OK
 
 
 # ---- export, recording options, per-thread counts -----------------------------------------------------------------
@@ -901,8 +1147,30 @@ def thread_counts(pid, lib):
     return out
 
 
-def cmd_threads(argv):
+def process_cpu_ticks(pid, lib):
+    """CPU time of the whole process by proc_pid_rusage (public, and it works where the per-thread counts do not), or None."""
+    import ctypes
+    b = (ctypes.c_uint64 * 12)()            # struct rusage_info_v0: uuid (2 words), user time, system time, ...
+    return b[2] + b[3] if lib.proc_pid_rusage(pid, 0, b) == 0 else None
+
+
+def timebase(lib):
+    """Nanoseconds per tick of the machine's time counter."""
+    import ctypes
+    tb = (ctypes.c_uint32 * 2)()
+    lib.mach_timebase_info(tb)
+    return tb[0] / tb[1]
+
+
+def cmd_profwin(argv):
     pos, _ = options(argv, ())
+    if len(pos) != 3:
+        raise ValueError("needs START.profraw END.profraw OUT.profraw")
+    return counts.profwin(*pos)
+
+
+def cmd_threads(argv):
+    pos, o = options(argv, ("--config", "--every", "--split", "--out", "--frame-log", "--frame-re"))
     if len(pos) != 2:
         raise ValueError("needs PID and SECONDS")
     pid, secs = int(pos[0]), float(pos[1])
@@ -911,11 +1179,23 @@ def cmd_threads(argv):
         return mpk_exit.ENVIRONMENT
     import ctypes
     lib = ctypes.CDLL(None)
+    if o:       # any option: the table per role
+        one = lambda k, d=None: o[k][-1] if o[k] else d
+        split, out = int(one("--split", 0)), one("--out")
+        every = float(one("--every", 0)) or None
+        if split < 0 or secs <= 0 or (every is not None and every <= 0):
+            raise ValueError("SECONDS, --every and --split must be positive")
+        if split and not out:
+            raise ValueError("--split needs --out DIR (the recording goes there)")
+        return counts.where(pid, secs, lib, config(one("--config")), sys.modules[__name__], every, split, out,
+                            one("--frame-log"), one("--frame-re", r"\bframe=(\d+)"))
     tb = (ctypes.c_uint32 * 2)()
     lib.mach_timebase_info(tb)
+    c0 = process_cpu_ticks(pid, lib)
     a, t0 = thread_counts(pid, lib), time.monotonic()
     time.sleep(secs)
     b, w = thread_counts(pid, lib), time.monotonic() - t0
+    c1 = process_cpu_ticks(pid, lib)
     names, out = {}, []
     for t in b:
         for l, (x, y) in enumerate(zip(a.get(t, ("", []))[1], b[t][1])):
@@ -929,6 +1209,10 @@ def cmd_threads(argv):
                 names[l] = s.value.decode() or "?"
             out.append("0x%x\t%s\t%s\t%.1f\t%.3f\t%.3f\t%.2f\t%.2f\t%.2f" % (t, b[t][0], names[l], ns / 1e6 / w, ins / 1e9 / w, cyc / 1e9 / w,
                                                                           ins / cyc, cyc / ns, nj / 1e9 / w))
+    if not out and c0 is not None and c1 is not None and (c1 - c0) * tb[0] / tb[1] >= 1e6:
+        sys.stderr.write("runkit-critpath: pid %d ran but the kernel counted nothing for its threads: this machine has no "
+                         "performance counters (a virtual machine?)\n" % pid)
+        return mpk_exit.ENVIRONMENT
     if not out:
         raise BadInput("no counts of a running thread for pid %d (gone, idle or not yours)" % pid)
     print("tid\tname\tlevel\tcpu_ms_per_s\tGinstr_per_s\tGcycles_per_s\tIPC\tGHz\tW\n" + "\n".join(out))
@@ -1108,6 +1392,68 @@ def waste_case(d, n=20):
     return p("config.toml")
 
 
+def stretch_case(d, ready):
+    """10 frames of 10 ms, 4 workers. All run in 0-2 ms; then w1 alone to 6 ms. The other three sleep in that time, or (ready) they
+    have work from 3 ms on and no core until 6 ms: the same picture for a profiler. A wake costs 20 us."""
+    st = []
+    for k in range(10):
+        t = k * 10_000_000
+        at = lambda ms: t + int(ms * 1e6)
+        st += [("kick (0x9)", at(0), at(.5), "Running", ""), ("kick (0x9)", at(.5), at(10), "Blocked", "")]
+        for i in range(1, 5):
+            n = "job %d (0x%d)" % (i, i)
+            st += [(n, at(0), at(6 if i == 1 else 2), "Running", "")]
+            if i == 1:
+                st += [(n, at(6), at(9.98), "Blocked", "")]
+            else:
+                a = 3 if ready else 5.98
+                st += [(n, at(2), at(a), "Blocked", ""), (n, at(a), at(6), "Runnable", "kick (0x9)"), (n, at(6), at(8), "Running", ""), (n, at(8), at(9.98), "Blocked", "")]
+            st += [(n, at(9.98), at(10), "Runnable", "kick (0x9)")]
+    return write_case(d, st, [])
+
+
+def selftest_stretches(t):
+    near = lambda got, want, what: check(abs(got - want) < .011, "%s: %s, wanted %s" % (what, got, want))
+
+    def check(ok, what):
+        if not ok:
+            raise AssertionError(what)
+    got = {}
+    for ready in (False, True):
+        d = os.path.join(t, "ready" if ready else "asleep")
+        stretch_case(d, ready)
+        rc, out = quiet(["stretches", d, "--workers", "^job", "--group", "kick=0x9", "--mark", "kick", "--window", "0,100000000", "--format", "tsv"])
+        check(rc == 0, out)
+        why = {l.split("\t")[1]: float(l.split("\t")[2]) for l in out.splitlines() if l.startswith("why")}
+        lines = [l.split("\t") for l in out.splitlines()]
+        h = next(i for i, l in enumerate(lines) if l[0] == "ms after mark")
+        got[ready] = why, {l[0]: dict(zip(lines[h], l)) for l in lines[h + 1:]}, out
+    # 10 frames but 9 marks: the first start has nothing before it. Low: 2-6 and 8-10 ms of each frame.
+    near(got[False][0]["no core"], 0, "nobody was ready")
+    near(got[False][0]["waking"], .04 * 10 / 9, "wakes")
+    near(got[False][0]["asleep"], 5.96 * 10 / 9, "asleep")
+    # the injected fault: ready and no core. The same threads run at every instant, and the row must change
+    near(got[True][0]["no core"], 3 * 10 / 9, "ready but not running")
+    near(got[True][0]["total"], got[False][0]["total"], "the total does not depend on why")
+    a, b = got[False][1]["4"], got[True][1]["4"]
+    check(a["running"] == b["running"] == "1.00" and a["all"] == b["all"] == "1.00", "a profiler sees one running thread in both")
+    check((a["ready"], a["blocked"], a["low no core"]) == ("0.00", "3.00", "0.000") and (b["ready"], b["blocked"], b["low no core"]) == ("3.00", "0.00", "1.000"), (a, b))
+    check("uncovered 0.00" in got[True][2], got[True][2][:300])
+    # threads by role: the entry functions on their stacks, as in `waste`
+    cfg = waste_case(os.path.join(t, "roles"))
+    rc, out = quiet(["stretches", os.path.join(t, "roles"), "--config", cfg, "--workers", "role:worker", "--low", "0", "--mark", "role:update", "--mark-gap-ms", "3"])
+    check(rc == 0 and ", 1 workers, " in out and "low, total" in out, out)
+    check(quiet(["stretches", os.path.join(t, "roles"), "--workers", "role:worker"])[0] == mpk_exit.USAGE, "a role without a config")
+    check(quiet(["stretches", os.path.join(t, "roles"), "--config", cfg, "--workers", "role:nobody"])[0] == mpk_exit.INPUT, "no such role")
+    d = os.path.join(t, "ready")
+    check(quiet(["stretches", d, "--workers", "nobody"])[0] == mpk_exit.INPUT, "no such worker")
+    check(quiet(["stretches", d])[0] == mpk_exit.USAGE, "no workers given")
+    check(quiet(["stretches", os.path.join(t, "nowhere"), "--workers", "job"])[0] == mpk_exit.INPUT, "no input")
+    check(quiet(["stretches", d, "--workers", "job", "--mark", "job 1", "--mark-gap-ms", "99"])[0] == mpk_exit.INPUT, "no marks")
+    check(quiet(["stretches", d, "--workers", "job("])[0] == mpk_exit.USAGE, "a bad pattern")
+    check(quiet(["stretches", d, "--workers", "job", "--marks", os.path.join(t, "no-marks-file")])[0] == mpk_exit.INPUT, "no marks file")
+
+
 def quiet(argv):
     """(exit code, stdout + stderr) of main."""
     import contextlib, io
@@ -1161,7 +1507,33 @@ def selftest_waste(t):
     assert rc == 3 and "system calls" in out, "an empty syscall table must stop it: %s %s" % (rc, out)
 
 
+def selftest_wakes(t):
+    d, n = os.path.join(t, "wakes"), 20
+    cfg = waste_case(d)
+    argv = ["wakes", d, "--frames", str(n), "--window", "1000,%d" % (1000 + n * 20_000_000), "--config", cfg]
+    rc, txt = quiet(argv + ["--json", d + "/out.json"])
+    assert rc == 0 and "100 wakes = 5.0 per frame" in txt, txt
+    with open(d + "/out.json") as f:
+        got = {(r["waker"], r["woken"]): (r["wakes"], r["short"], r["run_us"], r["latency_us"]) for r in json.load(f)}
+    want = {("worker", "update"): (1, 0, 1500, 1000), ("holder", "render"): (1, 1, 5, 1), ("worker", "render"): (1, 0, 8499, 1),
+            ("holder", "worker"): (1, 0, 4000, 1000)}
+    for k, x in want.items():
+        assert k in got and all(abs(a - b) < .01 for a, b in zip(got[k], x)), (k, got.get(k), x, txt)
+    assert got["timer", "update"][0] == 1 and len(got) == 5, "the wait that timed out names a thread, but nobody woke it\n" + txt
+    # fault: a program that blocks once more per frame must raise the count
+    w = Waste(d, config(cfg), None, 0, False)
+    a = sum(map(len, wakes(w, 1000, 1000 + n * 20_000_000).values()))
+    k = next(k for k in w.tr.segs if w.tr.names[k] == "holder")
+    w.tr.segs[k] = [x for s0, s1, st, by, core in w.tr.segs[k] for x in (
+        [(s0, s0 + 1000, st, by, core), (s0 + 1000, s0 + 2000, "Blocked", None, None), (s0 + 2000, s0 + 3000, "Runnable", "0x3", None), (s0 + 3000, s1, st, by, core)]
+        if st == "Running" else [(s0, s1, st, by, core)])]
+    assert sum(map(len, wakes(w, 1000, 1000 + n * 20_000_000).values())) == a + n
+    assert group("host rayon 12") == "host rayon" and group("decode-3") == "decode" and group("7") == "7"
+    assert quiet(["wakes", d])[0] == 2 and quiet(["wakes", d + "/none", "--frames", "1"])[0] == 3
+
+
 def selftest_tools(t):
+    counts.selftest(t, sys.modules[__name__])
     # the documented example config is valid, and reads the same without tomllib (Python < 3.11)
     ex = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "docs", "runkit", "critpath-waste.example.toml")
     tree = mpk_config.parse_file(ex)
@@ -1202,8 +1574,14 @@ def selftest_tools(t):
         finally:
             p.kill()
             p.wait()
-        v = out.splitlines()[-1].split("\t")
-        assert rc == 0 and float(v[4]) > 0 and .3 < float(v[7]) < 10, out
+        if rc == mpk_exit.ENVIRONMENT and "no performance counters" in out:
+            # the kernel's counts stay at 0 in a virtual machine: the refusal is the right answer there and only there
+            vm = subprocess.run(["sysctl", "-n", "kern.hv_vmm_present"], capture_output=True, text=True).stdout.strip()
+            assert vm == "1", "no cycle counts on real hardware: " + out
+            print("threads: no performance counters in this virtual machine, the refusal is checked instead of the counts")
+        else:
+            v = out.splitlines()[-1].split("\t")
+            assert rc == 0 and float(v[4]) > 0 and .3 < float(v[7]) < 10, "threads: rc=%s\n%s" % (rc, out)
         assert quiet(["threads", str(p.pid), "0.1"])[0] == 3, "a dead pid must fail"
 
 
@@ -1256,7 +1634,9 @@ def selftest():
     assert set(got) == {"worker3"} and abs(got["worker3"] - 10) < .02, got
     assert set(chain_of(loop, merge_us=0)) == set(chain_of(case_loop(os.path.join(t, "far"), 100_000))) == {"worker1", "worker2", "worker3"}
     selftest_waste(t)
+    selftest_wakes(t)
     selftest_tools(t)
+    selftest_stretches(t)
     print("selftest ok")
 
 
@@ -1278,8 +1658,11 @@ def main(argv):
     if not argv or (argv[0] in ("-h", "--help")):
         print(__doc__)
         return 0
-    cmd = {"waste": (cmd_waste, WASTE_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
-           "threads": (cmd_threads, __doc__)}.get(argv[0])
+    cmd = {"waste": (cmd_waste, WASTE_USAGE), "stretches": (cmd_stretches, STRETCHES_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
+           "threads": (cmd_threads, __doc__), "profwin": (cmd_profwin, __doc__)}.get(argv[0])
+    if argv[0] == "record":
+        import runkit_dumps
+        return runkit_dumps.record(argv[1:])
     if cmd and ("-h" in argv or "--help" in argv):
         print(cmd[1])
         return 0

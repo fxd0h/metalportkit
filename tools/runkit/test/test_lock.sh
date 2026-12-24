@@ -2,7 +2,7 @@
 # runkit-lock tests with fake stuck holders (no CPU, orphan, self-matching waiter, dead ssh) and fake busy ones that must live.
 # Everything lives in $MPK_RUNKIT_TEST_DIR (default scratch/locktest-<pid>); about 100 s.
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; L=$B/runkit-lock
-T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/locktest-$$}; mkdir -p "$T"; export RUNKIT_LOCK_REAP_S=2
+T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/locktest-$$}; mkdir -p "$T"; export MPK_RUNKIT_LOCK_REAP_S=2
 pass=0; fail=0
 ok() { if [ "$2" = 0 ]; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1"; fi; }
 eq() { [ "$2" = "$3" ]; ok "$1 (got '$2', want '$3')" $?; }
@@ -88,7 +88,10 @@ t0=$(date +%s); "$B/runkit-ssh" --timeout 4 -o ConnectTimeout=30 10.255.255.1 tr
 [ $(( $(date +%s) - t0 )) -ge 3 ]; ok "...and it was the deadline, not an argument error" $?
 
 # 10 legacy lockf holders: a stuck holder is found and killed, a WAITER is never mistaken for it
-export RUNKIT_LOCK_ALERTS=$A
+export MPK_RUNKIT_LOCK_ALERTS=$A
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import runkit_lock as L; sys.exit(L.setting("MPK_RUNKIT_LOCK_DIRS") != "/new" or L.setting("MPK_RUNKIT_LOCK_META_DIR") != "/old")' "$B/../lib" 2>/dev/null; rc=$?
+[ $rc = 1 ]; ok "settings: absent names are absent" $?
+old=RUNKIT; env MPK_RUNKIT_LOCK_DIRS=/new "${old}_LOCK_DIRS=/x" "${old}_LOCK_META_DIR=/old" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import runkit_lock as L; sys.exit(L.setting("MPK_RUNKIT_LOCK_DIRS") != "/new" or L.setting("MPK_RUNKIT_LOCK_META_DIR") != "/old")' "$B/../lib"; ok "settings: the name before the prefix still works, the new one wins" $?
 /usr/bin/lockf -k $T/k.lock sleep 2005 & lp=$!; sleep 1; /usr/bin/lockf -k $T/k.lock true & wl=$!; sleep 1
 $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 4; $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 1
 ! kill -0 $lp 2>/dev/null; ok "legacy lockf holder with a child killed" $?

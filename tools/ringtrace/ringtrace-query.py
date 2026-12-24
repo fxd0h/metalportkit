@@ -15,13 +15,16 @@
   --after EVENT[:K]      measurement window: keep only rows at or after the K-th (default 1st) record of EVENT (a
                          typed event name, or any record id, e.g. 0x2 for FRAME marks). EVENT absent: exit 4 (the
                          window never started: the run is void for this question, not "zero events")
+  --per EVENT            with --group: count and every sum are divided by the records of EVENT in the window (a typed
+                         event name or any record id, e.g. 0x2 for FRAME marks: calls and time a frame). None: exit 4
+  --hex F,F              print these integer fields in hex (code addresses kept in a u32)
   --window-s S           with --after: also drop rows more than S seconds after the window start
 
 Implicit columns: _t_ns (since the first record), _ring, _frame (the number of the first FRAME mark at or after the
 event, on any ring; -1 after the last one). Schemas come from the trace's meta lines `schema.<id>=...` that
 ringtrace::event! writes. Needs `zstd` on the PATH and numpy.
 """
-import argparse, importlib.util, math, os, re, sys
+import argparse, importlib.util, json, math, os, re, sys
 import numpy as np
 
 _here = os.path.dirname(os.path.realpath(__file__))
@@ -148,9 +151,12 @@ def main():
     ap.add_argument("--sort")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--csv", action="store_true")
+    ap.add_argument("--json", action="store_true", help="one JSON object: columns and rows (the cells as printed), or the events with --describe")
     ap.add_argument("--schema")
     ap.add_argument("--after")
     ap.add_argument("--window-s", type=float)
+    ap.add_argument("--per")
+    ap.add_argument("--hex", default="")
     a = ap.parse_args()
     sep = "," if a.csv else "\t"
 
@@ -163,6 +169,14 @@ def main():
     drops = sum(int(m.group(1)) for m in re.finditer(r"\bdrops=(\d+)", foot))
     if r is None:
         print("no records")
+        return
+    if a.json and (a.describe or not schemas):
+        ev = []
+        for sid, (name, fields) in sorted(schemas.items()):
+            cols, _, _, bad = decode(r, sid, fields)
+            ev.append({"id": "0x%x" % sid, "name": name, "events": len(next(iter(cols.values()))) if cols else int((r["id"] == sid).sum()),
+                       "incomplete": bad, "fields": ["%s:%s" % f for f in fields]})
+        print(json.dumps({"format": "ringtrace.events", "version": 1, "events": ev, "records": len(r["ts"]), "ring_drops": drops if foot else None}))
         return
     if a.describe or not schemas:
         if not schemas:
@@ -203,25 +217,39 @@ def main():
     for c in ("_t_ns", "_ring", "_frame"):
         types[c] = "i64"
 
+    for h in [x for x in a.hex.split(",") if x]:
+        if types.get(h, "f32")[0] not in "uia":
+            sys.exit("--hex: %r is not an integer field" % h)
+        types[h] = "addr"
+    if a.per and not a.group:
+        sys.exit("--per needs --group")
+
+    def record_id(what, opt):
+        byname = {n: i for i, (n, _) in schemas.items()}
+        try:
+            return byname[what] if what in byname else int(what, 0)
+        except ValueError:
+            sys.exit("%s: no event %r; have: %s" % (opt, what, ", ".join(n for n, _ in schemas.values())))
+
+    in_window = np.ones(len(r["ts"]), dtype=bool)
     m = where_mask(cols, a.where)
     if a.window_s is not None and not a.after:
         sys.exit("--window-s needs --after")
     if a.after:
         ev, _, k = a.after.partition(":")
         k = int(k) if k else 1
-        byname = {n: i for i, (n, _) in schemas.items()}
-        try:
-            wid = byname[ev] if ev in byname else int(ev, 0)
-        except ValueError:
-            sys.exit("--after: no event %r; have: %s" % (ev, ", ".join(n for n, _ in schemas.values())))
+        wid = record_id(ev, "--after")
         wts = np.sort(r["ts"][r["id"] == wid])
         if k < 1 or len(wts) < k:
             print("# --after %s: %d record(s) of it in the file, window start #%d missing: VOID" % (ev, len(wts), k), file=sys.stderr)
             sys.exit(4)
         start = wts[k - 1]
         m &= ts >= start
+        in_window &= r["ts"] >= start
         if a.window_s is not None:
-            m &= ts <= start + np.uint64(int(a.window_s * freq))
+            end = start + np.uint64(int(a.window_s * freq))
+            m &= ts <= end
+            in_window &= r["ts"] <= end
         print("# window: from %s #%d at _t_ns=%d%s" % (ev, k, int((int(start) - t0) * (1e9 / freq)),
               "" if a.window_s is None else " for %gs" % a.window_s), file=sys.stderr)
     if a.box:
@@ -240,6 +268,13 @@ def main():
         for op, f in aggs:
             if f not in cols or op not in ("min", "max", "mean", "sum", "nan"):
                 sys.exit("--agg %s:%s: op is min|max|mean|sum|nan and the field must exist" % (op, f))
+        per = 1
+        if a.per:
+            per = int((in_window & (r["id"] == record_id(a.per, "--per"))).sum())
+            if not per:
+                print("# --per %s: no record of it in the window: VOID" % a.per, file=sys.stderr)
+                sys.exit(4)
+            print("# per %s: divided by %d" % (a.per, per), file=sys.stderr)
         if nrows:
             uniq, inv, cnt = np.unique(np.rec.fromarrays([cols[g] for g in gf]), return_inverse=True, return_counts=True)
             inv = inv.ravel()
@@ -257,11 +292,18 @@ def main():
                 elif not len(fin):
                     row.append("nan")
                 else:
-                    row.append("%.9g" % {"min": fin.min, "max": fin.max, "mean": fin.mean, "sum": fin.sum}[op]())
+                    row.append("%.9g" % ({"min": fin.min, "max": fin.max, "mean": fin.mean, "sum": fin.sum}[op]() / (per if op == "sum" else 1)))
             rows.append(row)
         rows.sort(key=lambda x: -x[len(gf)])
+        if a.per:
+            for row in rows:
+                row[len(gf)] = "%.9g" % (row[len(gf)] / per)
         if a.limit:
             rows = rows[:a.limit]
+        if a.json:
+            print(json.dumps({"format": "ringtrace.query", "version": 1, "event": name, "columns": gf + ["count"] + ["%s_%s" % (op, f) for op, f in aggs], "rows": rows,
+                              "matched": nrows, "groups": len(cnt), "incomplete": bad, "ring_drops": drops if foot else None}))
+            return
         print(sep.join(gf + ["count"] + ["%s_%s" % (op, f) for op, f in aggs]))
         for row in rows:
             print(sep.join(str(x) for x in row))
@@ -282,6 +324,10 @@ def main():
             idx = idx[::-1]
     if a.limit:
         idx = idx[:a.limit]
+    if a.json:
+        print(json.dumps({"format": "ringtrace.query", "version": 1, "event": name, "columns": show, "rows": [[fmt(cols[f][i], types[f]) for f in show] for i in idx],
+                          "matched": nrows, "incomplete": bad, "ring_drops": drops if foot else None}))
+        return
     print(sep.join(show))
     for i in idx:
         print(sep.join(fmt(cols[f][i], types[f]) for f in show))

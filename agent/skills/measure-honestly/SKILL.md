@@ -5,6 +5,13 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
 
 # Measure honestly (runkit)
 
+## Before any timing: is there less work?
+`runkit-verdict work BEFORE AFTER` on two count files (or two folders, for a set of programs). The first line is the verdict; `--json` has the same
+content. ACCEPT = less work, proven, and a run only checks that nothing broke. TIME-DECIDES names the kinds that rise and the timing to make. NOT-ENOUGH-DATA
+prints the command for the missing input. POTENTIAL = the counts come from an experiment, not from a build.
+NO-LESS-WORK = work only rises: the count does not support the change, only a timing can; never drop it for that. REJECT (exit 1) = the output differs. Write "less work, counted", never "faster".
+Name what made AFTER (`--from 'build:...'` or `'experiment:...'`) and give the proof of equal output (`--compare` or `--equal`).
+
 ## Before a run
 1. Quiet machine: no build, test or copy is running. Use `runkit-heavy-wait` before a measured run, and send builds
    through `runkit-heavy` so they wait for measured runs. `runkit-contention run -- CMD` says CLEAN or CONTENDED;
@@ -13,6 +20,10 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
    every required fix, the cache must belong to the binary's key, and every environment variable must be a known,
    live switch. Never override the gate to "just see".
 3. Write down the expected result and what each outcome decides, before running.
+
+On a Mac that runs GPU jobs, keep the memory watcher running: `runkit memwatch start` (once per machine, with
+`[memwatch] roots` set), and check it with `runkit memwatch status`. A guard around one command protects only that
+command; the watcher also covers a job started by plain ssh. It stops only what is under its roots.
 
 ## Noise
 - Run the unchanged program N times (N >= 3, more if it is cheap) and keep the spread. A difference smaller than
@@ -44,3 +55,7 @@ description: Use before and after any benchmark, A/B comparison, speed claim or 
   process group (`runkit-heavy --timeout`), and long jobs run under `runkit-guard`.
 - Mistake: numbers quoted without where they came from. Rule: provenance with every number: live, bench,
   replay or estimate, and n.
+
+## With the MCP server
+With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is_build_fresh`, `check_switches`, then `run_job`
+(`job_for: timing`) and `check_job`; judge with `did_output_change`, `did_speed_change` or `read_experiment`. The commands above are the same tools by hand.

@@ -3,7 +3,7 @@
 // their entries or root pointers name, every texture a heap entry names, with all its levels and slices, the samplers),
 // copied on the GPU timeline right BEFORE the dispatch, and the same buffers and writable textures right AFTER it.
 // The replayer (dcap-replay.m) loads a bundle, runs the pipeline again and compares with the captured outputs.
-// Header only, Objective-C with ARC. Generic: no project names, paths or hashes; the caller passes them.
+// Header only (this file and static-samplers.h), Objective-C with ARC. Generic: no project names, paths or hashes; the caller passes them.
 //
 // Binding model assumed (MSC default): buffer 0 = resource heap (24-byte entries {gpu address, texture resource id,
 // metadata}), buffer 1 = sampler heap (entries {sampler resource id, 0, lod bias}), buffer 2 = top-level argument buffer
@@ -13,11 +13,16 @@
 //   dcap_init(spec, out_dir, cap_mb)            once, before resources are made; spec grammar: README.md
 //   dcap_note_object(obj)                      for every buffer/texture handed out (only when dcap_armed_v)
 //   dcap_note_sampler(rid, fields[13])         for every sampler state (only when dcap_armed_v)
+//   dcap_note_source(handle, id)  the source program of the pipeline (goes into the manifest; a replay checks candidates by it)
 //   dcap_note_pipeline(handle, dxil, len, ir)  for every compute pipeline (only when dcap_armed_v)
+//   dcap_note_static_samplers(handle, offset, count)   where the program's table of static samplers is named in the top-level
+//                                              arguments; not needed when `ir` is a converter's file (its reflection says it)
 //   dcap_forget(handle)                        when a pipeline handle is released
 //   dcap_present()                             once per presented frame
 //   DcapJob *j = dcap_match(pipeline handle)   per dispatch, only when dcap_armed_v; nil = not this one
-//   with no encoder open: dcap_before(j, ...), encode the dispatch in its own encoder, end it, dcap_after(j, ...)
+//   with no encoder open: dcap_before4(j, ...), encode the dispatch in its own encoder, end it, dcap_after4(j, ...)
+// Metal 4 only (MTL4CommandBuffer, argument tables, residency sets). dcap_before / dcap_after, the Metal 3 calls,
+// capture nothing: they print that the dispatch is not captured and write failed.txt.
 // Off cost: the caller tests one int (dcap_armed_v) per dispatch.
 #pragma once
 #import <Foundation/Foundation.h>
@@ -31,6 +36,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "static-samplers.h"
 
 #define DCAP_MAX_GROUPS 16
 #define DCAP_MAX_TOKENS 512
@@ -55,6 +61,7 @@ static long long dcap_cap_bytes;
 static _Atomic long dcap_frame_v;
 static _Atomic int dcap_pending, dcap_written;
 static os_unfair_lock dcap_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber *, NSString *> *dcap_sources;     // pipeline handle -> the backend's name of the program it was made from
 static NSMutableDictionary<NSNumber *, NSDictionary *> *dcap_pipes;   // pipeline handle -> {group, fnv, dxil, ir}
 static NSMapTable<NSNumber *, id<MTLTexture>> *dcap_textures;          // resource id -> texture (weak)
 static NSMapTable<NSNumber *, id<MTLBuffer>> *dcap_buffers;            // gpu address -> buffer (weak)
@@ -113,7 +120,7 @@ static int dcap_init(const char *spec, const char *dir, long long cap_mb)
     if (!dcap_ngroups) return 0;
     snprintf(dcap_dir, sizeof dcap_dir, "%s", dir && *dir ? dir : ".");
     dcap_cap_bytes = (cap_mb > 0 ? cap_mb : 24576) << 20;
-    dcap_pipes = [NSMutableDictionary new];
+    dcap_pipes = [NSMutableDictionary new]; dcap_sources = [NSMutableDictionary new];
     dcap_textures = [NSMapTable strongToWeakObjectsMapTable];
     dcap_buffers = [NSMapTable strongToWeakObjectsMapTable];
     dcap_samplers = [NSMutableDictionary new];
@@ -190,16 +197,36 @@ static void dcap_note_pipeline_ex(uint64_t handle, const void *dxil, size_t len,
 }
 
 // For a program that has no DXIL (tests, other front ends): `key` stands for the DXIL in the group match.
+// Which program of the source a pipeline was made from (a hash of the program's own bytes, say). The hash of the converted code changes with every version
+// of the translator, and a label can name a whole family; this is what a replay holds a candidate against.
+static void dcap_note_source(uint64_t handle, const char *source)
+{
+    if (!dcap_armed_v || !handle || !source || !*source) return;
+    NSString *s = [NSString stringWithUTF8String:source];
+    os_unfair_lock_lock(&dcap_lock);
+    dcap_sources[@(handle)] = s;
+    os_unfair_lock_unlock(&dcap_lock);
+}
 static void dcap_note_pipeline(uint64_t handle, const void *dxil, size_t len, NSString *ir)
 {
     dcap_note_pipeline_ex(handle, dxil, len, ir, nil);
+}
+
+static NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *dcap_statics;   // pipeline handle -> offset, count
+static void dcap_note_static_samplers(uint64_t handle, long offset, long count)
+{
+    if (!dcap_armed_v || !handle || count <= 0) return;
+    os_unfair_lock_lock(&dcap_lock);
+    if (!dcap_statics) dcap_statics = [NSMutableDictionary new];
+    dcap_statics[@(handle)] = @[@(offset), @(count)];
+    os_unfair_lock_unlock(&dcap_lock);
 }
 
 static void dcap_forget(uint64_t handle)
 {
     if (!dcap_armed_v) return;
     os_unfair_lock_lock(&dcap_lock);
-    [dcap_pipes removeObjectForKey:@(handle)];
+    [dcap_pipes removeObjectForKey:@(handle)]; [dcap_sources removeObjectForKey:@(handle)];
     os_unfair_lock_unlock(&dcap_lock);
 }
 
@@ -271,9 +298,10 @@ static NSUInteger dcap_slices(id<MTLTexture> t)
 @property(strong) NSMutableArray<DcapBuf *> *bufs;
 @property(strong) NSMutableArray<DcapTex *> *texs;
 @property(strong) NSMutableDictionary *samplers, *unmapped;
-@property NSInteger heap_index, sampler_index;
+@property NSInteger heap_index, sampler_index, static_at, static_n;
 @property uint64_t stage_bytes;
 @property double t0;
+@property(strong) id staging;              // Metal 4: the residency set of the copies
 @end
 @implementation DcapJob
 @end
@@ -297,7 +325,14 @@ static DcapJob *dcap_match(uint64_t pipeline)
     j.label = [NSString stringWithUTF8String:G->label];
     j.fnv = d[@"fnv"]; j.dxil = d[@"dxil"]; j.ir = d[@"ir"]; j.entry = d[@"entry"];
     j.pipeline = pipeline;
-    j.heap_index = j.sampler_index = -1;
+    j.heap_index = j.sampler_index = j.static_at = -1;
+    os_unfair_lock_lock(&dcap_lock);
+    NSArray<NSNumber *> *st = dcap_statics[@(pipeline)];
+    os_unfair_lock_unlock(&dcap_lock);
+    long sa = -1, sn = 0;
+    if (st) { sa = st[0].longValue; sn = st[1].longValue; }
+    else if (j.ir.length && ![j.ir hasSuffix:@".metal"]) dcap_static_layout([NSData dataWithContentsOfFile:j.ir], &sa, &sn);
+    j.static_at = sa; j.static_n = sn;
     j.t0 = dcap_now();
     atomic_fetch_add(&dcap_pending, 1);
     fprintf(stderr, "dcap: capturing %s dispatch %ld (pipeline fnv %s) at present %ld\n", G->label, n, j.fnv.UTF8String, j.frame);
@@ -359,16 +394,13 @@ static NSInteger dcap_add_tex(DcapJob *j, NSMutableDictionary *index, NSMutableD
 
 static id<MTLBuffer> dcap_stage(id<MTLDevice> dev, uint64_t n) { return [dev newBufferWithLength:n ? n : 16 options:MTLResourceStorageModeShared]; }
 
-// Encodes the BEFORE copies. No encoder of `cb` may be open; `fence` (may be nil) orders it after earlier encoders and
-// the dispatch's encoder after it. groups: NULL for an indirect dispatch (ind_buf, ind_off: the arguments the encoder
-// reads, records of ind_stride bytes, MTLDispatchThreadgroupsIndirectArguments first). universe: allocations to look
-// addresses up in (the residency set's), in addition to the buffers dcap_note_object saw.
-static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence, id<MTLBuffer> heap, id<MTLBuffer> samplers,
-                        const void *tlab, size_t tlab_len, const uint32_t *groups, const uint32_t threads[3],
-                        id<MTLBuffer> ind_buf, uint64_t ind_off, uint64_t ind_stride, uint64_t ind_records,
-                        NSArray<id<MTLAllocation>> *universe)
+// Gathers what the dispatch can read. groups: NULL for an indirect dispatch (records of ind_stride bytes,
+// MTLDispatchThreadgroupsIndirectArguments first). universe: allocations to look addresses up in (the residency
+// sets'), in addition to the buffers dcap_note_object saw.
+static void dcap_collect(DcapJob *j, id<MTLBuffer> heap, id<MTLBuffer> samplers, const void *tlab, size_t tlab_len,
+                         const uint32_t *groups, const uint32_t threads[3], uint64_t ind_stride, uint64_t ind_records,
+                         NSArray<id<MTLAllocation>> *universe)
 {
-    id<MTLDevice> dev = cb.device;
     j.bufs = [NSMutableArray new];
     j.texs = [NSMutableArray new];
     j.samplers = [NSMutableDictionary new];
@@ -394,7 +426,7 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
     qsort(r, (size_t)nr, sizeof *r, dcap_range_cmp);
 
     NSMutableDictionary *bindex = [NSMutableDictionary new], *tindex = [NSMutableDictionary new];
-    long un_f0 = 0, un_f1 = 0, tlab_ptrs = 0;
+    long un_f0 = 0, un_f1 = 0;
     NSMutableArray *un_ex = [NSMutableArray new];
     if (heap) j.heap_index = dcap_add_buf(j, bindex, heap, @"resource-heap");
     if (samplers) j.sampler_index = dcap_add_buf(j, bindex, samplers, @"sampler-heap");
@@ -402,7 +434,7 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
     for (size_t o = 0; o + 8 <= tlab_len; o += 8) {
         uint64_t v; memcpy(&v, (const uint8_t *)tlab + o, 8);
         long i = v ? dcap_find(r, nr, v) : -1;
-        if (i >= 0) { dcap_add_buf(j, bindex, r[i].b, @"root"); tlab_ptrs++; }
+        if (i >= 0) { dcap_add_buf(j, bindex, r[i].b, @"root"); }
     }
     // Resource heap entries: f0 buffer address, f1 texture (or texture buffer) id.
     if (heap) {
@@ -419,7 +451,6 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
             if (f1) {
                 id<MTLTexture> t = [tex_known objectForKey:@(f1)];
                 if (t) dcap_add_tex(j, tindex, bindex, t);
-                else if (smp_known[@(f1)]) j.samplers[@(f1)] = smp_known[@(f1)];
                 else { un_f1++; if (un_ex.count < 8) [un_ex addObject:[NSString stringWithFormat:@"heap[%llu].f1=0x%llx", k, f1]]; }
             }
         }
@@ -468,8 +499,22 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
             }
         }
     }
+    // The static samplers: a table behind a root pointer, in no heap. A sampler that the caller never described is counted and named.
+    long un_st = 0;
+    if (j.static_at >= 0 && (size_t)j.static_at + 8 <= tlab_len) {
+        uint64_t v; memcpy(&v, (const uint8_t *)tlab + j.static_at, 8);
+        long i = v ? dcap_find(r, nr, v) : -1;
+        const uint8_t *t = i >= 0 && r[i].b.storageMode != MTLStorageModePrivate ? (const uint8_t *)r[i].b.contents + (v - r[i].gpu) : NULL;
+        if (!t || r[i].gpu + r[i].len - v < 24ull * (uint64_t)j.static_n) { un_st = j.static_n; [un_ex addObject:[NSString stringWithFormat:@"root+%ld=0x%llx (static samplers)", (long)j.static_at, v]]; }
+        else for (long k = 0; k < j.static_n; k++) {
+            uint64_t s; memcpy(&s, t + 24 * k, 8);
+            if (smp_known[@(s)]) j.samplers[@(s)] = smp_known[@(s)];
+            else { un_st++; [un_ex addObject:[NSString stringWithFormat:@"static sampler %ld=0x%llx", k, s]]; }
+        }
+        if (un_st) fprintf(stderr, "dcap: %s: %ld of %ld static samplers are not described: the replay will need the program's root signature\n", j.label.UTF8String, un_st, (long)j.static_n);
+    }
     free(r);
-    j.unmapped = [@{ @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"root_pointers": @(tlab_ptrs), @"data_buffers": @(data_bufs),
+    j.unmapped = [@{ @"static_samplers": @(un_st), @"heap_f0": @(un_f0), @"heap_f1": @(un_f1), @"sampler_heap": @(un_s), @"data_buffers": @(data_bufs),
                      @"examples": un_ex } mutableCopy];
 
     // Staging: sizes first, against the cap (before + after).
@@ -502,10 +547,12 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
     if ((long long)bytes > dcap_cap_bytes) {
         j.failed = [NSString stringWithFormat:@"staging %llu MiB > cap %lld MiB (raise the cap)", bytes >> 20, dcap_cap_bytes >> 20];
         fprintf(stderr, "dcap: %s dispatch %ld NOT captured: %s\n", j.label.UTF8String, j.nth, j.failed.UTF8String);
-        return;
     }
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (fence) [blit waitForFence:fence];
+}
+
+// `blit`: a Metal 4 compute encoder.
+static void dcap_copy_before(DcapJob *j, id<MTLDevice> dev, id blit, id<MTLBuffer> ind_buf, uint64_t ind_off)
+{
     for (DcapBuf *b in j.bufs) {
         b.before = [NSMutableArray new];
         for (uint64_t o = 0; o < b.length; o += DCAP_STAGE_CHUNK) {
@@ -527,13 +574,11 @@ static void dcap_before(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence,
                        sourceSize:MTLSizeMake(s.w, s.h, s.d) toBuffer:s.before destinationOffset:0
            destinationBytesPerRow:s.bpr destinationBytesPerImage:s.bpi options:opt];
         }
-    if (j.indirect && ind_buf && ind_records) {
-        uint64_t n = ind_stride * (ind_records - 1) + 12;
+    if (j.indirect && ind_buf && j.ind_records) {
+        uint64_t n = j.ind_stride * (j.ind_records - 1) + 12;
         j.ind_stage = dcap_stage(dev, n);
         [blit copyFromBuffer:ind_buf sourceOffset:ind_off toBuffer:j.ind_stage destinationOffset:0 size:n];
     }
-    if (fence) [blit updateFence:fence];
-    [blit endEncoding];
 }
 
 // ---- writing ----
@@ -581,6 +626,10 @@ static void dcap_write(DcapJob *j, NSString *dir)
     m[@"format"] = @"dcap"; m[@"version"] = @1;
     m[@"label"] = j.label; m[@"nth"] = @(j.nth); m[@"present"] = @(j.frame); m[@"fnv"] = j.fnv;
     NSMutableDictionary *pipe = [@{ @"handle": [NSString stringWithFormat:@"0x%llx", j.pipeline], @"entry": j.entry ?: @"" } mutableCopy];
+    os_unfair_lock_lock(&dcap_lock);
+    NSString *source = dcap_sources[@(j.pipeline)];
+    os_unfair_lock_unlock(&dcap_lock);
+    if (source) pipe[@"source"] = source;
     if (j.dxil.length) { [j.dxil writeToFile:[dir stringByAppendingPathComponent:@"pipeline.dxil"] atomically:NO]; pipe[@"dxil"] = @"pipeline.dxil"; }
     if (j.ir.length) {
         NSString *ext = [j.ir hasSuffix:@".metal"] ? @"pipeline.metal" : @"pipeline.ir";
@@ -602,6 +651,7 @@ static void dcap_write(DcapJob *j, NSString *dir)
         disp[@"groups"] = g;
         disp[@"indirect"] = @YES;
     } else disp[@"groups"] = @[@[@(j.gx), @(j.gy), @(j.gz)]];
+    if (j.static_at >= 0) disp[@"static_samplers"] = @{ @"root": @(j.static_at), @"count": @(j.static_n) };
     m[@"dispatch"] = disp;
 
     static uint8_t zero[DCAP_ZERO_CHUNK];
@@ -694,8 +744,8 @@ static void dcap_write(DcapJob *j, NSString *dir)
             (unsigned long)j.samplers.count, [j.unmapped[@"heap_f0"] longValue], [j.unmapped[@"heap_f1"] longValue]);
 }
 
-// Encodes the AFTER copies (no encoder open) and, when `cb` completes, writes the bundle on a background queue.
-static void dcap_after(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence)
+// The bundle's directory, made now. nil: the capture had failed, which is now written there.
+static NSString *dcap_open_dir(DcapJob *j)
 {
     NSString *dir = [NSString stringWithFormat:@"%s/%@-%ld", dcap_dir, j.label, j.nth];
     if ([[NSFileManager defaultManager] fileExistsAtPath:dir]) dir = [dir stringByAppendingFormat:@"-%d", getpid()];
@@ -703,11 +753,14 @@ static void dcap_after(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence)
     if (j.failed) {
         [[j.failed stringByAppendingString:@"\n"] writeToFile:[dir stringByAppendingPathComponent:@"failed.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
         atomic_fetch_sub(&dcap_pending, 1);
-        return;
+        fprintf(stderr, "dcap: %s dispatch %ld NOT captured: %s\n", j.label.UTF8String, j.nth, j.failed.UTF8String);
+        return nil;
     }
-    id<MTLDevice> dev = cb.device;
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (fence) [blit waitForFence:fence];
+    return dir;
+}
+
+static void dcap_copy_after(DcapJob *j, id<MTLDevice> dev, id blit)
+{
     for (DcapBuf *b in j.bufs) {
         b.after = [NSMutableArray new];
         for (uint64_t o = 0; o < b.length; o += DCAP_STAGE_CHUNK) {
@@ -730,14 +783,14 @@ static void dcap_after(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence)
            destinationBytesPerRow:s.bpr destinationBytesPerImage:s.bpi options:opt];
         }
     }
-    if (fence) [blit updateFence:fence];
-    [blit endEncoding];
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        MTLCommandBufferStatus st = done.status;
-        NSString *err = done.error.localizedDescription;
+}
+
+// The GPU work of the capture is over: write the bundle on a background queue.
+static void dcap_finish(DcapJob *j, NSString *dir, BOOL failed, NSString *err)
+{
         dispatch_async(dcap_q, ^{
             @autoreleasepool {
-                if (st == MTLCommandBufferStatusError) {
+                if (failed) {
                     [[NSString stringWithFormat:@"command buffer error: %@\n", err] writeToFile:[dir stringByAppendingPathComponent:@"failed.txt"]
                                                                                        atomically:NO encoding:NSUTF8StringEncoding error:nil];
                     fprintf(stderr, "dcap: %s NOT written: command buffer error\n", dir.UTF8String);
@@ -767,6 +820,101 @@ static void dcap_after(DcapJob *j, id<MTLCommandBuffer> cb, id<MTLFence> fence)
                 atomic_fetch_sub(&dcap_pending, 1);
             }
         });
+}
+
+// ---- Metal 3: not captured ----
+// A caller that submits on a Metal 3 queue still compiles; it is told so instead of getting a bundle without a word.
+static void dcap_before(DcapJob *j, ...)
+{
+    if (!j) return;
+    j.failed = @"the program submits on a Metal 3 queue (dcap_before); dcap captures Metal 4 only (dcap_before4 / dcap_after4)";
+    dcap_open_dir(j);       // writes failed.txt and prints the line
+}
+
+static void dcap_after(DcapJob *j, ...) { (void)j; }
+
+// ---- Metal 4 ----
+// The caller binds by address (argument table) and keeps what a dispatch reads resident through residency sets, so the
+// calls take addresses and those sets. The heaps must start their buffers, as the replayer binds them at offset 0.
+// Metal 4 tracks no hazards: each copy encoder waits for the work before it and holds back the dispatches after it.
+// The staging buffers get a residency set of their own, attached to `cb`.
+static id<MTLBuffer> dcap_buffer_at(NSArray *universe, uint64_t gpu, uint64_t *off)
+{
+    for (id a in universe) {
+        if (![a conformsToProtocol:@protocol(MTLBuffer)]) continue;
+        id<MTLBuffer> b = a;
+        if (gpu >= b.gpuAddress && gpu < b.gpuAddress + b.length) { if (off) *off = gpu - b.gpuAddress; return b; }
+    }
+    return nil;
+}
+
+API_AVAILABLE(macos(26.0))
+static id<MTL4ComputeCommandEncoder> dcap_encoder4(id<MTL4CommandBuffer> cb)
+{
+    id<MTL4ComputeCommandEncoder> c = [cb computeCommandEncoder];
+    [c barrierAfterQueueStages:MTLStageDispatch | MTLStageBlit beforeStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    return c;
+}
+
+API_AVAILABLE(macos(26.0))
+static void dcap_end4(id<MTL4ComputeCommandEncoder> c)
+{
+    [c barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+    [c endEncoding];
+}
+
+// Call with no encoder open. groups: NULL for an indirect dispatch (ind_gpu: the address of its first record).
+API_AVAILABLE(macos(26.0))
+static void dcap_before4(DcapJob *j, id<MTL4CommandBuffer> cb, uint64_t heap_gpu, uint64_t samplers_gpu, const void *tlab,
+                         size_t tlab_len, const uint32_t *groups, const uint32_t threads[3], uint64_t ind_gpu,
+                         uint64_t ind_stride, uint64_t ind_records, NSArray<id<MTLResidencySet>> *sets)
+{
+    NSMutableArray<id<MTLAllocation>> *universe = [NSMutableArray new];
+    for (id<MTLResidencySet> rs in sets) [universe addObjectsFromArray:rs.allAllocations];
+    os_unfair_lock_lock(&dcap_lock);
+    for (id<MTLBuffer> b in dcap_buffers.objectEnumerator) if (b) [universe addObject:b];
+    os_unfair_lock_unlock(&dcap_lock);
+    uint64_t ho = 0, so = 0, io = 0;
+    id<MTLBuffer> heap = heap_gpu ? dcap_buffer_at(universe, heap_gpu, &ho) : nil;
+    id<MTLBuffer> samplers = samplers_gpu ? dcap_buffer_at(universe, samplers_gpu, &so) : nil;
+    id<MTLBuffer> ind = !groups && ind_gpu ? dcap_buffer_at(universe, ind_gpu, &io) : nil;
+    dcap_collect(j, heap, samplers, tlab, tlab_len, groups, threads, ind_stride, ind_records, universe);
+    if ((heap_gpu && (!heap || ho)) || (samplers_gpu && (!samplers || so)))
+        j.failed = @"a heap address is not the start of a known buffer";
+    else if (!groups && !ind)
+        j.failed = @"the indirect arguments are in no known buffer";
+    if (j.failed) return;
+    NSError *e = nil;
+    MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
+    id<MTLResidencySet> staging = [cb.device newResidencySetWithDescriptor:rd error:&e];
+    if (!staging) { j.failed = @"no residency set for the copies"; return; }
+    j.staging = staging;
+    id<MTL4ComputeCommandEncoder> c = dcap_encoder4(cb);
+    dcap_copy_before(j, cb.device, c, ind, io);
+    dcap_end4(c);
+    for (DcapBuf *b in j.bufs) for (id<MTLBuffer> x in b.before) [staging addAllocation:x];
+    for (DcapTex *x in j.texs) for (DcapSub *u in x.subs) if (u.before) [staging addAllocation:u.before];
+    if (j.ind_stage) [staging addAllocation:j.ind_stage];
+    [staging commit];
+    [cb useResidencySet:staging];
+}
+
+// Call with no encoder open, then commit `cb` with `options`: the bundle is written when its feedback arrives.
+API_AVAILABLE(macos(26.0))
+static void dcap_after4(DcapJob *j, id<MTL4CommandBuffer> cb, MTL4CommitOptions *options)
+{
+    NSString *dir = dcap_open_dir(j);
+    if (!dir) return;
+    id<MTL4ComputeCommandEncoder> c = dcap_encoder4(cb);
+    dcap_copy_after(j, cb.device, c);
+    dcap_end4(c);
+    id<MTLResidencySet> staging = j.staging;
+    for (DcapBuf *b in j.bufs) for (id<MTLBuffer> x in b.after) [staging addAllocation:x];
+    for (DcapTex *x in j.texs) for (DcapSub *u in x.subs) if (u.after) [staging addAllocation:u.after];
+    [staging commit];
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        dcap_finish(j, dir, f.error != nil, f.error.localizedDescription);
+        (void)staging;      // alive until the GPU is done with it
     }];
 }
 

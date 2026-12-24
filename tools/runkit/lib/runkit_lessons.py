@@ -212,8 +212,11 @@ def limiter_label(cpu_ms, gpu_ms, interval_ms, host_cap_fps=None, title_cap_fps=
 
 def cmd_verdict(argv):
     import argparse
-    p = argparse.ArgumentParser(prog="runkit-verdict", description="black PLANE=FRAC.. --expect N | limiter --cpu-ms --gpu-ms --interval-ms [--host-cap FPS] [--title-cap FPS]")
-    sub = p.add_subparsers(dest="c", required=True)
+    if argv[:1] == ["work"]:
+        import runkit_work
+        return runkit_work.cmd_work(argv[1:])
+    p = argparse.ArgumentParser(prog="runkit-verdict", description="work BEFORE AFTER: what a fix is worth from counted work (work -h) | black PLANE=FRAC.. --expect N | limiter --cpu-ms --gpu-ms --interval-ms [--host-cap FPS] [--title-cap FPS]")
+    sub = p.add_subparsers(dest="c", required=True); sub.add_parser("work", help="what a fix is worth from counted work, before any timing")
     b = sub.add_parser("black"); b.add_argument("plane", nargs="+"); b.add_argument("--expect", type=int, required=True)
     l = sub.add_parser("limiter")
     for n in ("cpu-ms", "gpu-ms", "interval-ms"): l.add_argument("--" + n, type=float, required=True)

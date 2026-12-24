@@ -6,6 +6,7 @@
   runkit-gpucap inspect X.gputrace --out DIR [--target NAME=SPEC ...] [--no-auto-targets] [--attachments none|last]
                         [--no-call-detail] [--timeout S]
   runkit-gpucap run     (capture options) --dir DIR (inspect options)      capture to DIR/frame.gputrace, then inspect into DIR
+  runkit-gpucap profile X.gputrace --out DIR [--gpu-state default|low|medium|high] [--timeout S]
 
 capture  The target must have been started with MTL_CAPTURE_ENABLED=1 (gpucapture(1)). The process is the one
          `gpucapture list` shows whose name matches --name (the busiest on the GPU if several), or the one whose
@@ -31,6 +32,12 @@ inspect  Walks the trace with gpudebug(1) (one session, batched commands): every
          --attachments last also fetches every attachment texture at the last encoder that wrote it (DIR/attachments/).
          Textures come out as PNG (what gpudebug's fetch writes); depth as greyscale PNG.
          Never replay a capture holding a command buffer that did not finish on the device: the replay runs it again.
+profile  Per-shader figures of the Apple compiler and GPU profiler, through gpudebug (M3 or newer): DIR/shaders.tsv, one
+         row per shader and costliest first (function, pipeline, stage, cost_pct, invocations, instructions, temp and
+         uniform registers, spilled_bytes, then every other figure gpudebug gives, under its own name), and
+         DIR/profile.json. Uses the profile embedded in the trace; with none, or with --gpu-state, it collects one, which
+         REPLAYS the capture on the GPU (the warning above applies, and do not do it beside a timing run).
+         cost_pct is gpudebug's share of the profile per shader: the sum need not be 100 (blits are not shaders).
 Exit: 0 done, 1 failure, 2 usage, 3 the capture was refused or got nothing."""
 import argparse, json, os, re, subprocess, sys, time
 
@@ -184,9 +191,10 @@ PROMPT = re.compile(r"gpudebug(?: [^\n]*?)?> ")
 
 
 class Session:
-    def __init__(self, trace, timeout):
-        p = subprocess.run([GPUDEBUG, "-q", "--json", "-t", trace, "--timeout", "1800", "-c", "status"],
-                           capture_output=True, text=True, timeout=timeout)
+    def __init__(self, trace, timeout, outdir=None):
+        # outdir: where gpudebug puts what it saves unasked (its own default is a temporary directory)
+        p = subprocess.run([GPUDEBUG, "-q", "--json", "-t", trace, "--timeout", "1800"] + (["-o", outdir] if outdir else [])
+                           + ["-c", "status"], capture_output=True, text=True, timeout=timeout)
         m = re.search(r"Session (\d+) created", p.stdout + p.stderr)
         if not m:
             raise SystemExit(f"runkit-gpucap: gpudebug opened no session:\n{(p.stdout + p.stderr)[:3000]}")
@@ -569,6 +577,80 @@ def inspect(a, trace=None):
     return 1 if bad or not encoders else 0
 
 
+# ---------------------------------------------------------------------------------------------------------- profile
+# column of shaders.tsv <- key of `gpudebug info` on a performance/shaders node
+SHADER_COLUMNS = (("stage", "Stage"), ("instructions", "Instructions"), ("temp_registers", "Temp registers"),
+                  ("uniform_registers", "Uniform registers"), ("spilled_bytes", "Spilled bytes"))
+
+
+def shader_rows(listing, infos):
+    """The `list --all` of /performance/shaders (columns: function, pipeline, cost, invocations) plus one `info` answer
+    per shader -> rows, costliest first. An absent figure stays empty, never 0."""
+    rows = []
+    for child, info in zip(listing.get("children", []), infos):
+        v = [x.get("value") if isinstance(x, dict) else None for x in child.get("values", [])] + [None] * 4
+        m = re.match(r'(@\w+)\s+"?(.*?)"?$', str(v[1] or ""))
+        row = {"shader": child["name"], "function": v[0] or "", "pipeline": m.group(1) if m else (v[1] or ""),
+               "pipeline_label": m.group(2) if m else "", "cost_pct": v[2] if isinstance(v[2], (int, float)) else None,
+               "invocations": v[3] if v[3] is not None else info.get("Invocations", "")}
+        for col, key in SHADER_COLUMNS:
+            row[col] = info.get(key, "")
+        used = {k for _, k in SHADER_COLUMNS} | {"Cost", "Invocations", "error"}
+        row["other"] = {k: x for k, x in info.items() if k not in used}
+        if "error" in info:
+            row["error"] = info["error"]
+        rows.append(row)
+    return sorted(rows, key=lambda r: -(r["cost_pct"] if r["cost_pct"] is not None else -1.0))
+
+
+def shaders_tsv(rows):
+    fixed = ["shader", "function", "pipeline", "pipeline_label", "stage", "cost_pct", "invocations", "instructions",
+             "temp_registers", "uniform_registers", "spilled_bytes"]
+    other = sorted({k for r in rows for k in r["other"]})
+    cell = lambda x: "" if x is None else re.sub(r"[\t\r\n]+", " ", "%.4f" % x if isinstance(x, float) else str(x))  # noqa: E731
+    out = ["\t".join(fixed + other)]
+    for r in rows:
+        out.append("\t".join([cell(r[k]) for k in fixed] + [cell(r["other"].get(k)) for k in other]))
+    return "\n".join(out) + "\n"
+
+
+def profile(a):
+    trace, out = os.path.abspath(a.trace), os.path.abspath(a.out)
+    os.makedirs(out, exist_ok=True)
+    sess = Session(trace, a.timeout, outdir=out)
+    try:
+        state = sess.batch(["profile"])[0]
+        how = "already loaded"
+        if a.gpu_state or state.get("state") != "loaded":
+            if state.get("sessions") and not a.gpu_state:
+                how, cmd = "embedded in the trace", "profile load"
+            else:
+                how, cmd = "collected by replaying the capture", "profile run" + (" --gpu-state " + a.gpu_state if a.gpu_state else "")
+            say(f"{cmd} ...")
+            answer = sess.batch([cmd])[0]
+        else:
+            answer = state
+        listing = sess.batch(["go /performance/shaders", "list --all"])[1]
+        names = [c["name"] for c in listing.get("children", [])]
+        if not names:
+            say(f"no per-shader profile ({how}): {answer.get('error') or answer} / {listing.get('error', 'empty list')}")
+            return 3
+        infos = sess.batch(["go /performance/shaders"] + [f"info {n}" for n in names], chunk=len(names) + 1)[1:]
+    finally:
+        sess.close()
+    rows = shader_rows(listing, infos)
+    with open(os.path.join(out, "shaders.tsv"), "w") as f:
+        f.write(shaders_tsv(rows))
+    with open(os.path.join(out, "profile.json"), "w") as f:
+        json.dump({"trace": trace, "profile": how, "gpu_state": a.gpu_state, "shaders": rows}, f, indent=1)
+    total = sum(r["cost_pct"] or 0 for r in rows)
+    spilled = [r for r in rows if str(r["spilled_bytes"]) not in ("", "0")]
+    bad = [r for r in rows if "error" in r]
+    say(f"profile {how}: shaders={len(rows)} cost_pct_sum={total:.1f} with_spill={len(spilled)} without_figures={len(bad)}"
+        f" -> {os.path.join(out, 'shaders.tsv')}")
+    return 1 if bad else 0
+
+
 # ---------------------------------------------------------------------------------------------------------- main
 def cap_args(p):
     p.add_argument("--pid", type=int)
@@ -598,6 +680,9 @@ def main(argv=None):
     c = sub.add_parser("capture"); cap_args(c); c.add_argument("--out", required=True)
     i = sub.add_parser("inspect"); i.add_argument("trace"); i.add_argument("--out", required=True); insp_args(i)
     r = sub.add_parser("run"); cap_args(r); insp_args(r); r.add_argument("--dir", required=True)
+    q = sub.add_parser("profile"); q.add_argument("trace"); q.add_argument("--out", required=True)
+    q.add_argument("--gpu-state", choices=("default", "low", "medium", "high"))
+    q.add_argument("--timeout", type=float, default=3600, help="per gpudebug call, seconds")
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
@@ -611,6 +696,8 @@ def main(argv=None):
         return capture(a)
     if a.cmd == "inspect":
         return inspect(a)
+    if a.cmd == "profile":
+        return profile(a)
     a.out = os.path.join(a.dir, "frame.gputrace")
     rc = capture(a)
     if rc:

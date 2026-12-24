@@ -17,6 +17,18 @@ use std::time::{Duration, Instant};
 
 const BLOCK_MAGIC: u32 = 0x4b425452; // "RTBK"
 
+/// SIGTERM / SIGINT: finish like a closed run (drain, footer, flush) instead of dying with buffered data.
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The process that created the object is gone (signal 0 only probes the pid).
+fn pid_gone(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing.
+    (unsafe { libc::kill(pid as libc::pid_t, 0) }) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
 struct Args {
     shm: String,
     out: String,
@@ -32,14 +44,17 @@ struct Args {
     layout: String,
     wait_dir: bool,
     max_bytes: u64,
+    flush_ms: u64,
+    stale_secs: u64,
 }
 
 const USAGE: &str = "usage: ringtrace-collect --shm NAME --out FILE.rtr.zst [--level 1] [--threads 1] [--interval-ms 2]
        [--layout planes|cols|rows] [--block-recs 32768] [--max-bytes 34359738368] [--wait-secs 600] [--wait-dir]
+       [--flush-ms 1000] (write to the file at least this often, so a live reader sees data) [--stale-secs 60]
        [--qos background|utility|default] (macOS) [--refuse-internal] (macOS: refuse to write to the boot disk) [--hold] [--idle-secs N] (end after N s with no record; 30 when the producer pid is not on this host)";
 
 fn parse() -> Args {
-    let mut a = Args { shm: String::new(), out: String::new(), level: 1, threads: 1, interval_ms: 2, block_recs: 32768, qos: "default".into(), hold: false, idle_secs: 0, refuse_internal: false, wait_secs: 600, layout: "planes".into(), wait_dir: false, max_bytes: 32 << 30 };
+    let mut a = Args { shm: String::new(), out: String::new(), level: 1, threads: 1, interval_ms: 2, block_recs: 32768, qos: "default".into(), hold: false, idle_secs: 0, flush_ms: 1000, stale_secs: 60, refuse_internal: false, wait_secs: 600, layout: "planes".into(), wait_dir: false, max_bytes: 32 << 30 };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -60,6 +75,8 @@ fn parse() -> Args {
             "--layout" => a.layout = nxt,
             "--wait-dir" => a.wait_dir = true,
             "--max-bytes" => a.max_bytes = nxt.parse().unwrap_or(32 << 30),
+            "--flush-ms" => a.flush_ms = nxt.parse().unwrap_or(1000),
+            "--stale-secs" => a.stale_secs = nxt.parse().unwrap_or(60),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -312,10 +329,16 @@ fn main() {
         std::process::exit(78);
     }
     set_qos(&a.qos);
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+    }
     let t_wait = Instant::now();
-    let map = loop {
+    let mut map = loop {
         match rt::attach(&a.shm) {
             Ok(m) => break m,
+            Err(_) if STOP.load(Relaxed) => std::process::exit(130),
             Err(_) if t_wait.elapsed().as_secs() < a.wait_secs => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
                 eprintln!("ringtrace-collect: cannot attach {}: {e}", a.shm);
@@ -323,10 +346,9 @@ fn main() {
             }
         }
     };
-    let h = map.header();
     if a.wait_dir {
         let dir = std::path::Path::new(&a.out).parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        while !dir.as_os_str().is_empty() && !dir.is_dir() && t_wait.elapsed().as_secs() < a.wait_secs {
+        while !dir.as_os_str().is_empty() && !dir.is_dir() && t_wait.elapsed().as_secs() < a.wait_secs && !STOP.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -361,13 +383,22 @@ fn main() {
             }
         }));
     }
-    let wall_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let mut hdr = format!(
-        "ringtrace=1\nfreq={}\nstart_ticks={}\npid={}\nshm={}\ncap_log2={}\nrec=32\nwall_ns_at_attach={}\nlevel={}\nlayout={}\n",
-        h.freq, h.start_ticks, h.pid, a.shm, h.cap_log2, wall_ns, a.level, a.layout
-    );
-    hdr += &map.meta();
-    tx.send((0, 0, hdr.into_bytes())).unwrap();
+    // The header block is written once the producer is known for sure (its first ring, or the end): an object made by a
+    // short-lived process that never produced (a helper sharing the environment) is replaced or taken over by the real
+    // producer, and the header must carry that one's pid and clock base.
+    let header = |map: &rt::Map| {
+        let h = map.header();
+        let wall_ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let mut hdr = format!(
+            "ringtrace=1\nfreq={}\nstart_ticks={}\npid={}\nshm={}\ncap_log2={}\nrec=32\nwall_ns_at_attach={}\nlevel={}\nlayout={}\n",
+            h.freq, h.start_ticks, h.pid, a.shm, h.cap_log2, wall_ns, a.level, a.layout
+        );
+        hdr += &map.meta();
+        hdr.into_bytes()
+    };
+    let mut hdr_sent = false;
+    let mut stale_since: Option<Instant> = None;
+    let mut last_write = Instant::now();
 
     let mut pend: Vec<Vec<u8>> = (0..rt::MAX_RINGS).map(|_| Vec::new()).collect();
     let mut counted = vec![0u64; rt::MAX_RINGS];
@@ -391,27 +422,47 @@ fn main() {
         tx.send((1, ring as u32, full)).unwrap();
         blocks += 1;
     };
-    // SAFETY: signal 0 only probes the pid.
-    let pid_usable = unsafe { libc::kill(h.pid as libc::pid_t, 0) } == 0
-        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
-    let idle_secs = if a.idle_secs > 0 { a.idle_secs } else if pid_usable { 0 } else { 30 };
+    let mut pid_usable = !pid_gone(map.header().pid);
     if !pid_usable {
-        eprintln!("ringtrace-collect: producer pid {} is not a process of this host: ending after {idle_secs} s with no record", h.pid);
+        eprintln!("ringtrace-collect: producer pid {} is not a process of this host (yet): a foreign producer ends after {} s with no record",
+                  map.header().pid, if a.idle_secs > 0 { a.idle_secs } else { 30 });
     }
     loop {
         max_gap = max_gap.max(last_pass.elapsed());
         last_pass = Instant::now();
         // Closed by the producer, or the producer process is gone (killed): drain what is left, then finish.
-        // SAFETY: signal 0 only probes the pid.
         // A producer whose pid is not a process of this host (it was gone at attach: a Windows build under Wine
         // writes its own pid) cannot be probed: it ends when no ring has moved for --idle-secs (30 s by default
         // then), or when it closes the rings.
-        let gone = pid_usable
-            && unsafe { libc::kill(h.pid as libc::pid_t, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        let idle = idle_secs > 0 && map.rings() > 0 && still.iter().take(map.rings()).all(|(_, t)| t.elapsed() >= Duration::from_secs(idle_secs));
-        let was_closed = rt::closed(&map) || gone || idle;
         let nrings = map.rings();
+        // The creator exited without producing anything (a helper that shared the environment): the real producer
+        // takes the object over (same object, new pid) or makes a new one under the same name (re-attach).
+        if nrings == 0 && !rt::closed(&map) && !STOP.load(Relaxed) && pid_gone(map.header().pid) {
+            if let Ok(m) = rt::attach(&a.shm) {
+                if m.header().pid != map.header().pid || m.header().start_ticks != map.header().start_ticks {
+                    std::mem::replace(&mut map, m).unmap();
+                    pid_usable = !pid_gone(map.header().pid);
+                    stale_since = None;
+                    continue;
+                }
+                m.unmap();
+            }
+            // Only a creator that was seen alive is given up on: one that was never here may be a foreign producer.
+            if pid_usable {
+                if stale_since.get_or_insert_with(Instant::now).elapsed().as_secs() < a.stale_secs {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+            }
+        }
+        let gone = pid_usable && pid_gone(map.header().pid);
+        let idle_secs = if a.idle_secs > 0 { a.idle_secs } else if pid_usable { 0 } else { 30 };
+        let idle = idle_secs > 0 && nrings > 0 && still.iter().take(nrings).all(|(_, t)| t.elapsed() >= Duration::from_secs(idle_secs));
+        let was_closed = rt::closed(&map) || gone || idle || STOP.load(Relaxed);
+        if !hdr_sent && (nrings > 0 || was_closed) {
+            tx.send((0, 0, header(&map))).unwrap();
+            hdr_sent = true;
+        }
         let mut any = false;
         for r in 0..nrings {
             let prov = map.ctl(r).prov.load(Relaxed);
@@ -443,12 +494,23 @@ fn main() {
             }
             last_flush = Instant::now();
         }
+        // Live readers: the file gets what has been compressed at least every --flush-ms (0 = only every 8 MiB).
+        if a.flush_ms > 0 && last_write.elapsed() >= Duration::from_millis(a.flush_ms) {
+            let mut s = sink.lock().unwrap();
+            if !s.hold {
+                s.flush();
+            }
+            last_write = Instant::now();
+        }
         if was_closed && !any {
             break;
         }
         if !any {
             std::thread::sleep(Duration::from_millis(a.interval_ms));
         }
+    }
+    if !hdr_sent {
+        tx.send((0, 0, header(&map))).unwrap();
     }
     for r in 0..rt::MAX_RINGS {
         emit_block(r, &mut pend[r], &tx, &mut fresh);

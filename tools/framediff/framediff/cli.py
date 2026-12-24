@@ -154,6 +154,13 @@ def find_tool(flag, key, name):
     return c if c and os.path.isfile(c) else None
 
 
+def launch(path):
+    """How to start a tool found by find_tool: a Python file with this interpreter, anything else (an installed shim is a shell script) as it is."""
+    with open(path, "rb") as f:
+        head = f.readline()
+    return [sys.executable, path] if b"python" in head or path.endswith(".py") else [path]
+
+
 def find_runkit(arg):
     return find_tool(arg, "runkit_compare", "runkit-compare")
 
@@ -174,10 +181,20 @@ def cmd_judge(a):
         export_mod.write(r, d, a.grid)
         dirs.append(d)
     rc = 0
+    if a.json:
+        out = {"format": "framediff.judge", "version": 1, "runs": a.runs, "work": os.path.abspath(a.work)}
+        for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
+            r = subprocess.run(launch(rk) + [kind, "--json"] + extra + dirs, stdout=subprocess.PIPE, universal_newlines=True)
+            if r.returncode not in (0, 1):
+                return r.returncode
+            out[kind] = json.loads(r.stdout)
+            rc = max(rc, r.returncode)
+        print(json.dumps(out))
+        return rc
     for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
         print("== runkit-compare %s" % kind)
         sys.stdout.flush()
-        rc = max(rc, subprocess.call([sys.executable, rk, kind] + extra + dirs))
+        rc = max(rc, subprocess.call(launch(rk) + [kind] + extra + dirs))
     return rc
 
 
@@ -279,7 +296,7 @@ def cmd_gate(a):
     write_times(a.cand, cand)
     extra = [x for x in a.extra if x != "--"]
     sys.stdout.flush()
-    return subprocess.call([sys.executable, sg, "compare", "--ref", ref, "--cand", cand] + extra)
+    return subprocess.call(launch(sg) + ["compare", "--ref", ref, "--cand", cand] + extra)
 
 
 def cmd_verdict(a):
@@ -331,7 +348,7 @@ def main(argv=None):
     p = sub.add_parser("compare", help="signature distance of two runs against a floor (no noise model)"); p.add_argument("ref"); p.add_argument("run")
     p.add_argument("--floor", type=float, default=VISIBLE); p.add_argument("--sheets"); p.add_argument("--json", action="store_true"); g(p); p.set_defaults(f=cmd_compare)
     p = sub.add_parser("judge", help="export runs and let runkit-compare decide what is noise: OFF1 OFF2 [OFF3..] ON")
-    p.add_argument("runs", nargs="+"); p.add_argument("--work", default="framediff-work"); p.add_argument("--floor", type=float, default=VISIBLE); p.add_argument("--runkit"); g(p); p.set_defaults(f=cmd_judge)
+    p.add_argument("runs", nargs="+"); p.add_argument("--work", default="framediff-work"); p.add_argument("--floor", type=float, default=VISIBLE); p.add_argument("--runkit"); p.add_argument("--json", action="store_true"); g(p); p.set_defaults(f=cmd_judge)
     p = sub.add_parser("heat", help="contact sheet: A, B and a difference heatmap"); p.add_argument("a"); p.add_argument("b"); p.add_argument("out")
     p.add_argument("--target"); p.add_argument("--gain", type=float, default=4.0); p.set_defaults(f=cmd_heat)
     p = sub.add_parser("ranges", help="buffer range digests: differing, missing and new kept apart"); p.add_argument("ref"); p.add_argument("run"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_ranges)
