@@ -256,7 +256,7 @@ def verdict(rec, tab=None, t=None):
         hb["last_progress"], hb["mark"] = t, cpu
     elif doing_more(hb, members - {root}, tab):
         hb["last_progress"] = t             # near-zero CPU, but the GPU works for it or it runs one child after another
-    elif any(tab[p][4][:1] == "R" and tab[p][3] not in ("ps", "ioreg") for p in members - {root if pgid else 0} if p in tab):
+    elif any(tab[p][4][:1] == "R" and tab[p][3] not in ("ps", "ioreg") for p in members - {os.getpid(), root if pgid else 0} if p in tab):
         hb["last_progress"] = t             # it wants a core and gets none: the machine is full, the job is not stuck
     elif cpu < hb["mark"]:
         hb["mark"] = cpu                    # children exited: not progress, but do not mask later CPU use
