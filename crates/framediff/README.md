@@ -65,7 +65,7 @@ You can write it from any language.
 ### Metal adapter and sample
 
 `crates/framediff-metal` reads a Metal texture back into CPU memory (`read_texture`, `record_texture`; any storage
-mode; it blocks until the GPU is done). It is Metal 4 only (macOS 26). GPU times of commits come from `metalbits::metal::gpu_time`; the sample uses it. `examples/sample/` is a stand-alone sample with nothing else in it: a render pass that draws
+mode; it blocks until the GPU is done). It is Metal 4 only (macOS 26). GPU times of commits come from `metalbits::metal::gpu_time`; the sample uses it. `crates/framediff-metal/examples/sample/` is a stand-alone sample with nothing else in it: a render pass that draws
 a gradient and a compute pass that tints it, recorded for a few frames.
 
 ```sh

@@ -233,5 +233,5 @@ Python optional modules (numpy, zstandard) are imported lazily; missing = exit 4
 ## 5. Changing the rules
 
 Edit this file and `tools/arch-check/layers.tsv` in the same commit, with the reason. A temporary exception goes in
-`tools/arch-check/baseline.tsv` with the review item it belongs to (see `docs/arch-review.md`); the baseline only
+`baseline.tsv` beside it (there is none now, so make the file) with the review item it belongs to (see `docs/arch-review.md`); the baseline only
 shrinks.

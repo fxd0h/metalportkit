@@ -2,7 +2,7 @@
 
 Suite: SMHasher3 (gitlab.com/fwojcik/smhasher3, commit 45f870d), default `--test=All` (avalanche, BIC, differential,
 sparse, permutation, cyclic, two-bytes, text, zeroes, bitflip, seed tests incl. seed avalanche/BIC, hashmap, sanity).
-The digest has no seed in production: the test shim (a C++ port of `mpk-base::digest`, self-tested against the
+The digest has no seed in production: the test shim (`digest-quality-smhasher3-shim.cpp` beside this page, a C++ port of `mpk-base::digest`, self-tested against the
 vectors of `docs/formats.md`) folds a nonzero seed into the accumulator start values; seed 0 equals the production
 digest. Machine: Apple M5 Pro (MacBook Pro, 15 cores), macOS, clang -O3 Release, `nice 19` + `taskpolicy -b`,
 other load present (load average 2-6), so speeds are for ratios only.

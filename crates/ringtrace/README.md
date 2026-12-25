@@ -104,7 +104,8 @@ is a release store once per 64 events, because that store is the expensive instr
   at once, for code that has a natural boundary.
 - Hot sites: `trace_sampled!` records one call in N on average (random gap, so a periodic caller cannot alias), and
   each record carries its gap as a weight. Summing weights gives an unbiased call count.
-- Threads: a ring is created on a thread's first event and never reused; 128 rings at most.
+- Threads: a thread gets its ring on its first event; the ring of a thread that ended goes to the next new one. At most 128
+  threads have one at the same time, and events of a thread without a ring are counted as drops.
 - Disk: `--max-bytes` caps the output file. On macOS `--refuse-internal` refuses to write to the boot disk (exit 78, a policy refusal).
 
 ## Numbers

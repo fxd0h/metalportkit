@@ -41,6 +41,17 @@ revfacts --db toy.revfacts.sqlite import-rea toy-bundle.json
 - Other operations (pseudo-code, cross-references, bytes) are counted and skipped on purpose: they are material for a human or an agent to turn into **facts**, with an address and a statement. Importing them as rows would fill the database with unreviewed text.
 - Importing the same file twice changes nothing.
 
+## Names and facts back into the project
+
+`revfacts sync-rea` goes the other way: names, facts with an address (as comments) and bookmarks go into a saved reverse-engineering project, so
+that the next session sees them. Without a config it only prints the plan. It writes what is missing and never replaces a name that somebody
+else gave; `--dry-run` shows the changes first. Config and backends: [tools/revfacts/README.md](../../tools/revfacts/README.md).
+
+```sh
+revfacts --db toy.revfacts.sqlite sync-rea                                  # the plan, as JSON
+revfacts --db toy.revfacts.sqlite sync-rea --config sync.json --dry-run     # what the ghidra-headless backend would change
+```
+
 ## Running the heavy analysis elsewhere
 
 Decompiling a large program needs a lot of memory and time. Keep REA on a separate machine with enough RAM (any x86 or ARM Linux or macOS box will do) and reach it over ssh; the MCP client just sees a command:
@@ -51,7 +62,8 @@ Decompiling a large program needs a lot of memory and time. Keep REA on a separa
     "args": ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "analysis-host", "/opt/tools/rea-mcp.sh"] } } }
 ```
 
-where `rea-mcp.sh` on the remote box sets its environment and ends with `exec npx -y rea-agents@<version> mcp`. Use a pinned version. The bundle is written on the remote box; copy it back with `scp` and import it locally. The database lives next to the notes, not on the analysis box.
+where `rea-mcp.sh` on the remote box sets its environment and ends with `exec npx -y rea-agents@<version> mcp`. Use a pinned version. The bundle is written on the remote box; copy it back with `scp` and import it locally. `import-rea` looks for REA on this
+machine first (`revfacts rea-check` shows what it finds) and ends with exit 4 without it: with only the remote one, add `--assume-rea`. The database lives next to the notes, not on the analysis box.
 
 ## Mistakes and the rule each one leaves
 

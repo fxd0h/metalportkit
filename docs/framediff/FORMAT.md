@@ -1,4 +1,4 @@
-# The framediff run format, version 2
+# The framediff run format, version 3
 
 A run is a directory. Writers: the Rust crate `framediff`, its C API (`include/framediff.h`), or any program that
 writes these files. Readers: the Python tools in `tools/framediff/`. The format is open and versioned; this page is the whole

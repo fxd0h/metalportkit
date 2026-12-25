@@ -26,7 +26,7 @@ After the merge, fix the crate manifest:
 3. Path dependencies on other crates need `version = "..."` as well (crates.io rule).
 4. Delete the crate's own `Cargo.lock`, `LICENSE` and `.gitignore` (the root ones apply). For a crate with several
    members (rdna2-oracle), copy the members into `crates/` and drop the old workspace manifest.
-5. Fix relative links in the README (`docs/x.svg` becomes `../../docs/<name>/x.svg`) and the table in the root README.
+5. Fix relative links in the README (a picture of `docs/` is now under `../../docs/<name>/`) and the table in the root README.
 6. `cargo build --workspace --release && cargo test --workspace --release`, then the string check:
    `git grep -n -i -E '<private words>'` must print nothing.
 
