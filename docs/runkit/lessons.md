@@ -241,3 +241,9 @@ A mend was judged by a scene in which the fault did not appear without it either
 count, not a look. When it is not there, look for another scene. The same holds for a rare fault: a mend for one start in three needs enough starts that luck would
 have shown it (8 of 8 good starts happen by luck in 4 of 100 tries). And write with each number which build it belongs to, read from the program that ran, not from the
 folder it should have come from: a build made meanwhile gives a right number for the wrong program.
+
+## 41. File cache is not memory in use (25 Dec)
+On a 24 GB Mac jobs waited ten minutes for memory while the system called 81 % free; after `purge` they started at once. Free, inactive, speculative and purgeable
+pages leave out the file cache on the active list. File-backed plus anonymous pages equals active plus inactive plus speculative, so file-backed minus inactive
+minus speculative is certainly active. Admission counts half of it: the system does not say which of these pages are dirty or are the code of running programs.
+The guards that stop jobs count as before.

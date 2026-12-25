@@ -39,6 +39,7 @@ What porting work taught us, as tools and rules (generic; details in [docs/runki
 | 38 | A fast checker replaces a slow one when it finds the same planted faults and the same findings on a whole tree | doc (section 38) | n/a |
 | 39 | A test on a counter must also show that the real program feeds it | doc (section 39) | n/a |
 | 40 | A scene that does not show the fault proves nothing for the mend: measure the fault without it first | doc (section 40) | n/a |
+| 41 | A file cache the system gives back at once is not memory in use: admission that counts it as taken makes jobs wait on a free machine | `runkit start` (section 41) | `test_sched.py plan` |
 
 Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
 Sections 19 to 23 are below.

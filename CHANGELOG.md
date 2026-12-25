@@ -13,6 +13,8 @@
   job waits (`[sched] give_back_guess_s`); it was 180 s.
 - Mended: `runkit running --name X` said yes for another program in a folder like `X Launcher.app`, and a script that waited for the end of X waited for ever. The
   program's path and arguments come from the system now, not from the text of `ps`.
+- Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
+  (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
 - LESSONS.md: 34 to 40.
 
 ## 0.4.0 (25 December 2026)

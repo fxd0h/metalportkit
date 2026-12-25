@@ -485,7 +485,7 @@ def world(snap, running, base, foreign):
     return dict(memsize=snap["memsize"], gpu_limit=snap["gpu_limit"], ncpu=snap["ncpu"],
                 wired=snap["wired"] - credit(snap["wired"], base["wired"]),
                 gpu=snap["gpu_inuse"] - credit(snap["gpu_inuse"], base["gpu"]),
-                avail=snap["avail"] + sum(r.get("real", 0) for r in running))
+                avail=snap["avail"] + snap.get("clean", 0) + sum(r.get("real", 0) for r in running))
 
 
 # ------------------------------------------------------------------ the decision
