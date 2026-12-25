@@ -8,6 +8,8 @@
 - Mended: watchers that took their own wait for a stall. After a sleep of the machine, or when they got no core themselves, `runkit-lock` (stall rule), `runkit-stall-watch`
   and `--kill-idle` could end a healthy job, and `runkit health` could call a run red for a line that came in time. Only watched time counts now, and a job that
   wants a core and gets none is not stuck.
+- `runkit-switches forks --ours DIR --theirs DIR`: two source trees of one program, which switches are on there and off or absent here, with the place on each side.
+- LESSONS.md: 34 to 40.
 
 ## 0.4.0 (25 December 2026)
 

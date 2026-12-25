@@ -39,6 +39,8 @@ command; the watcher also covers a job started by plain ssh. It stops only what 
 - Validate the run: the switch was effective (a counter or log line shows the changed behaviour in the first
   seconds), the scene was the intended one, the process exited normally. A run that cannot show these proves
   nothing; do not report its numbers.
+- Before you credit a mend, show the fault in the same scene without it. A fault that does not appear there proves nothing.
+- A counter that never moved is "not measured". Show that the real program feeds it, not only the test.
 - Report every number with: n, binary id, scene, machine, CONTENDED yes or no, and metric definition.
 - Numbers come from tools, not from hand-read logs.
 
@@ -57,6 +59,9 @@ command; the watcher also covers a job started by plain ssh. It stops only what 
   process group (`runkit-heavy --timeout`), and long jobs run under `runkit-guard`.
 - Mistake: numbers quoted without where they came from. Rule: provenance with every number: live, bench,
   replay or estimate, and n.
+
+- Mistake: a fast checker that found nothing replaced a slow one. Rule: first see it fail on planted faults, and find what the
+  old one finds on a whole tree.
 
 ## With the MCP server
 With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is_build_fresh`, `check_switches`, then `run_job`

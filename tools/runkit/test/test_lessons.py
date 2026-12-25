@@ -135,6 +135,24 @@ class T(unittest.TestCase):
         same = [self.w("s%d.log" % i, "image base=0x100000000\n%s\n" % ("FAULT" if i > 5 else "world")) for i in range(9)]
         rc, out = self.logs("--runs", "--bad", "^FAULT", *same); self.assertEqual((rc, "verdict=NOTHING" in out), (0, True), out)
 
+    def test_forks(self):
+        def tree(name, files):
+            for f, s in files.items():
+                p = os.path.join(self.d, name, f); os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as h: h.write(s)
+            return os.path.join(self.d, name)
+        ours = tree("ours", {"a.rs": 'let a = env::var("MPK_OUR_FAST").is_ok_and(|v| v == "1");\nlet b = env::var("MPK_OUR_SAME")\n    .map_or(true, |v| v != "0");\nlet c = env_flag("MPK_OUR_NEW", true);\nlet g = env::var("MPK_OUR_ODD");\n',
+                             "run.sh": 'export MPK_OUR_SIZE=64\n: "${MPK_OUR_SCRIPT:=0}"\n', "target/x.rs": 'env_flag("MPK_OUR_GONE", true);\n'})
+        theirs = tree("theirs", {"a.rs": '// let z = env_flag("MPK_THE_COMMENT", true);\nlet a = env::var("MPK_THE_FAST").is_none_or(|v| v != "0");\nlet b = env_flag("MPK_THE_SAME", true);\nlet g = env_flag("MPK_THE_ODD", true);\nlet h = env::var("MPK_THE_GONE").is_ok();\n',
+                                 "b.c": 'int d = flag(getenv("MPK_THE_WATER", "1"));\nint s = getenv("MPK_THE_SCRIPT") != NULL;\n', "tests.rs": 'env_flag("MPK_THE_TESTED", true);\n', "run.sh": 'default MPK_THE_HELPED 1\nexport MPK_THE_SIZE="${MPK_THE_SIZE:-256}"\nMPK_THE_SCRIPT=1 ./run\n'})
+        a = ("forks", "--prefix", "MPK_OUR_", "--their-prefix", "MPK_THE_")
+        rc, out = run("switches", *a, "--ours", ours, "--theirs", theirs, "--all"); self.assertEqual(rc, 1)
+        got = {l.split()[1]: l.split()[0] for l in out.splitlines()[:-1]}
+        self.assertEqual(got, {"MPK_OUR_FAST": "TAKE?", "MPK_THE_WATER": "TAKE?", "MPK_THE_HELPED": "TAKE?", "MPK_OUR_SCRIPT": "TAKE?", "MPK_OUR_SIZE": "VALUE", "MPK_THE_GONE": "MISSING", "MPK_OUR_ODD": "UNKNOWN", "MPK_OUR_NEW": "OURS", "MPK_OUR_SAME": "SAME"}, out)
+        self.assertIn("a.rs:2", next(l for l in out.splitlines() if "MPK_OUR_FAST" in l))
+        self.assertEqual(run("switches", *a, "--ours", ours, "--theirs", ours)[0], 3)       # the wrong prefix is no "nothing to take"
+        self.assertEqual(run("switches", "forks", "--prefix", "MPK_OUR_", "--ours", ours, "--theirs", ours)[0], 0)
+
     def test_gpusane(self):
         log = self.w("g", "cb=7 120 ms\ncb=8 1500 ms\n")
         rc, out = run("gpusane", "cb", log, "--max-s", "1"); self.assertEqual(rc, 1); self.assertIn("cb=8", out); self.assertNotIn("cb=7", out)
