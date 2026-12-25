@@ -35,7 +35,7 @@ Families: Xbox, DualSense, DualShock 4, Switch Pro, other, none. `Family::button
 
 ### Settings file
 
-```
+```text
 # inputtape-macos.settings 1
 enabled=1
 sens=1.75
