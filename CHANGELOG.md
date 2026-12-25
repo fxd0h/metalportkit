@@ -26,7 +26,7 @@ Everything since 0.3.0 (18 Dec 2026). First what may break, then what is new, th
   counts, until 1.0. `MPK_RUNKIT_HOME` names another folder.
 - Job files hold no secret values. `runkit jobs relaunch` takes variables named like a token or password from the caller. Clean older files with
   `runkit jobs scrub --apply`.
-- `RUNKIT_BUILD_PRIVATE` is `MPK_RUNKIT_BUILD_PRIVATE` now. The names of the lock settings got the `MPK_` prefix too; there the old ones are still read.
+- `MPK_RUNKIT_BUILD_PRIVATE` (`runkit-sharedbuild`) and the lock settings got their `MPK_` prefix. The first is no longer read without it, the others still are.
 - `runkit-heavy-wait` exits 4 when it cannot tell whether the lock is held.
 - `ringtrace-read.py` and `ringtrace-query.py` exit 3 on a file they cannot read (it was 1), `ringtrace-bench` exits 2 on an unknown mode (it was 0).
 - Version numbers: crates and commands all say 0.4.0. In 0.2.0 and 0.3.0 they still said 0.1.0.
