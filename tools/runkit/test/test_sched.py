@@ -625,7 +625,7 @@ LIVE = {
              ("a job inside a job does not wait for itself", nested, [(JB, "outer_job() if foreground", "None if foreground")])],
     "guard": [("a job above its reservation raises it and its profile", exceeds, [(JB, 'self.meter.peak <= v["mem"]', "True")]),
               ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< 3.0 for r in all_recs()", "< 0 for r in all_recs()")])],
-    "idle": [("GPU work and changing children are activity, sleeping is not", idle, [(JB, "if other or dcpu < 0", "if dcpu < 0")]),
+    "idle": [("GPU work and changing children are activity, sleeping is not", idle, [("lib/runkit_sched.py", "busy = other or wants_core", "busy = wants_core")]),
              ("runkit-lock: GPU work is progress for the stall rule", lock_idle,
               [("lib/runkit_lock.py", "    elif doing_more(hb, members - {root}, tab):", "    elif False:")])],
 }
