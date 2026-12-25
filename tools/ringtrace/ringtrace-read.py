@@ -28,19 +28,30 @@ def find_zstd():
     return z
 
 
+def unreadable(path, why):
+    print("%s: cannot read %s: %s" % (os.path.basename(sys.argv[0]), path, why), file=sys.stderr)
+    sys.exit(3)
+
+
 def load(path):
-    data = subprocess.run([find_zstd(), "-dc", path], capture_output=True, check=True).stdout
+    p = subprocess.run([find_zstd(), "-dc", path], capture_output=True)
+    if p.returncode:
+        why = p.stderr.decode(errors="replace").strip().split("\n")[-1]
+        unreadable(path, "%s (is the file cut, or the collector still writing?)" % (why or "zstd exit %d" % p.returncode))
+    data = p.stdout
     texts = {0: [], 2: [], 3: []}
     chunks = []  # (ring, n, base, payload offset)
     off = 0
     while off + 32 <= len(data):
         magic, kind, ring, n, base, _ = struct.unpack_from("<IIIIQQ", data, off)
         if magic != MAGIC:
-            sys.exit("bad block magic at offset %d" % off)
+            unreadable(path, "bad block magic at offset %d: not a ringtrace file" % off)
         off += 32
         if kind == 1:
             chunks.append((ring, n, base, off))
             off += 32 * n
+            if off > len(data):
+                unreadable(path, "the last block is cut")
         else:
             # text blocks have no length field: they run to the next block magic
             e = data.find(struct.pack("<I", MAGIC), off)
