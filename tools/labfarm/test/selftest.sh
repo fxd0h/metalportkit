@@ -264,6 +264,15 @@ for f in sys.argv[1:]:
     except ImportError:
         print("subset parser only", f); continue
     assert c._c.parse_toml_subset(t) == tomllib.loads(t), f
+want = {"t": {"e": {"A": "x, y = {1}", "n": 2, "l": [1, 2], "in": {"b": True}}, "empty": {}}}
+t = '[t]\ne = { A = "x, y = {1}", n = 2, l = [1, 2], in = { b = true } }  # comment\nempty = {}\n'
+assert c._c.parse_toml_subset(t) == want, c._c.parse_toml_subset(t)
+for bad in ("[t]\ne = { a = 1\n", "[t]\ne = { a }\n"):
+    try:
+        c._c.parse_toml_subset(bad)
+    except c._c.TomlSubsetError:
+        continue
+    raise SystemExit("read a broken inline table: %r" % bad)
 print("parse ok")
 PY
   ok "TOML subset parser agrees with tomllib on the example and the test config" $?

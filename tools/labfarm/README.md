@@ -6,8 +6,8 @@ and CI ran on others, and learning the same lessons repeatedly: a build starting
 claiming the same machine, a CI box filling its disk, a pipeline restarting from scratch after a failure in stage 3.
 
 Python 3.9+ and POSIX `sh`, `rsync` and `perl` on the machines; no other dependencies. The config is TOML: Python 3.11+ reads it
-with `tomllib`, older versions with a small built-in parser for the subset the example uses (inline tables such as
-`runkit_env = { ... }`, and so the selftest, need 3.11). Tested on macOS.
+with `tomllib`, older versions with a small built-in parser for the subset the example uses (one-line inline tables such as
+`runkit_env = { ... }` too). Tested on macOS.
 Needs `git` for `ci`.
 
 ![Roles of the machines, a three-stage pipeline across them, and the shared TSV files](../../docs/labfarm/overview.svg)

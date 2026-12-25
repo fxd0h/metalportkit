@@ -76,12 +76,40 @@ class TomlSubsetError(ValueError):
     """A TOML construct the Python < 3.11 subset parser does not read."""
 
 
+def _inline_table(t):
+    """`{ A = "x", b = 1 }` on one line; a value may be an array or another inline table."""
+    if not t.endswith("}"):
+        raise TomlSubsetError("an inline table must end on its line: %r" % t)
+    parts, depth, q, cur = [], 0, None, ""
+    for ch in t[1:-1]:
+        if q:
+            q = None if ch == q else q
+        elif ch in "\"'":
+            q = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        if ch == "," and not depth and not q:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    out = {}
+    for p in parts + ([cur] if cur.strip() else []):
+        k, eq, v = p.partition("=")
+        if not eq or not k.strip() or not v.strip():
+            raise TomlSubsetError("cannot read %r in the inline table %r" % (p.strip(), t))
+        out[k.strip().strip('"')] = _value(v)
+    return out
+
+
 def _value(text):
     t = text.strip()
     if t.startswith('"""') or t.startswith("'''"):
         raise TomlSubsetError("multi-line strings need Python >= 3.11 (tomllib) or a one-line string")
     if t.startswith("{"):
-        raise TomlSubsetError("inline tables need Python >= 3.11 (tomllib); use a [table]")
+        return _inline_table(t)
     if len(t) >= 2 and t[0] == "'" and t[-1] == "'" and "'" not in t[1:-1]:
         return t[1:-1]                      # TOML literal string: no escapes
     t = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", t))
@@ -92,7 +120,7 @@ def _value(text):
 
 
 def parse_toml_subset(text):
-    """[tables], [a.b], strings, integers, floats, booleans, arrays (also over several lines), # comments."""
+    """[tables], [a.b], strings, integers, floats, booleans, arrays (also over several lines), inline tables, # comments."""
     root = cur = {}
     pending = ""
     for raw in text.splitlines():
