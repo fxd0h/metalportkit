@@ -21,6 +21,17 @@ MIB = 1 << 20
 GIB = 1 << 30
 EXIT_REFUSE = 75   # pre-flight: does not fit
 EXIT_ABORT = 76    # runtime: below the floor, stopped
+MEMINFO = "/proc/meminfo"
+CLEAN_SHARE = 0.5  # share taken of the file-backed pages that are certainly active (see clean_pages)
+
+
+def clean_pages(file_backed, inactive, speculative):
+    """macOS: pages of file cache the system can give back that free + inactive + speculative + purgeable leaves out.
+
+    File-backed and anonymous pages together are the active, inactive and speculative ones (no wired page is in them),
+    so at least file_backed - inactive - speculative file-backed pages are active. The system does not say which of
+    them are dirty (they must be written first) or are the code running programs need, so only CLEAN_SHARE counts."""
+    return int(max(0, file_backed - inactive - speculative) * CLEAN_SHARE)
 
 
 def _run(cmd):
@@ -59,7 +70,7 @@ _host = []
 
 
 def _vm_native():
-    """-> (wired, avail) bytes from host_statistics64, the call behind vm_stat (some microseconds), or None."""
+    """-> (wired, avail, clean) bytes from host_statistics64, the call behind vm_stat (some microseconds), or None."""
     if sys.platform != "darwin":
         return None
     try:
@@ -69,17 +80,19 @@ def _vm_native():
             _host.extend((libc, libc.mach_host_self()))
         libc, host = _host
         buf, n = (ctypes.c_uint32 * 64)(), ctypes.c_uint32(38)      # HOST_VM_INFO64_COUNT
-        if libc.host_statistics64(ctypes.c_uint32(host), 4, buf, ctypes.byref(n)) != 0 or n.value < 24:
+        if libc.host_statistics64(ctypes.c_uint32(host), 4, buf, ctypes.byref(n)) != 0 or n.value < 36:
             return None
     except (OSError, AttributeError):
         return None
     # free (with speculative) 0, active 1, inactive 2, wired 3, nine 64-bit counters (4..21), purgeable 22, speculative 23
     pg = os.sysconf("SC_PAGE_SIZE")
-    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg
+    # external (file-backed) 34
+    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg, clean_pages(buf[34], buf[2], buf[23]) * pg
 
 
 def snapshot(gpu=True):
-    """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable), gpu_limit, gpu_inuse.
+    """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable; Linux: MemAvailable), clean (file
+    cache beyond avail that admission may count, clean_pages(); the guards do not), gpu_limit, gpu_inuse.
     gpu=False leaves the two GPU figures out: no process is started, so a guard can look several times a second."""
     fk = _fake()
     s = {}
@@ -90,12 +103,13 @@ def snapshot(gpu=True):
             s["memsize"] = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         except (OSError, ValueError):
             s["memsize"] = 0
+    s["clean"] = 0
     if "wired_mb" in fk and "avail_mb" in fk:
         s["wired"], s["avail"] = fk["wired_mb"] * MIB, fk["avail_mb"] * MIB
     elif _vm_native():
-        s["wired"], s["avail"] = _vm_native()
+        s["wired"], s["avail"], s["clean"] = _vm_native()
         if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
-        if "avail_mb" in fk: s["avail"] = fk["avail_mb"] * MIB
+        if "avail_mb" in fk: s["avail"], s["clean"] = fk["avail_mb"] * MIB, 0
     else:
         out = _run(["vm_stat"])
         ps = re.search(r"page size of (\d+) bytes", out)
@@ -103,8 +117,16 @@ def snapshot(gpu=True):
         pg = lambda name: int((re.search(r"Pages %s:\s+(\d+)" % name, out) or [0, 0])[1])
         s["wired"] = pg("wired down") * ps
         s["avail"] = (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps
+        backed = re.search(r"File-backed pages:\s+(\d+)", out)
+        s["clean"] = clean_pages(int(backed.group(1)) if backed else 0, pg("inactive"), pg("speculative")) * ps
+        if not out:                                 # no vm_stat: Linux, whose own figure already counts its file cache
+            try:
+                with open(MEMINFO) as f:
+                    s["avail"] = int(re.search(r"^MemAvailable:\s+(\d+)", f.read(), re.M).group(1)) * 1024
+            except (OSError, AttributeError):
+                pass
         if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
-        if "avail_mb" in fk: s["avail"] = fk["avail_mb"] * MIB
+        if "avail_mb" in fk: s["avail"], s["clean"] = fk["avail_mb"] * MIB, 0
     if not gpu:
         return s
     if "gpu_limit_mb" in fk:

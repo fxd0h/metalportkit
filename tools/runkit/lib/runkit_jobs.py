@@ -311,22 +311,9 @@ def free_mb():
     v = os.environ.get("MPK_RUNKIT_FREE_MB_FAKE")
     if v:
         return float(v)
-    if sys.platform == "darwin":
-        out = subprocess.run(["vm_stat"], stdout=subprocess.PIPE, universal_newlines=True).stdout
-        ps = re.search(r"page size of (\d+) bytes", out)
-        ps = int(ps.group(1)) if ps else 16384
-
-        def pg(n):
-            m = re.search(r"Pages %s:\s+(\d+)" % n, out)
-            return int(m.group(1)) if m else 0
-        return (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps / 1048576.0
-    try:
-        for l in open("/proc/meminfo"):
-            if l.startswith("MemAvailable:"):
-                return int(l.split()[1]) / 1024.0
-    except OSError:
-        pass
-    return float("inf")
+    s = mem.snapshot(gpu=False)
+    a = s["avail"] + s["clean"]
+    return a / 1048576.0 if a else float("inf")
 
 
 # ------------------------------------------------------------------ admission

@@ -432,8 +432,8 @@ the job's own, pass `--result FILE`: it holds `outcome`, `job_rc`, `exit` and `r
 **Parallel slots.** `runkit-heavy --slots N --class check -- CMD` (or `runkit start --slots N ...`) lets up to N jobs of a class run
 together. They share the heavy lock in shared mode, so none starts beside an exclusive job; an exclusive job takes a gate first, so new
 slot jobs wait for it and it waits for the running ones to drain (slot jobs cannot starve it). `runkit-heavy-wait` sees slot jobs as busy.
-Slot jobs also wait until `--min-free-mb` (default 1024; `[heavy] min_free_mb`) of memory is available (macOS `vm_stat`, Linux
-`MemAvailable`). Use exclusive jobs for anything measured, slots for checks and tests that tolerate company.
+Slot jobs also wait until `--min-free-mb` (default 1024; `[heavy] min_free_mb`) of memory is available (macOS `vm_stat`, plus half of the
+file cache that is certainly active; Linux `MemAvailable`). Use exclusive jobs for anything measured, slots for checks and tests that tolerate company.
 
 **Wall caps.** Per class, counted from the start of the run (queue time does not count): `build` none, `check` 1800 s, `test` 3600 s,
 any other class and plain `runkit-heavy` use `[heavy] timeout` (3600 s). `--timeout S` overrides (0 = none); `[caps]` in `runkit.toml`

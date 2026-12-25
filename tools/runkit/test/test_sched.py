@@ -308,7 +308,52 @@ NO_RES_G = ('- w["gpu"] - sum(j["wired"] for j in jobs if j.get("uses_gpu"))', '
 NO_RES_M = ('- fa - sum(max(j["mem"], j.get("real", 0)) for j in jobs)', '- fa')
 FREE_NOW = [NO_RES, NO_RES_G, NO_RES_M]              # judge by free memory at the start, as before
 DRAIN = 'if q.get("expect_s") is None or now + q["expect_s"] > p:'
+# ------------------------------------------------------------------ what the system can still give (file-backed pages)
+def vm_text(free, active, inactive, spec, wired, purgeable, backed, anon):
+    rows = [("Pages free", free), ("Pages active", active), ("Pages inactive", inactive), ("Pages speculative", spec),
+            ("Pages wired down", wired), ("Pages purgeable", purgeable), ("File-backed pages", backed),
+            ("Anonymous pages", anon)]
+    return "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" + "".join("%s: %d.\n" % r for r in rows)
+
+
+def asked(M, vm, meminfo=None, mb=11002):
+    """Why a job of `mb` MB does not start alone on a 24 GB machine that reports `vm` (macOS) or `meminfo` (Linux)."""
+    old = M.mem._vm_native, M.mem._run, getattr(M.mem, "MEMINFO", None)
+    M.mem._vm_native, M.mem._run = lambda: None, lambda cmd: vm
+    if meminfo:
+        M.mem.MEMINFO = meminfo
+    try:
+        snap = dict(M.mem.snapshot(gpu=False), memsize=24 * GB << 20, gpu_limit=16 * GB << 20, gpu_inuse=0, ncpu=12)
+    finally:
+        M.mem._vm_native, M.mem._run, M.mem.MEMINFO = old
+    j = dict(id="j", kind="j", mem=mb << 20, wired=256 << 20, cores=1, basis="declared", uses_gpu=False)
+    return M.fits_beside(j, [], M.world(snap, [], None, 0), M.settings())
+
+
+def clean_file_pages(M):
+    why = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 688954, 248245))
+    big = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 688954, 248245), mb=13000)
+    return why == "" and big.startswith("memory:"), (why, big)
+
+
+def anonymous_and_wired(M):
+    anon = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 91268, 845931))
+    wired = asked(M, vm_text(30000, 250000, 200000, 6000, 900000, 1000, 100000, 356000), mb=4000)
+    return anon.startswith("memory:") and wired.startswith("memory:"), (anon, wired)
+
+
+def linux_available(M):
+    path = os.path.join(WORK, "meminfo")
+    with open(path, "w") as f:
+        f.write("MemTotal: %d kB\nMemFree: 1000 kB\nMemAvailable: %d kB\n" % (24 << 20, 14 << 20))
+    fits, not_fits = asked(M, "", path), asked(M, "", path, mb=13000)
+    return fits == "" and not_fits.startswith("memory:"), (fits, not_fits)
+
+
 PLAN = [
+    ("clean file-backed pages count as available", clean_file_pages, [('snap["avail"] + snap.get("clean", 0)', 'snap["avail"]')]),
+    ("anonymous and wired memory stay taken", anonymous_and_wired, [('snap["avail"] + snap.get("clean", 0)', 'snap["memsize"]')]),
+    ("Linux: MemAvailable is what is left", linux_available, [('snap["avail"] + snap.get("clean", 0)', '0')]),
     ("five 5 GB jobs on 24 GB, default GPU limit: 2 together", five(None, 2), FREE_NOW),
     ("five 5 GB jobs on 24 GB, GPU limit raised to 22 GB: 3 together, floor kept", five(22 * GB, 3, 5 * GB), FREE_NOW),
     ("two jobs that fit alone but not together", two_not_together, FREE_NOW),
