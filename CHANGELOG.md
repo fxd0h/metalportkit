@@ -2,10 +2,7 @@
 
 ## Unreleased
 
-- `runkit-fresh-gate --made FILE --since TIME|STAMPFILE`: an output that is missing, empty or older than the start of the run is refused.
-- `runkit-fresh-gate --inside DIR --not-from OLDDIR`: a copied folder with a link into, or a text file naming, the folder it was copied from is refused.
-
-## 0.4.0 (unreleased)
+## 0.4.0 (25 December 2026)
 
 Everything since 0.3.0 (18 Dec 2026). First what may break, then what is new, then what was mended.
 
@@ -35,6 +32,11 @@ Everything since 0.3.0 (18 Dec 2026). First what may break, then what is new, th
 - Version numbers: crates and commands all say 0.4.0. In 0.2.0 and 0.3.0 they still said 0.1.0.
 
 ### New in runkit
+
+The freshness gate:
+
+- `runkit-fresh-gate --made FILE --since TIME|STAMPFILE`: an output that is missing, empty or older than the start of the run is refused.
+- `runkit-fresh-gate --inside DIR --not-from OLDDIR`: a copied folder with a link into, or a text file naming, the folder it was copied from is refused.
 
 Jobs and the queue:
 
