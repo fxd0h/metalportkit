@@ -257,12 +257,18 @@ def lock_key(text):
 
 def cmd_fingerprint(argv):
     import argparse
-    p = argparse.ArgumentParser(prog="runkit-fingerprint", description="check MANIFEST (every input has evidence) | key MANIFEST VALUES [--strict] (key over cache inputs only; --strict fails on values not in the manifest)")
+    p = argparse.ArgumentParser(prog="runkit-fingerprint", description="check MANIFEST (every input has evidence) | key MANIFEST VALUES [--strict] (key over cache inputs only; --strict fails on values not in the manifest) | lockkey LOCKFILE | source PATH... (key over source files without comments and blank lines)")
     sub = p.add_subparsers(dest="c", required=True)
     c = sub.add_parser("check"); c.add_argument("manifest")
     lk = sub.add_parser("lockkey"); lk.add_argument("lockfile")
+    sc = sub.add_parser("source", description="One key over the code of these files and folders: comments and blank lines do not move it, every string does. Prints KEY<TAB>files=N whole=N; whole = files of another language, or that could not be told apart, which count byte for byte.")
+    sc.add_argument("paths", nargs="+"); sc.add_argument("--ext", help="only files that end so in folders: .rs,.metal"); sc.add_argument("--list", action="store_true", help="one line per file, to see which one moved the key")
+    sc.add_argument("--drop-docs", action="store_true", help="Rust doc comments do not count either (sure only when no macro reads them)")
     k = sub.add_parser("key"); k.add_argument("manifest"); k.add_argument("values"); k.add_argument("--strict", action="store_true")
     o = p.parse_args(argv)
+    if o.c == "source":
+        import runkit_srckey
+        return runkit_srckey.cmd(o)
     if o.c == "lockkey":
         key, n = lock_key(open(o.lockfile).read()); print("%s\texternal_packages=%d" % (key, n)); return 0
     try: rows = load_manifest(open(o.manifest).read())

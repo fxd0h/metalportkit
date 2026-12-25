@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `runkit-compare logs A B`: why did this start die and that one live. The first lines that only one log has and the values that differ, without times, addresses, ids
+  and counts. `--runs --bad RE PATH...` sorts many runs into good and bad and names the values that go with bad, with the chance of such a split by luck.
+- `runkit-fingerprint source PATH...`: a key over source files that a changed comment or blank line does not move (Rust, the C family, shell, Python).
+
 ## 0.4.0 (25 December 2026)
 
 Everything since 0.3.0 (18 Dec 2026). First what may break, then what is new, then what was mended.
