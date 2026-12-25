@@ -23,7 +23,7 @@
   beat  touch $MPK_RUNKIT_LOCK_BEAT (progress signal for the enclosing `run`)
   timeout SECS -- COMMAND...   run in its own session, kill the whole group at the deadline (exit 124)
   ssh   [--timeout S] [ssh args...]   ssh with BatchMode, ConnectTimeout, ServerAliveInterval/CountMax and a hard
-        deadline (default 900 s; env MPK_RUNKIT_SSH_TIMEOUT), so a dropped link ends the call
+        deadline (default 900 s; env MPK_RUNKIT_SSH_TIMEOUT), so a dropped link ends the call; env MPK_RUNKIT_SSH_BIN: another ssh program
   status [--dir D]... [--lock P]... [--clean]   list holders; every lock file FREE/HELD (flock test) and its stale record
 No project names in here: project locks, kinds and alert files are passed in by the caller."""
 import argparse, errno, fcntl, glob, json, os, re, signal, socket, subprocess, sys, time
@@ -620,7 +620,7 @@ def cmd_timeout(a):
 def cmd_ssh(a):
     secs = a.timeout if a.timeout is not None else float(setting("MPK_RUNKIT_SSH_TIMEOUT", "900"))
     opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
-    ns = argparse.Namespace(secs=secs, cmd=["/usr/bin/ssh"] + opts + a.args)
+    ns = argparse.Namespace(secs=secs, cmd=[setting("MPK_RUNKIT_SSH_BIN", "/usr/bin/ssh")] + opts + a.args)
     return cmd_timeout(ns)
 
 

@@ -7,6 +7,8 @@ description: Use when work is spread over several machines (a timing machine, bu
 
 With the metalportkit MCP server attached: `list_machines`, then `run_job`, `check_job`, `list_jobs` and `is_machine_quiet` with
 `machine: NAME`. Do not start jobs with plain `ssh`: the queue of that machine cannot see them. By hand: `labfarm runkit NAME -- queue`.
+To be told when something stands still, keep one watch over all machines in the background: `runkit wait --report --host NAME --host NAME2`.
+It ends at the first queue that stands still, newly lost job or machine that does not answer; look at it, then start the watch again.
 
 ## Roles (one machine can hold several, but a job asks for one)
 - timing: runs measured jobs. Nothing else touches its CPU or GPU while a measured run is active.

@@ -16,6 +16,8 @@ Name what made AFTER (`--from 'build:...'` or `'experiment:...'`) and give the p
 1. Quiet machine: no build, test or copy is running. Use `runkit-heavy-wait` before a measured run, and send builds
    through `runkit-heavy` so they wait for measured runs. `runkit-contention run -- CMD` says CLEAN or CONTENDED;
    a CONTENDED run is void, not "a bit noisy".
+   A `--class timing` or `measured` job that waits lets others pass behind a long job, so it may start later; its turn is
+   sure and it runs alone. `--drain-max 0` keeps the queue closed until it has run: only when the wait costs more than an idle machine.
 2. Fresh gate: `runkit-fresh-gate --bin BINARY --cache DIR --env "..."` (exit 78 = refuse). The binary must contain
    every required fix, the cache must belong to the binary's key, and every environment variable must be a known,
    live switch. Never override the gate to "just see".

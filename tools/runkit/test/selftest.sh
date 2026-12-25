@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=595
+  DECLARED=627
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -463,7 +463,7 @@ if want timing; then
 fi
 
 # ---------------------------------------------------------------- jobs: wait, registry, start, slots, idle, caps, lint
-if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want fifo || want shlock || want memq || want mark; then
+if want jobs || want wait || want slots || want idle || want queue || want cap || want lint || want doctor || want prio || want class || want build || want relaunch || want drain || want limit || want hosts || want fifo || want shlock || want memq || want mark; then
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
@@ -732,10 +732,10 @@ if want drain; then
   stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
   seed longjob 1800
   JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
-  # control: without the option the waiting job keeps a free slot empty
-  JM=$(jid "$("$R" start --class measured -- true)"); sleep 0.6
+  # control: with no limit the waiting job keeps a free slot empty
+  JM=$(jid "$("$R" start --class measured --drain-max 0 -- true)"); sleep 0.6
   JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
-  eq "drain: without --drain-max a waiting measured job keeps a free slot idle (the control)" "$(st "$JB")" queued
+  eq "drain: with --drain-max 0 a waiting measured job keeps a free slot idle (the control)" "$(st "$JB")" queued
   stop "$JM"; gone "$JB"
   JM=$(jid "$("$R" start --class measured --drain-max 30 --priority 5 -- true)"); sleep 0.6
   JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
@@ -835,6 +835,134 @@ if want drain; then
   eq "drain: when the first stands aside, one behind it does not close the queue in its place" "$(st "$JB") $(st "$M1") $(st "$M2")" "finished queued queued"
   stop "$M2" "$M1" "$JH"
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want limit; then
+  # nobody gives --drain-max: a job that runs alone has a limit all the same ([jobs] drain_max_s)
+  export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_SCHED_POLL=0.2; unset MPK_RUNKIT_JOBS_DRAIN_MAX_S MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S
+  seed() { PYTHONPATH="$ROOT/lib" python3 -c 'import sys, runkit_sched as s; s.record(sys.argv[1], s.machine(), dict(id="seed", mem_mb=10, wired_mb=None, wired_src="no GPU use seen", cores=1, seconds=float(sys.argv[2]), gpu=False, full=True, at=0))' "$1" "$2"; }
+  st() { jf "$1" state; }
+  gone() { "$R" wait --job "$1" --timeout ${2:-20} >/dev/null 2>&1; }
+  stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
+  small() { jid "$("$R" start --class cpu --kind "$1" --need-mb 32 --cores 1 -- "${@:2}")"; }
+  # the case: one cpu job of one core for minutes, a timing job waits for it, and others come
+  seed longone 480; JH=$(small longone sleep 60); sleep 1
+  JM=$(jid "$("$R" start --class timing --need-mb 32 -- true)"); sleep 0.6
+  J1=$(small new1 true); J2=$(small new2 true); gone "$J1" 8; gone "$J2" 3
+  eq "limit: a timing job behind a job of 8 min does not close the queue for the others" "$(st "$J1") $(st "$J2") $(st "$JM") $(st "$JH")" "finished finished queued running"
+  eq "limit: the default is in its record" "$(jf "$JM" drain_max)" 120.0
+  # it blocks nobody, and it waits by its own rule: neither is news
+  out=$(MPK_RUNKIT_JOBS_HOLD_MIN=0.01 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 "$R" wait --report --poll 0.3 --timeout 2); rc=$?
+  eq "limit: a job that stands aside does not end wait --report" "$rc" 75
+  stop "$JM"
+  JM=$(jid "$("$R" start --class measured -- true)"); sleep 0.6
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 8
+  eq "limit: the same for a measured job" "$(st "$JB") $(st "$JM")" "finished queued"
+  stop "$JM"
+  # the old behaviour, by an explicit value: for one job, and for the machine
+  JM=$(jid "$("$R" start --class timing --need-mb 32 --drain-max 0 -- true)"); sleep 0.6; JB=$(small new3 true); sleep 1.5
+  eq "limit: --drain-max 0 closes the queue until the job has run" "$(st "$JB") $(jf "$JM" drain_max)" "queued 0.0"
+  stop "$JM"; gone "$JB"
+  out=$("$R" jobs relaunch "$JM"); JM=$(jid "$out"); eq "limit: a relaunch keeps the 0" "$(jf "$JM" drain_max)" 0.0
+  stop "$JM"
+  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_MAX_S=0 "$R" start --class timing --need-mb 32 -- true)"); sleep 0.6; JB=$(small new4 true); sleep 1.5
+  eq "limit: [jobs] drain_max_s = 0 is the old behaviour for all" "$(st "$JB")" queued
+  stop "$JM" "$JH"; gone "$JB"
+  "$R" start --class measured --drain-max -1 -- true >/dev/null 2>&1; eq "limit: a negative one is a usage error" $? 2
+  JM=$(jid "$("$R" start --class heavy -- true)"); eq "limit: class heavy has none unless it is given" "$(jf "$JM" drain_max)" ""; gone "$JM"
+  # a job that was killed with its supervisor still says `running` in its record: nobody stands aside for it
+  JH=$(jid "$("$R" start --class check --slots 1 -- sleep 60)"); killjob "$JH"
+  JM=$(jid "$("$R" start --class measured -- true)"); gone "$JM" 8; eq "limit: it does not stand aside for a dead job" "$(st "$JM") $(st "$JH")" "finished running"
+  "$R" jobs --ack-lost >/dev/null
+  # a job past the time its kind usually takes is named so, by the job that waits for it and by the queue report
+  seed usual 0.2; JH=$(jid "$("$R" start --class check --slots 1 --kind usual --timeout 600 -- sleep 60)"); JM=$(jid "$("$R" start --class measured -- true)")
+  JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3
+  out=$(MPK_RUNKIT_JOBS_HOLD_MIN=0.01 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 "$R" jobs --report)
+  eq "limit: a job past its usual time is named" "$(grep -c "QUEUE job $JM .*waits for $JH .*LONGER THAN USUAL" <<<"$out") $(grep -c "QUEUE job $JH .*LONGER THAN USUAL.*1 waiting: $JB" <<<"$out")" "1 1"
+  stop "$JM"; killjob "$JH"; gone "$JB"; "$R" jobs --ack-lost >/dev/null
+  # no starvation, no overlap: long jobs keep coming, the timing job still gets its turn, alone
+  seed longfeed 1800; W=$T/limit; mkdir -p "$W"; rm -f "$W"/*
+  ( while [ ! -e "$W/stop" ]; do small longfeed sleep 2.5 >> "$W/fed"; sleep 1; done ) & f=$!
+  sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM" 30
+  eq "limit: with a new long job always there it runs after drain_patience_s" "$(st "$JM")" finished
+  touch "$W/stop"; wait $f; for i in $(cat "$W/fed"); do gone "$i"; done
+  python3 -I - "$MPK_RUNKIT_HOME/jobs" "$JM" $(cat "$W/fed") <<'PY'; ok "limit: jobs started while it stood aside, and none ran beside it" $?
+import json, sys
+m, *fed = [json.load(open("%s/%s.json" % (sys.argv[1], i))) for i in sys.argv[2:]]
+beside = [r["id"] for r in fed if r["started_at"] < m["finished_at"] and r["finished_at"] > m["started_at"]]
+passed = [r["id"] for r in fed if m["queued_at"] < r["started_at"] < m["started_at"]]
+print("  | beside it: %s; started while it waited: %d" % (beside or "none", len(passed)))
+sys.exit(1 if beside or not passed else 0)
+PY
+  unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
+fi
+
+if want hosts; then
+  # the report over several machines. host-a and host-b are folders here: the ssh program is a script that runs the command there
+  H=$T/hosts; mkdir -p "$H/host-a" "$H/host-b"; here=$MPK_RUNKIT_HOME; rm -f "$H"/*/down
+  cat > "$H/ssh" <<'SH'
+#!/bin/bash
+while [ "$1" = -o ]; do shift 2; done
+h=${0%/*}/$1; echo "$1" >> "${0%/*}/asked"
+[ -e "$h/down" ] && { echo "ssh: connect to host $1 port 22: Operation timed out" >&2; exit 255; }
+export MPK_RUNKIT_HOME=$h MPK_RUNKIT_HEAVY_LOCK=$h/heavy.lock; echo "Welcome to $1"
+exec bash -c "$2"
+SH
+  chmod +x "$H/ssh"
+  export MPK_RUNKIT_SSH_BIN=$H/ssh MPK_RUNKIT_JOBS_HOLD_MIN=0.02 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 MPK_RUNKIT_JOBS_REMOTE_RUNKIT=$R
+  on() { MPK_RUNKIT_HOME=$H/$1 MPK_RUNKIT_HEAVY_LOCK=$H/$1/heavy.lock "${@:2}"; }     # on HOST COMMAND: as if typed there
+  both() { "$R" "$@" --host host-a --host host-b; }
+  eq "hosts: nothing to say on three machines" "$(both jobs --report)" ""
+  eq "hosts: and it asked both" "$(sort "$H/asked" | tr '\n' ' ')" "host-a host-b "
+  both wait --report --poll 0.3 --timeout 1 > "$H/none.out"; eq "hosts: wait times out with 75 when no machine has anything" $? 75
+  # a queue that stands still on another machine
+  JS=$(jid "$(on host-b "$R" start --class check --slots 1 -- sleep 60)")
+  JW=$(jid "$(on host-b "$R" start --class check --slots 1 -- true)")
+  both wait --report --poll 0.3 --timeout 30 > "$H/wait.out"; rc=$?
+  eq "hosts: wait ends at a queue that stands still on another machine, and names the machine" \
+    "$rc $(grep -c "^host-b: QUEUE job $JS .*1 waiting: $JW" "$H/wait.out") $(wc -l < "$H/wait.out" | tr -d ' ')" "0 1 1"
+  both jobs --report --json | python3 -I -c 'import json,sys; x=[json.loads(l) for l in sys.stdin]; sys.exit(0 if [(y["host"], y["id"]) for y in x] == [("host-b", sys.argv[1])] else 1)' "$JS"; ok "hosts: --report --json has the machine" $?
+  on host-b killjob "$JS"; on host-b "$R" wait --job "$JW" --timeout 20 >/dev/null; on host-b "$R" jobs --ack-lost >/dev/null
+  # this machine counts too
+  JS=$(jid "$("$R" start --class check --slots 1 -- sleep 60)"); JW=$(jid "$("$R" start --class check --slots 1 -- true)")
+  both wait --report --poll 0.3 --timeout 30 > "$H/wait.out"; grep -q "^local: QUEUE job $JS " "$H/wait.out"; ok "hosts: this machine is looked at too" $?
+  # lost: what was lost before the first look is no news; what is lost later is, once, also between two waits
+  killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; rm -f "$here/report-lost-seen.json"
+  lose1() { local j; j=$(jid "$(on host-a "$R" start --class check --slots 2 -- sleep 60)"); on host-a killjob "$j"; echo "$j"; }
+  JL=$(lose1); both wait --report --poll 0.3 --timeout 1 > "$H/lost.out" 2> "$H/lost.err"
+  eq "hosts: a job lost before the first look does not end the wait, and is said on stderr" "$? $(grep -c 'host-a: 1 job(s) were lost before the first look' "$H/lost.err")" "75 1"
+  JN=$(lose1); both wait --report --poll 0.3 --timeout 30 > "$H/lost.out"; rc=$?
+  eq "hosts: a job lost since the last wait ends the next one" "$rc $(grep -c "^host-a: LOST job $JN " "$H/lost.out") $(grep -c "$JL" "$H/lost.out")" "0 1 0"
+  both wait --report --poll 0.3 --timeout 1 >/dev/null; eq "hosts: it is said once" $? 75
+  eq "hosts: --report lists every lost job nobody has acknowledged" "$(both jobs --report | grep -c '^host-a: LOST job ')" 2
+  # no answer: N looks in a row, not one
+  touch "$H/host-b/down"; : > "$H/asked"
+  both wait --report --poll 0.2 --misses 3 --timeout 30 > "$H/down.out" 2>/dev/null; rc=$?
+  eq "hosts: a machine that does not answer ends the wait after N looks" "$rc $(grep -c '^host-b: NO ANSWER, 3 looks in a row: .*timed out' "$H/down.out") $(grep -c host-b "$H/asked")" "0 1 3"
+  ( sleep 1.5; rm "$H/host-b/down" ) & both wait --report --poll 0.5 --misses 60 --timeout 5 > "$H/back.out" 2>/dev/null; rc=$?; wait $!
+  eq "hosts: one that answers again starts from zero" "$rc $(cat "$H/back.out")" "75 WAIT report state=timeout after=5.0s"
+  touch "$H/host-b/down"; out=$(both jobs --report); eq "hosts: --report exits 1 when a machine did not answer" "$? $(grep -c '^host-b: NO ANSWER, 1 look' <<<"$out")" "1 1"; rm "$H/host-b/down"
+  out=$("$R" jobs --report --host host-a=/no/such/runkit); eq "hosts: a machine without runkit is not an empty queue" "$? $(grep -c '^host-a: NO ANSWER.*/no/such/runkit' <<<"$out")" "1 1"
+  # a job that stands aside there blocks nobody; one that says so from an older runkit is known by its place line
+  JH=$(jid "$(on host-a "$R" start --class check --slots 2 --timeout 600 -- sleep 60)"); JM=$(jid "$(on host-a "$R" start --class measured -- true)"); sleep 2
+  both jobs --report | grep -q "^host-a: QUEUE job $JM .*stands aside for .*, blocks nobody"; ok "hosts: the report has the job that stands aside" $?
+  both wait --report --poll 0.3 --timeout 2 >/dev/null; eq "hosts: it does not end the wait" $? 75
+  PYTHONPATH="$ROOT/lib" python3 - <<'PY'; ok "hosts: nor does an older runkit's report that counts it as waiting" $?
+import runkit_hosts as h
+w = lambda i, s: dict(id=i, waited_s=s)
+x = dict(waiting=[w("m", 300), w("b", 300)], blocking_exclusive="m")
+aside, holds = [dict(id="m", state="aside")], [dict(id="m", state="holds")]
+assert h.not_aside([dict(x, waiting=[w("m", 300)])], aside, 1200) == []
+assert h.not_aside([x], aside, 1200) == [dict(waiting=[w("b", 300)], blocking_exclusive=None)]
+assert h.not_aside([x], holds, 1200) == [x]
+assert len(h.not_aside([dict(x, waiting=[w("m", 1300)])], aside, 1200)) == 1      # too long for "by its own rule"
+PY
+  on host-a killjob "$JH"; on host-a "$R" wait --job "$JM" --timeout 20 >/dev/null
+  # usage
+  "$R" wait --report --host -oProxyCommand=x >/dev/null 2>&1; eq "hosts: a name that ssh would read as an option is refused" $? 2
+  "$R" jobs --host host-a >/dev/null 2>&1; a=$?; "$R" wait --pid 1 --host host-a >/dev/null 2>&1; eq "hosts: --host without --report is a usage error" "$a $?" "2 2"
+  on host-a "$R" jobs --ack-lost >/dev/null; "$R" jobs --ack-lost >/dev/null
+  unset MPK_RUNKIT_SSH_BIN MPK_RUNKIT_JOBS_HOLD_MIN MPK_RUNKIT_JOBS_WAIT_MIN MPK_RUNKIT_JOBS_REMOTE_RUNKIT
 fi
 
 if want lsof; then

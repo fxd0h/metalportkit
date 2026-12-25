@@ -12,7 +12,7 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 |---|---|
 | `runkit` | Job handling that cannot silently fail: `start` (returns once the job runs or is queued behind a live waiter), `wait` (the only way to wait), `jobs` (queued / running / lost / finished), `doctor --scripts` (finds `pgrep -f` waits). See "Jobs: start, wait, status". |
 | `runkit health` | Is a run healthy, said while it runs and at its end: log rules (a number over its limit, a line that must come), kernel share, thread switches and system calls against the last good run of the scene, disks that went away. Also `runkit run --health FILE`. See [guards](docs/guards.md). |
-| `runkit-heavy` | Run a heavy job (build, test, big copy) after any measured run has finished: exclusive by default, or in `--slots N` parallel slots of a class; wall cap by class, idle watchdog, every run registered as a job; kills the whole process group. `--drain-max S` bounds how long a waiting job that runs alone may close the queue. Its turn is sure (each drain given up doubles the next), and such jobs share one drain. `--after-mark FILE:PREFIX` starts a job only when a line of FILE starts with PREFIX; `runkit jobs` says what it waits for, and it holds nobody back. |
+| `runkit-heavy` | Run a heavy job (build, test, big copy) after any measured run has finished: exclusive by default, or in `--slots N` parallel slots of a class; wall cap by class, idle watchdog, every run registered as a job; kills the whole process group. `--drain-max S` bounds how long a waiting job that runs alone may close the queue (measured and timing: 120 s unless you say otherwise). Its turn is sure (each drain given up doubles the next), and such jobs share one drain. `--after-mark FILE:PREFIX` starts a job only when a line of FILE starts with PREFIX; `runkit jobs` says what it waits for, and it holds nobody back. |
 | `runkit-timing` | The timing lock of a machine: `hold` it for a measured run, `job` waits behind it and registers its process group, `pause`/`resume`/`guard` stop and continue registered jobs and compilers by process group while it is held, with an events log. |
 | `runkit-heavy-wait` | Block until no heavy job holds the lock. Call it before a measured run. |
 | `runkit-fresh-gate` | Refuse to run when the binary lacks a required fix, a built file is not what its source says (`--artefacts`), the cache belongs to another key, or an environment variable is unknown or dead. Exit 78. |
@@ -281,6 +281,8 @@ binary's keys, with exit 3 when none is registered yet and 4 when the registered
 `runkit-heavy --class C [--slots N]` is how one host shares its CPU between builds and measurements.
 - `measured` (no `--slots`, exclusive): takes the lock alone; everything else waits, and only this class counts as a measured run. Use it for benches, timing replays, anything whose numbers are reported. A micro bench started in a slot class has void timings (builds run beside it).
 - `build` / `check` / `test` with `--slots N`: up to N jobs of the class run side by side (shared lock plus one of N tokens), never beside an exclusive job; an exclusive job waits for the slots to drain, and slot jobs wait for `--min-free-mb` of free RAM. Default caps: build none, check 1800 s, test 3600 s. The tokens of a class go in order of priority, then arrival, also between different `--slots` values; the wait line says the place (`place 2 of 3 in the queue, behind job ID`), a dead or stopped waiter does not count, and a job started from inside a running job of the class does not queue. A job that waits for its `--min-free-mb` does not hold back later ones; after `pass_s` (120 s) no new one starts while others of its class still run, so a large job is not starved by small ones.
+- How long a waiting `measured` or `timing` job may close the queue: `[jobs] drain_max_s` (120), or `--drain-max S` for one job. Behind a job that may run longer it stands aside: the others start, and `runkit jobs` says whom it waits for. Each drain it gives up makes the next one twice as long, and after `[jobs] drain_patience_s` (1200) it holds the queue until the running jobs end, so its turn is sure. It still never runs beside another job. `0` (either one) = no limit: the queue stays closed from the moment it waits until it has run. An exclusive job of class `heavy` has no limit unless you give one.
+  **When you upgrade:** before this, no limit was the default. A measured job may now start later (up to `drain_patience_s` plus the rest of what runs then) and other jobs run meanwhile. If you give it a short `--wait-max`, or want the machine for it at once, use `--drain-max 0`. Jobs that already wait keep the rule they were started with.
 - A command line containing `--bench` does not make a job measured: the class decides.
 A project wrapper picks the class from its own variables; ours (private) reads `NV_HEAVY_CLASS` (default `build`) and `NV_HEAVY_SLOTS` (default 3) and runs `runkit-heavy --class $CLASS [--slots $SLOTS]` (slots omitted when the class is `measured`). Rule: reported timings come only from `measured` jobs.
 
@@ -376,7 +378,8 @@ runkit plan --for auto|timing|gpu|cpu -- CMD   # the class and slots for CMD, an
 ```
 
 **Queue report.** One job can stop a queue while looking healthy: a single thread at full CPU is never idle. So the queue reports
-a job that has held the lock or a slot for `hold_min` while a job behind it has waited `wait_min`: minutes held, cores really used
+a job that has held the lock or a slot for `hold_min` while a job behind it has waited `wait_min`: minutes held (`LONGER THAN USUAL` when
+its kind never took that long in its last runs), cores really used
 (CPU time over 1 s), last output, class, who waits and for how long, and the queued exclusive job when one closes the queue to
 everything after it.
 
@@ -385,14 +388,26 @@ runkit jobs                     # the lines appear above the JOBS summary
 runkit jobs --report [--json]   # only them (for scripts); reads, changes nothing
 runkit jobs --watch             # each report as it appears, again only after again_min
 runkit wait --report            # ends at the first report: wakes up a script or an agent
+runkit wait --report --host host-a --host host-b   # the same over several machines, this one included
+runkit jobs --report --host host-a [--json]        # one look at them; exit 1 when one did not answer
 ```
 
-`[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s).
+A job that stands aside (`--drain-max`) blocks nobody: it closes no queue, does not end the wait, and counts as waiting behind
+another only after `drain_patience_s`.
+
+**Several machines.** `--host NAME` (repeatable) asks NAME through `runkit-ssh`; every line starts with the machine (`local:` is this
+one). `wait` then ends at the first find of any of them: a queue that stands still, a job that is newly lost, or a machine that did not
+answer `--misses N` looks in a row (`host_misses`, 3). Jobs lost before the first look at a machine are only counted on stderr; what has been
+seen is kept in `$MPK_RUNKIT_HOME/report-lost-seen.json`, so a job lost between two waits is still reported, once. Where runkit is not on the
+PATH of an ssh command, write `--host 'host-a=~/mpk/bin/runkit'` or set `remote_runkit`. The other machines may have an older runkit.
+`hold_min` and `wait_min` are those of the machine that asks. The look there runs `runkit jobs`, which records a lost job as lost, as always.
+
+`[jobs]` in `runkit.toml`, or `MPK_RUNKIT_JOBS_<KEY>`: `hold_min` 6 (0 = off), `wait_min` 2, `again_min` 15, `watch_every` 60 (s),
+`host_misses` 3, `host_timeout_s` 25 (one look at another machine), `remote_runkit` `runkit`.
 Waiting jobs print the line for their own holder, `runkit wait --job` passes it to stderr, and the MCP tool `list_jobs` has it
 in `holders_too_long`. Last output is seen in the `--out` file, in stdout/stderr when they are files, and in the copy that runkit keeps
 (`jobs/<id>.out`) when a job without `--out` writes to a pipe or a terminal: its reader gets everything as before, the copy holds the
-end of it, at most `[jobs] keep_output_mb` (16, 0 = off). It is a report: nothing is stopped. It reads this machine's registry; the queue has no remote mode, so for
-another machine run it there (`runkit-ssh HOST runkit jobs --report`).
+end of it, at most `[jobs] keep_output_mb` (16, 0 = off). It is a report: nothing is stopped.
 
 **Return codes.** A job's own status and the tool's are never mixed up: `wait --job` prints
 `JOB id state=finished outcome=failed rc=75 exit=75`; `rc` is what the job returned, empty when it never ran or was killed.

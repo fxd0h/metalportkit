@@ -172,10 +172,13 @@ def make_record(a):
     if cls == "measured" and a.get("slots"):
         sys.stderr.write("--class measured is exclusive: it cannot take --slots. Fix: leave --slots out\n")
         sys.exit(EX_USAGE)
-    if a.get("drain_max") is not None and (a["drain_max"] <= 0 or not (cls == "timing" if fit else not a.get("slots"))):
-        sys.stderr.write("--drain-max SECONDS (above 0) is for a job that runs alone: --class measured or timing, or a job "
+    drain = a.get("drain_max")
+    if drain is not None and (not 0 <= drain < float("inf") or not (cls == "timing" if fit else not a.get("slots"))):
+        sys.stderr.write("--drain-max SECONDS (0 = no limit) is for a job that runs alone: --class measured or timing, or a job "
                          "without --slots of class heavy. Fix: leave it out\n")
         sys.exit(EX_USAGE)
+    if drain is None and cls in ("timing", "measured"):
+        drain = max(0.0, conf("jobs", "drain_max_s", 120.0)) or None      # a 0 of the command line stays 0: relaunch keeps it
     cap = a.get("timeout")
     if cap is None:
         env = cfg.get("caps", cls, None)
@@ -197,7 +200,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": a.get("drain_max"), "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
+        "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark")),
@@ -563,7 +566,7 @@ class Admission(object):
         after patience_s() it holds the queue until the running jobs end, and only jobs that end before them still start."""
         j, t = self.job, now()
         held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
-                and not r.get("inside")]
+                and not r.get("inside") and still_runs(r)]
         group = self.drain_group()
         lead = group[0]
         a = j["aside"]
@@ -763,6 +766,28 @@ def patience_s():
     return float(conf("jobs", "drain_patience_s", 1200.0))
 
 
+def still_runs(r):
+    """A record can say `running` for a job whose supervisor was killed: nobody waits for that one, unless it was admitted
+    by memory and its own process lives on (then it still holds its reservation, see live_fit)."""
+    return classify(r, reap=False)[0] == "running" or bool(r.get("fit") and sched.same_process(r.get("pid"), r.get("pid_start")))
+
+
+def over_usual(r, t):
+    """The longest of the last complete runs of this kind of job (s), when this run is well past it; else None."""
+    p = sched.profile(r.get("kind") or sched.kind_of(r.get("cmd") or []), sched.machine()) or {}
+    s = p.get("seconds")
+    return s if p.get("n") and s is not None and t - r["started_at"] > s * 1.2 + 2 else None
+
+
+def over_text(s):
+    return "" if s is None else ", LONGER THAN USUAL (at most %s in its last runs)" % mins(s)
+
+
+def aside_s():
+    """How long a job that stands aside does not count as one that waits behind another, for the queue report."""
+    return patience_s() or 1200.0
+
+
 def can_backfill(job, holder):
     """May the queued slot job `job` start although `holder` holds the queue? Only when it ends before the longest job
     that `holder` waits for: by its earlier runs, else by its wall cap, and only while one of those jobs still runs."""
@@ -832,21 +857,23 @@ def what_is(r):
                                      for c in r.get("cmd") or [])[:90]
 
 
-def queue_report(records, t, hold_s, wait_s):
+def queue_report(records, t, hold_s, wait_s, aside=1200.0):
     """records: [(record, state)] with the state `classify` gives. -> one dict per job that has held for hold_s while at
-    least one job behind it has waited for wait_s. Pure: nothing is read, written or signalled."""
+    least one job behind it has waited for wait_s. A job that stands aside (--drain-max) closes no queue, and waits by its
+    own rule: it counts as waiting only after `aside` seconds. Pure: nothing is read, written or signalled."""
     if not hold_s:
         return []
     queued = [r for r, st in records if st == "queued" and not r.get("mark_wait")]   # those wait for a file, not for h
-    exclusive = sorted((r for r in queued if r.get("exclusive")), key=lambda r: r["queued_at"])
+    exclusive = sorted((r for r in queued if r.get("exclusive") and not r.get("aside")), key=lambda r: r["queued_at"])
     out = []
     for h, st in records:
         if st != "running" or not h.get("started_at") or t - h["started_at"] < hold_s:
             continue
         # behind this job: everything when it or a queued job is exclusive (a queued exclusive job closes the gate to
         # every job that comes after it), else the jobs of its class
-        behind = [q for q in queued if exclusive or h.get("exclusive") or q.get("class") == h.get("class")
+        behind = [q for q in queued if exclusive or h.get("exclusive") or q.get("exclusive") or q.get("class") == h.get("class")
                   or (q.get("fit") and h.get("fit"))]
+        behind = [q for q in behind if not q.get("aside") or t - q["queued_at"] >= aside]
         waiting = sorted((q for q in behind if t - q["queued_at"] >= wait_s), key=lambda q: q["queued_at"])
         if not waiting:
             continue
@@ -891,12 +918,12 @@ def place_report():
         out.append({"format": "runkit-queue-place", "id": q["id"], "what": what_is(q), "state": "aside" if a else "holds",
                     "for_s": t - since, "drain_max": q["drain_max"], "behind": behind,
                     "after": [{"id": i, "what": what_is(running[i]), "held_s": t - running[i]["started_at"],
-                               "left_s": seconds_left(running[i], t)} for i in ids]})
+                               "left_s": seconds_left(running[i], t), "usual_s": over_usual(running[i], t)} for i in ids]})
     return out
 
 
 def place_line(x):
-    after = ", ".join("%s (%s) running %s, %s" % (h["id"], h["what"], mins(h["held_s"]),
+    after = ", ".join("%s (%s) running %s%s, %s" % (h["id"], h["what"], mins(h["held_s"]), over_text(h.get("usual_s")),
                       "time left unknown" if h["left_s"] is None else "about %s left" % mins(h["left_s"])) for h in x["after"][:4])
     head = "QUEUE job %s (%s) --drain-max %gs" % (x["id"], x["what"], x["drain_max"])
     if x["state"] == "aside":
@@ -910,11 +937,12 @@ def current_report():
     hold_s, wait_s = limits()[:2]
     if not hold_s:
         return []
-    out = queue_report([(r, classify(r, reap=False)[0]) for r in all_recs()], now(), hold_s, wait_s)
+    out = queue_report([(r, classify(r, reap=False)[0]) for r in all_recs()], now(), hold_s, wait_s, aside_s())
     if out:
         used = cores_used([x["pid"] for x in out if x["pid"]])
         for x in out:
             x["cores"] = used.get(x["pid"])
+            x["usual_s"] = over_usual(read_rec(x["id"]) or {"started_at": now()}, now())
     return out
 
 
@@ -927,9 +955,9 @@ def report_line(x):
     last = ("output not visible" if last == "not visible" else
             "no output since it started" if last is None else "last output %s ago" % mins(last))
     w = x["waiting"]
-    line = "QUEUE job %s (%s) class=%s%s has held its %s %s, cores=%s, %s; %d waiting: %s" % (
+    line = "QUEUE job %s (%s) class=%s%s has held its %s %s%s, cores=%s, %s; %d waiting: %s" % (
         x["id"], x["what"], x["class"], " (exclusive)" if x["exclusive"] else "",
-        "lock" if x["exclusive"] else "slot", mins(x["held_s"]), "?" if x["cores"] is None else "%.2f" % x["cores"],
+        "lock" if x["exclusive"] else "slot", mins(x["held_s"]), over_text(x.get("usual_s")), "?" if x["cores"] is None else "%.2f" % x["cores"],
         last, len(w), ", ".join("%s (class=%s%s) %s" % (q["id"], q["class"], " exclusive" if q["exclusive"] else "",
                                                       mins(q["waited_s"])) for q in w[:6]) + (", ..." if len(w) > 6 else ""))
     if x["blocking_exclusive"]:
@@ -1689,8 +1717,9 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    do not ask for the machine before a line of FILE starts with PREFIX (the text after the first ':').
                    Meanwhile it holds nobody back, and `runkit jobs` says what it waits for. --wait-max counts this wait
                    too. A mark already in the file counts: name one that only this run can write
-  --drain-max S    for a job that runs alone (measured, timing): while it waits it closes the queue, so say how long that
-                   may last. While a running job may go on for longer (the earlier runs of the same command; without
+  --drain-max S    for a job that runs alone: while it waits it closes the queue, and this is how long that may last.
+                   Default for measured and timing: [jobs] drain_max_s (120); 0 = no limit, it keeps the queue closed until
+                   it starts. Class heavy has no limit unless you give one. While a running job may go on for longer (the earlier runs of the same command; without
                    them, or past them, its wall cap) it does not close the queue and says which job it waits for. When S
                    passes it gives its place back. Each drain given up, and each time new long jobs took the slots,
                    doubles S. Several such jobs share one drain and run one after the other. After
@@ -1901,6 +1930,11 @@ WAIT_USAGE = """runkit wait --pid N | --done FILE | --job ID [--timeout S] [--po
   --job ID     until the job is finished; prints `JOB <id> state=... outcome=... rc=...`
   --report     until the queue has something to report (see `runkit jobs -h`): prints the QUEUE line(s), exit 0.
                Looks every [jobs] watch_every seconds (default 60; --poll S overrides). Stops nothing.
+               --host NAME (repeatable) looks at that machine too, through runkit-ssh, besides this one. Every line starts
+               with the machine (`local:` is this one). It then also ends when a job is newly lost, and when a machine
+               did not answer --misses N looks in a row ([jobs] host_misses, default 3).
+               --host NAME=COMMAND when runkit is not `runkit` there ([jobs] remote_runkit), e.g. host-a=~/mpk/bin/runkit
+               A job that stands aside blocks nobody and does not end the wait.
   --timeout S  give up after S seconds (default: wait forever)
 Exit: 0 done (job: finished with its own rc 0) | 1 job finished with a non-zero rc | 70 job LOST | 71 job killed as
 idle | 76 job stopped by the wired guard | 124 job killed by its wall cap | 75 --timeout expired, still waiting | 3 no such job | 2 usage.
@@ -1909,7 +1943,7 @@ Other job outcomes (refused 78, gave up 75, signal 128+N) are returned as that c
 
 
 def cmd_wait(argv):
-    sel, val, timeout, poll = None, None, None, None
+    sel, val, timeout, poll, hosts, misses = None, None, None, None, [], None
     i = 0
     while i < len(argv):
         x = argv[i]
@@ -1924,6 +1958,12 @@ def cmd_wait(argv):
                 sys.stderr.write("runkit wait: give exactly one of --pid, --done, --job, --report\n")
                 return EX_USAGE
             sel, val = x[2:], argv[i + 1]
+            i += 2
+        elif x == "--host" and i + 1 < len(argv):
+            hosts.append(argv[i + 1])
+            i += 2
+        elif x == "--misses" and i + 1 < len(argv) and argv[i + 1].isdigit() and int(argv[i + 1]) > 0:
+            misses = int(argv[i + 1])
             i += 2
         elif x == "--timeout" and i + 1 < len(argv):
             timeout = float(argv[i + 1])
@@ -1941,6 +1981,9 @@ def cmd_wait(argv):
     if not sel:
         sys.stderr.write(WAIT_USAGE)
         return EX_USAGE
+    if (hosts or misses) and not (hosts and sel == "report"):
+        sys.stderr.write("runkit wait: --host NAME and --misses N go with --report. Fix: runkit wait --report --host NAME\n")
+        return EX_USAGE
     if sel == "pid":
         try:
             val = int(val)
@@ -1956,6 +1999,10 @@ def cmd_wait(argv):
         if not limits()[0]:
             sys.stderr.write("runkit wait: the queue report is off ([jobs] hold_min = 0)\n")
             return EX_USAGE
+        if hosts:
+            import runkit_hosts
+            hosts = parse_hosts(hosts)
+            return EX_USAGE if hosts is None else runkit_hosts.wait(hosts, every, timeout, misses or max(1, conf("jobs", "host_misses", 3)))
         while True:
             found = current_report()
             if found:
@@ -1997,6 +2044,16 @@ def cmd_wait(argv):
         time.sleep(poll)
 
 
+def parse_hosts(texts):
+    """--host values -> [(name, command)], each once, without this machine (it is always looked at). None = usage error, said."""
+    import runkit_hosts
+    try:
+        return [h for h in dict(runkit_hosts.parse(x) for x in texts).items() if h[0] != runkit_hosts.LOCAL]
+    except ValueError as e:
+        sys.stderr.write("runkit: %s\n" % e)
+        return None
+
+
 def wait_exit(r, st):
     if st == "lost":
         return EX_LOST
@@ -2014,12 +2071,14 @@ runkit jobs scrub [--apply]            take secret values out of the existing jo
 runkit jobs [--all] [--json] [--job ID] [--ack-lost] [--prune DAYS]
 runkit jobs --profiles [--json]        what each kind of job needs on this machine, from its last runs
 runkit jobs --report [--json]          only the queue report, one line (or JSON object) per holder; reads, changes nothing
+runkit jobs --report --host NAME ...   the same for this machine and others, plus lost jobs not acknowledged and machines that
+                                       do not answer (exit 1). NAME=COMMAND: see `runkit wait -h`
 runkit jobs --watch [--every S]        print each report as it appears, again only after [jobs] again_min; ends on Ctrl-C
   Queue report: a job that has held the lock or a slot for [jobs] hold_min (default 6; 0 = off) while a job behind it has
-  waited wait_min (default 2): minutes held, cores really used (CPU time over 1 s), last output, class, who waits and for
+  waited wait_min (default 2): minutes held (and whether that is longer than its last runs), cores really used (CPU time over 1 s), last output, class, who waits and for
   how long, and the queued exclusive job when one closes the queue. `runkit jobs` shows the same lines, and
-  `runkit wait --report` ends at the first one. Nothing is ever stopped. This machine's registry only: for another
-  machine run the same command there (runkit-ssh HOST runkit jobs --report).
+  `runkit wait --report` ends at the first one. Nothing is ever stopped. A job
+  that stands aside closes no queue and counts as waiting only after [jobs] drain_patience_s.
   --report and --watch also print one line per queued --drain-max job: closes the queue or stands aside, since when, after whom.
   The registry of jobs started through runkit (`runkit start`, `runkit-heavy`). One line per job:
     queued    waiting for the machine, with a LIVE waiter process (and why it waits)
@@ -2230,7 +2289,7 @@ def cmd_jobs(argv):
     if argv and argv[0] == "scrub":
         return cmd_scrub(argv[1:])
     allj, as_json, one, ack, prune = False, False, None, False, None
-    report, watch, every, profiles = False, False, None, False
+    report, watch, every, profiles, hosts = False, False, None, False, []
     i = 0
     while i < len(argv):
         x = argv[i]
@@ -2240,6 +2299,9 @@ def cmd_jobs(argv):
             watch = True
         elif x == "--profiles":
             profiles = True
+        elif x == "--host" and i + 1 < len(argv):
+            hosts.append(argv[i + 1])
+            i += 1
         elif x == "--every" and i + 1 < len(argv):
             every = float(argv[i + 1])
             i += 1
@@ -2262,6 +2324,9 @@ def cmd_jobs(argv):
             sys.stderr.write(JOBS_USAGE)
             return EX_USAGE
         i += 1
+    if hosts and (watch or not report):
+        sys.stderr.write("runkit jobs: --host goes with --report. Fix: runkit jobs --report --host NAME, or runkit wait --report --host NAME\n")
+        return EX_USAGE
     if profiles:
         return show_profiles(as_json)
     if watch:
@@ -2275,6 +2340,10 @@ def cmd_jobs(argv):
                 time.sleep(every or every_s)
         except KeyboardInterrupt:
             return 0
+    if hosts:
+        import runkit_hosts
+        hosts = parse_hosts(hosts)
+        return EX_USAGE if hosts is None else runkit_hosts.report(hosts, as_json)
     if report:
         for x in current_report():
             print(json.dumps(x, sort_keys=True) if as_json else report_line(x))
