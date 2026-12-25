@@ -1,6 +1,6 @@
 # metalbits
 
-Small building blocks for Metal renderers written in Rust. Three independent pieces, each with a small API, tested
+Small building blocks for people who write or port a Metal renderer in Rust. Three independent pieces, each with a small API, tested
 with synthetic data and on a real Metal device:
 
 | piece | question it answers | needs Metal |
@@ -9,19 +9,22 @@ with synthetic data and on a real Metal device:
 | `clock` + `retire` | Has the GPU finished everything that could still read this resource, so that I can free it? | no (`metal::track` ties it to a commit) |
 | `encdedup` | Which encoder `set*` calls would change nothing, so that I can skip them? | no (`metal::RenderDedup`, `ComputeDedup`, `ArgumentDedup` wrap real encoders and argument tables) |
 
-![metalbits: pass waits from memory reach, an epoch clock with a retire queue, and a redundant-state filter](../../docs/metalbits/overview.svg)
+![metalbits: pass waits from memory reach, an epoch clock with a retire queue, and a redundant-state filter](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/metalbits/overview.svg)
 
 *Left to right, top to bottom: hazard-based waits between passes, the retire queue behind an epoch clock, and the encoder filter.*
 
 Written in Rust (edition 2021). The pure parts depend on `libc` only. The `metal` feature (on by default, macOS only)
 adds `objc2`, `objc2-metal` and `block2`. The `metal` module is Metal 4 only: it needs macOS 26 and a GPU of the Metal 4
-family at run time (check `supportsFamily(MTLGPUFamily::Metal4)`). License MIT. Status 0.1, not published to crates.io.
+family at run time (check `supportsFamily(MTLGPUFamily::Metal4)`). License MIT. Status 0.1.
+
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. It works without the rest.
 
 ## Why
 
 A renderer that ports a frame from another API often has to answer three questions that Metal does not answer for it.
 
-1. Metal 3 and Metal 4 give you manual synchronisation (fences, barriers) or untracked resources. Chaining every pass
+1. Metal 4 leaves synchronisation to you (barriers, fences, events). Chaining every pass
    behind the previous one is correct but serial. If you know each pass's reads and writes you can wait only where a
    hazard exists.
 2. A resource the CPU has finished with may still be read by a command buffer in flight. Freeing it early is a
@@ -59,7 +62,7 @@ one wait, and every chain's words equal the CPU's.
 
 ## clock and retire
 
-```rust
+```rust,ignore
 use metalbits::{clock::{Clock, mask}, retire::Retire, metal::track};
 
 let clock = Clock::new(2);                    // domain 0: graphics queues, domain 1: upload queue
@@ -95,7 +98,7 @@ after the feedback of its commit arrives.
 
 ## encdedup
 
-```rust
+```rust,ignore
 use metalbits::metal::{ArgumentDedup, RenderDedup};
 
 let d = RenderDedup::new(&encoder);
@@ -127,9 +130,15 @@ cargo test --release --no-default-features                        # pure parts o
 
 Metal tests print `SKIPPED` and pass when there is no Metal 4 device.
 
+## Limits
+
+- `deps` knows only what you tell it: a read you forget to declare is a wait that is missing. `Access::everything()` is the safe answer.
+- The saving of the encoder filter was counted, not timed.
+- The `metal` module does not work on virtual machines without a Metal 4 GPU.
+
 ## Related
 
-The Metal pipeline-archive note is in [docs/mtl4-archive](../../docs/mtl4-archive/README.md): why `serializeAsArchiveAndFlush`
+The Metal pipeline-archive note is in [docs/mtl4-archive](https://github.com/fxd0h/metalportkit/blob/main/docs/mtl4-archive/README.md): why `serializeAsArchiveAndFlush`
 returns NO unless the serializer is configured with `CaptureBinaries` alone.
 
 ## License

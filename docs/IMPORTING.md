@@ -6,8 +6,8 @@ Targets: a Rust library goes to `crates/<name>` (workspace members are `crates/*
 edit); a bash or Python tool goes to `tools/<name>`; notes and SVGs go to `docs/<name>/`.
 
 ```sh
-W=~/work/monorepo; M=~/Documents/github/fxd0h-libs/metalportkit
-cd $W && git clone ~/Documents/github/fxd0h-libs/<name> <name>-imp && cd <name>-imp
+W=~/work/monorepo; M=~/work/metalportkit
+cd $W && git clone ~/work/<name> <name>-imp && cd <name>-imp
 # the repo must have its work committed first (a clone only gets commits)
 git filter-repo --mailmap ../mailmap.txt \
   --path Cargo.toml --path src --path tests --path examples --path include --path README.md \

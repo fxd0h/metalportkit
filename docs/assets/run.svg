@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">One measured run, from start to verdict</title>
+  <desc id="d">A run passes five steps: the gate checks binary, cache and switches, the lock waits until the machine is free, the run is watched, the unchanged program gives the noise, and the compare step judges the change against it. The gate, the wait and the watch can each end the run without a verdict. An example with real numbers stands below.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+  </defs>
+  <rect width="1200" height="860" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="858" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">One measured run, from start to verdict</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Each step can say no. A run that could not be checked is void, never a pass.</text>
+  <rect x="44" y="118" width="200" height="190" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="62" y="150" fill="#f8fafc" font-size="20" font-weight="700">1  Gate</text>
+  <text x="62" y="180" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">runkit-fresh-gate</text>
+  <text x="62" y="214" fill="#a9b6c9" font-size="16">right binary?</text>
+  <text x="62" y="238" fill="#a9b6c9" font-size="16">cache complete?</text>
+  <text x="62" y="262" fill="#a9b6c9" font-size="16">switches known?</text>
+  <path d="M 244 213 H 269" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="272" y="118" width="200" height="190" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="290" y="150" fill="#f8fafc" font-size="20" font-weight="700">2  Lock</text>
+  <text x="290" y="180" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">runkit start</text>
+  <text x="290" y="214" fill="#a9b6c9" font-size="16">--class timing</text>
+  <text x="290" y="238" fill="#a9b6c9" font-size="16">waits its turn</text>
+  <text x="290" y="262" fill="#a9b6c9" font-size="16">and runs alone</text>
+  <path d="M 472 213 H 497" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="500" y="118" width="200" height="190" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="518" y="150" fill="#f8fafc" font-size="20" font-weight="700">3  Run</text>
+  <text x="518" y="180" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">runkit-contention</text>
+  <text x="518" y="214" fill="#a9b6c9" font-size="16">your program runs</text>
+  <text x="518" y="238" fill="#a9b6c9" font-size="16">other load is</text>
+  <text x="518" y="262" fill="#a9b6c9" font-size="16">sampled beside it</text>
+  <path d="M 700 213 H 725" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="728" y="118" width="200" height="190" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="746" y="150" fill="#f8fafc" font-size="20" font-weight="700">4  Noise</text>
+  <text x="746" y="180" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">N unchanged runs</text>
+  <text x="746" y="214" fill="#a9b6c9" font-size="16">the same program</text>
+  <text x="746" y="238" fill="#a9b6c9" font-size="16">again: how far does</text>
+  <text x="746" y="262" fill="#a9b6c9" font-size="16">it move by itself?</text>
+  <path d="M 928 213 H 953" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="956" y="118" width="200" height="190" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="974" y="150" fill="#f8fafc" font-size="20" font-weight="700">5  Compare</text>
+  <text x="974" y="180" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">runkit-speed-gate</text>
+  <text x="974" y="214" fill="#a9b6c9" font-size="16">slower by more than</text>
+  <text x="974" y="238" fill="#a9b6c9" font-size="16">the noise and a</text>
+  <text x="974" y="262" fill="#a9b6c9" font-size="16">floor? then FAIL</text>
+  <path d="M 144 308 V 344" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-green)"/>
+  <rect x="44" y="348" width="200" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="144" y="377" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">REFUSED</text>
+  <text x="144" y="401" fill="#a9b6c9" font-size="16" text-anchor="middle">exit 78, not started</text>
+  <path d="M 372 308 V 344" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-green)"/>
+  <rect x="272" y="348" width="200" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="372" y="377" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">GAVE UP WAITING</text>
+  <text x="372" y="401" fill="#a9b6c9" font-size="16" text-anchor="middle">exit 75, not started</text>
+  <path d="M 600 308 V 344" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-green)"/>
+  <rect x="500" y="348" width="200" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="600" y="377" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">CONTENDED or VOID</text>
+  <text x="600" y="401" fill="#a9b6c9" font-size="16" text-anchor="middle">run it again</text>
+  <path d="M 1056 308 V 344" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+  <rect x="956" y="348" width="200" height="70" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="1056" y="377" fill="#f8fafc" font-size="18" font-weight="700" text-anchor="middle">PASS or FAIL</text>
+  <text x="1056" y="401" fill="#a9b6c9" font-size="16" text-anchor="middle">exit 0 or 1</text>
+  <line x1="44" y1="452" x2="1156" y2="452" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="44" y="486" fill="#a9b6c9" font-size="16" font-weight="700">STEPS 4 AND 5 WITH REAL NUMBERS: SORTING, MEDIAN OF 5 RUNS</text>
+  <rect x="450.08" y="506" width="38.92" height="196" fill="#29241a" stroke="#e2b340" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="44" y="548" fill="#dbe4f0" font-size="17">unchanged</text>
+  <rect x="230" y="520" width="220.08" height="42" rx="6" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="438.08" y="547" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="end">27.86 ms</text>
+  <text x="44" y="610" fill="#dbe4f0" font-size="17">the same again</text>
+  <rect x="230" y="582" width="219.8" height="42" rx="6" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="437.8" y="609" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="end">27.85 ms</text>
+  <text x="44" y="672" fill="#dbe4f0" font-size="17">half as much more</text>
+  <rect x="230" y="644" width="693" height="42" rx="6" fill="#3a1822" stroke="#f0616d" stroke-width="2"/>
+  <text x="911" y="671" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="end">44.75 ms</text>
+  <text x="503" y="536" fill="#a9b6c9" font-size="16">yellow: how much slower it may get, 1.39 ms.</text>
+  <text x="503" y="560" fill="#a9b6c9" font-size="16">5 %, or 1.5 x the spread (0.82 ms) if that is more</text>
+  <text x="503" y="610" fill="#f8fafc" font-size="17" font-weight="700">PASS: inside</text>
+  <text x="937" y="671" fill="#f8fafc" font-size="17" font-weight="700">FAIL: +16.89 ms</text>
+  <text x="230" y="726" fill="#a9b6c9" font-size="16">The bars start at 20 ms.</text>
+  <text x="44" y="768" fill="#a9b6c9" font-size="16">Python sorting 300,000 and 450,000 numbers on an M5 Max with some other work running (load average 8). The variants took turns.</text>
+  <text x="44" y="792" fill="#a9b6c9" font-size="16">The limits are settings: 0.3 ms, 5 % and 1.5 x the spread. A stage has to pass all three to count as slower.</text>
+  <text x="44" y="830" fill="#a9b6c9" font-size="16">Labels under the steps name the commands. runkit-experiment runs a whole comparison from one table of variants.</text>
+</svg>

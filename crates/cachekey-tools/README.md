@@ -1,6 +1,17 @@
 # cachekey-tools
 
-`cachekey-gate`: the launch decision over [`cachekey`](../cachekey) completeness stamps (layer L4: a process, never
+`cachekey-gate` answers one question before a launch: is the cache of this run complete? If it cannot prove it, it refuses. For scripts
+that start programs with large caches (shaders, assets).
+
+```sh
+cargo install --git https://github.com/fxd0h/metalportkit cachekey-tools
+printf '# cachekey.rules 1\nprefix\tAPP_\nswitch\tAPP_FAST\n' > app.rules
+APP_FAST=1 cachekey-gate fingerprint --rules app.rules --base build-1
+APP_FAST=1 cachekey-gate check --rules app.rules --base build-1 --dir . --build build-1    # no stamp yet: exit 78
+```
+
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. It is the launch decision over [`cachekey`](https://github.com/fxd0h/metalportkit/tree/main/crates/cachekey) completeness stamps (layer L4: a process, never
 linked into the program under test). The library computes the fingerprint and reads and writes stamps; this tool
 decides.
 

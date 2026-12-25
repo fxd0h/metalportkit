@@ -9,13 +9,13 @@ Requires: a reverse-engineering tool that can open the binary (REA, a disassembl
 facts store. The metalportkit MCP server exposes one as `find_fact` and `add_fact` (SQLite, one file).
 
 ## Loop
-1. Query the store first: `revfacts.query` with the words, the address or the hash. If a fact answers it, use it and
+1. Query the store first: `find_fact` (by hand: `revfacts q`) with the words, the address or the hash. If a fact answers it, use it and
    its status; do not re-derive.
 2. Not there: write the question down in a queue file (time, role, question, why it is needed), keep working on
    something else, and let the coordinator send the whole queue to the reverse-engineering agent in one batch.
    Questions are batched because opening a large binary is slow and each session has to rebuild its context.
 3. The reverse-engineering agent answers from the binary, not from memory or from how similar programs usually
-   behave. Each answer goes into the store before it is reported: `revfacts.add`.
+   behave. Each answer goes into the store before it is reported: `add_fact` (by hand: `revfacts add`).
 4. Do not design or conclude about the binary's behaviour from a guess. If there is no fact, there is a question.
 
 ## What a fact looks like

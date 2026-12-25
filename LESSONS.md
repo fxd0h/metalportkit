@@ -12,8 +12,6 @@ What porting work taught us, as tools and rules (generic; details in [docs/runki
 | 6 | Capture on a scene event + N frames; live dump is truth over replay | `runkit-trigger` (section 6) | `test_trigger` |
 | 7 | Black means every plane black; label what limits the frame rate | `runkit-verdict` (section 7) | `test_verdict` |
 | 8 | Cache key = only cache-affecting inputs, each with evidence | `runkit-fingerprint` (section 8) | `test_fingerprint` |
-
-Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
 | 9 | In-run A/B arms are read per segment, dropping flip-straddling windows, ABBA-paired | `runkit-ab-read` | `--selftest` |
 | 10 | An A/B is void when the arms ran at different thermal pressure or clocks | `runkit-thermal` | `--selftest` |
 | 11 | The frame is bound by a wait-for chain, not by the busiest thread | `runkit-critpath` | `--selftest` |
@@ -32,6 +30,11 @@ Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append 
 | 29 | Threads against processes are compared behind one start gate that both sides see; an in-process barrier aligns threads only | doc (section 29) | n/a |
 | 30 | A mutant control proves the mutant is what ran: best one binary, fault switched by an environment variable | doc (section 30) | n/a |
 | 31 | A corpus test on one thread holds its slot and the queue: split it into parts inside one slot | doc (section 31) | n/a |
+| 32 | A guard around one command does not protect the machine; one watcher does, however a job was started | `runkit memwatch` (section 32) | `selftest.sh` |
+| 33 | An idle worker can be a worker without a core | `runkit-critpath stretches` (section 33) | `--selftest` |
+
+Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
+Sections 19 to 23 are below.
 
 ## 19. Nondeterministic scenes void A/B runs (18 Dec)
 Scripted runs from the same save and the same key presses can land in different game states (here: two scene states ~10 ms GPU apart, plus a menu-like "no world" state that still shows 30+ fps). Timing the key press to an internal milestone did not fix it. Classify every run by a scene signature read from the log (e.g. acceleration-structure instance counts and bounds), keep only runs in the expected state, retry the arm otherwise. fps and GPU ms alone cannot tell world from menu.

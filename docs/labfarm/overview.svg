@@ -1,69 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" font-family="Helvetica, Arial, sans-serif" font-size="13">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">labfarm: who may do what, and where</title>
+  <desc id="d">Three machines with roles, a pipeline that hands work from one to the next, and four shared files.</desc>
   <defs>
-    <marker id="ar" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#444"/></marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
   </defs>
-  <rect width="900" height="520" fill="#fff"/>
-  <text x="450" y="26" text-anchor="middle" font-size="16" font-weight="bold">labfarm: roles, pipeline and shared files</text>
-
-  <rect x="30" y="50" width="250" height="150" rx="8" fill="#e8f1fb" stroke="#2b6cb0"/>
-  <text x="155" y="74" text-anchor="middle" font-weight="bold">timing machine</text>
-  <text x="155" y="96" text-anchor="middle">measured runs; builds only when idle</text>
-  <text x="155" y="118" text-anchor="middle">timing lock  (runkit-timing hold)</text>
-  <text x="155" y="140" text-anchor="middle">runkit-timing pause/resume by process group</text>
-  <text x="155" y="162" text-anchor="middle">slots, disk floor, job limit by free RAM</text>
-  <text x="155" y="184" text-anchor="middle" fill="#2b6cb0">role: timing</text>
-
-  <rect x="325" y="50" width="250" height="150" rx="8" fill="#eaf6ec" stroke="#2f855a"/>
-  <text x="450" y="74" text-anchor="middle" font-weight="bold">build / test machine</text>
-  <text x="450" y="96" text-anchor="middle">labfarm run HOST --src WORKTREE -- cmd</text>
-  <text x="450" y="118" text-anchor="middle">rsync of the sources, niced, one job per slot</text>
-  <text x="450" y="140" text-anchor="middle">job group registered by runkit-timing job</text>
-  <text x="450" y="162" text-anchor="middle">slot lock per machine, stale locks reclaimed</text>
-  <text x="450" y="184" text-anchor="middle" fill="#2f855a">role: build, test</text>
-
-  <rect x="620" y="50" width="250" height="150" rx="8" fill="#fdf3e3" stroke="#b7791f"/>
-  <text x="745" y="74" text-anchor="middle" font-weight="bold">cpu machine</text>
-  <text x="745" y="96" text-anchor="middle">translation, corpus jobs</text>
-  <text x="745" y="118" text-anchor="middle">branch-head CI: watcher builds newest head</text>
-  <text x="745" y="140" text-anchor="middle">artefact key rotation: keep N, protect list,</text>
-  <text x="745" y="162" text-anchor="middle">discard dir, disk floor (skip / oldest first)</text>
-  <text x="745" y="184" text-anchor="middle" fill="#b7791f">role: cpu, ci</text>
-
-  <text x="30" y="246" font-weight="bold">pipeline (labfarm pipeline run FILE)</text>
-  <rect x="30" y="258" width="170" height="52" rx="6" fill="#fdf3e3" stroke="#b7791f"/>
-  <text x="115" y="280" text-anchor="middle">stage 1 on cpu</text><text x="115" y="298" text-anchor="middle">translate</text>
-  <rect x="265" y="258" width="170" height="52" rx="6" fill="#eaf6ec" stroke="#2f855a"/>
-  <text x="350" y="280" text-anchor="middle">stage 2 on build</text><text x="350" y="298" text-anchor="middle">compile</text>
-  <rect x="500" y="258" width="170" height="52" rx="6" fill="#e8f1fb" stroke="#2b6cb0"/>
-  <text x="585" y="280" text-anchor="middle">stage 3 on timing</text><text x="585" y="298" text-anchor="middle">copy artefacts</text>
-  <line x1="200" y1="284" x2="262" y2="284" stroke="#444" stroke-width="1.6" marker-end="url(#ar)"/>
-  <line x1="435" y1="284" x2="497" y2="284" stroke="#444" stroke-width="1.6" marker-end="url(#ar)"/>
-  <text x="232" y="276" text-anchor="middle" font-size="11">.done</text>
-  <text x="466" y="276" text-anchor="middle" font-size="11">.done</text>
-  <text x="700" y="278" font-size="12">each stage leaves a marker with a</text>
-  <text x="700" y="296" font-size="12">fingerprint; a rerun resumes at the</text>
-  <text x="700" y="314" font-size="12">first stage without a valid marker</text>
-
-  <text x="30" y="360" font-weight="bold">coordination files (plain TSV, one CLI)</text>
-  <rect x="30" y="372" width="200" height="100" rx="6" fill="#f7f7f7" stroke="#777"/>
-  <text x="130" y="394" text-anchor="middle" font-weight="bold">claims.tsv</text>
-  <text x="130" y="414" text-anchor="middle">who owns which machine</text>
-  <text x="130" y="432" text-anchor="middle">or lock, until when</text>
-  <text x="130" y="454" text-anchor="middle" font-size="11">claims take | release | who</text>
-  <rect x="250" y="372" width="200" height="100" rx="6" fill="#f7f7f7" stroke="#777"/>
-  <text x="350" y="394" text-anchor="middle" font-weight="bold">pending-jobs.tsv</text>
-  <text x="350" y="414" text-anchor="middle">queued jobs, results unread</text>
-  <text x="350" y="432" text-anchor="middle">(runkit-pending)</text>
-  <text x="350" y="454" text-anchor="middle" font-size="11">pending add | check</text>
-  <rect x="470" y="372" width="200" height="100" rx="6" fill="#f7f7f7" stroke="#777"/>
-  <text x="570" y="394" text-anchor="middle" font-weight="bold">batch-next.tsv</text>
-  <text x="570" y="414" text-anchor="middle">arms for the next build,</text>
-  <text x="570" y="432" text-anchor="middle">one sealed batch per train</text>
-  <text x="570" y="454" text-anchor="middle" font-size="11">batch add | seal | done</text>
-  <rect x="690" y="372" width="180" height="100" rx="6" fill="#f7f7f7" stroke="#777"/>
-  <text x="780" y="394" text-anchor="middle" font-weight="bold">next-tasks.tsv</text>
-  <text x="780" y="414" text-anchor="middle">idle machine gets a task</text>
-  <text x="780" y="432" text-anchor="middle">through a hook</text>
-  <text x="780" y="454" text-anchor="middle" font-size="11">idle --watch | tasks add</text>
-  <text x="450" y="506" text-anchor="middle" font-size="12" fill="#555">Everything is configured in metalportkit.toml [labfarm.*]; the tool contains no machine names, paths or project names.</text>
+  <rect width="1200" height="800" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="798" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">labfarm: who may do what, and where</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">The machines and their roles are in your metalportkit.toml. The three here are an example.</text>
+  <rect x="44" y="112" width="352" height="130" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="60" y="147.5" fill="#f8fafc" font-size="19" font-weight="700">Timing machine</text>
+  <text x="60" y="171.5" fill="#a9b6c9" font-size="16">measured runs, one at a time</text>
+  <text x="60" y="195.5" fill="#a9b6c9" font-size="16">runkit-timing holds its lock</text>
+  <text x="60" y="219.5" fill="#a9b6c9" font-size="16">others are paused or wait</text>
+  <rect x="424" y="112" width="352" height="130" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="440" y="147.5" fill="#f8fafc" font-size="19" font-weight="700">Build machine</text>
+  <text x="440" y="171.5" fill="#a9b6c9" font-size="16">labfarm run, labfarm build</text>
+  <text x="440" y="195.5" fill="#a9b6c9" font-size="16">a copy of the sources, low priority</text>
+  <text x="440" y="219.5" fill="#a9b6c9" font-size="16">as many jobs as memory allows</text>
+  <rect x="804" y="112" width="352" height="130" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="820" y="147.5" fill="#f8fafc" font-size="19" font-weight="700">CPU machine</text>
+  <text x="820" y="171.5" fill="#a9b6c9" font-size="16">translation, long jobs</text>
+  <text x="820" y="195.5" fill="#a9b6c9" font-size="16">CI of the newest branches</text>
+  <text x="820" y="219.5" fill="#a9b6c9" font-size="16">old results go when the disk fills</text>
+  <text x="44" y="290" fill="#f8fafc" font-size="18" font-weight="700">A pipeline: labfarm pipeline run FILE</text>
+  <rect x="44" y="308" width="240" height="78" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="341.5" fill="#f8fafc" font-size="19" font-weight="700">1  translate</text>
+  <text x="60" y="365.5" fill="#a9b6c9" font-size="16">on the CPU machine</text>
+  <path d="M 284 347 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="334" y="308" width="240" height="78" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="350" y="341.5" fill="#f8fafc" font-size="19" font-weight="700">2  compile</text>
+  <text x="350" y="365.5" fill="#a9b6c9" font-size="16">on the build machine</text>
+  <path d="M 574 347 H 620" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="624" y="308" width="240" height="78" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="640" y="341.5" fill="#f8fafc" font-size="19" font-weight="700">3  publish</text>
+  <text x="640" y="365.5" fill="#a9b6c9" font-size="16">to the timing machine</text>
+  <text x="890" y="330" fill="#a9b6c9" font-size="16">Each finished stage leaves a</text>
+  <text x="890" y="354" fill="#a9b6c9" font-size="16">mark. A second start goes on</text>
+  <text x="890" y="378" fill="#a9b6c9" font-size="16">at the first stage without one.</text>
+  <text x="44" y="440" fill="#f8fafc" font-size="18" font-weight="700">Four shared files, plain TSV</text>
+  <rect x="44" y="458" width="254" height="124" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="490.5" fill="#f8fafc" font-size="19" font-weight="700">Claims</text>
+  <text x="60" y="514.5" fill="#a9b6c9" font-size="16">who has which machine</text>
+  <text x="60" y="538.5" fill="#a9b6c9" font-size="16">or lock, until when</text>
+  <text x="60" y="562.5" fill="#a9b6c9" font-size="16">labfarm claims</text>
+  <rect x="330" y="458" width="254" height="124" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="346" y="490.5" fill="#f8fafc" font-size="19" font-weight="700">Pending</text>
+  <text x="346" y="514.5" fill="#a9b6c9" font-size="16">jobs whose result</text>
+  <text x="346" y="538.5" fill="#a9b6c9" font-size="16">nobody has read</text>
+  <text x="346" y="562.5" fill="#a9b6c9" font-size="16">labfarm pending</text>
+  <rect x="616" y="458" width="254" height="124" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="632" y="490.5" fill="#f8fafc" font-size="19" font-weight="700">Batch</text>
+  <text x="632" y="514.5" fill="#a9b6c9" font-size="16">variants for the</text>
+  <text x="632" y="538.5" fill="#a9b6c9" font-size="16">next build</text>
+  <text x="632" y="562.5" fill="#a9b6c9" font-size="16">labfarm batch</text>
+  <rect x="902" y="458" width="254" height="124" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="918" y="490.5" fill="#f8fafc" font-size="19" font-weight="700">Next tasks</text>
+  <text x="918" y="514.5" fill="#a9b6c9" font-size="16">work for a machine</text>
+  <text x="918" y="538.5" fill="#a9b6c9" font-size="16">that stands idle</text>
+  <text x="918" y="562.5" fill="#a9b6c9" font-size="16">labfarm tasks, idle</text>
+  <rect x="44" y="618" width="1112" height="78" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="651.5" fill="#f8fafc" font-size="19" font-weight="700">labfarm build</text>
+  <text x="60" y="675.5" fill="#a9b6c9" font-size="16">takes the first host with a short queue, copies the results back and compares their sha256; labfarm verify checks again before a launch</text>
+  <text x="44" y="736" fill="#a9b6c9" font-size="16">labfarm places work. It does not judge runs: queue, locks and verdicts on each machine are runkit's.</text>
+  <text x="44" y="760" fill="#a9b6c9" font-size="16">A claim ends by itself after its time, so a forgotten one does no harm.</text>
 </svg>

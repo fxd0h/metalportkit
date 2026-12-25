@@ -1,72 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 632" width="940" height="632" role="img" aria-labelledby="t4">
-<title id="t4">Producer write path step by step, about 2.77 ns per event, and how sampling for hot sites works</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.6;fill:none}
- .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
- </style>
- <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
-<rect class="bg" x="0.5" y="0.5" width="939" height="631" rx="8"/>
-<text class="t" x="24" y="30">Producer write path: trace!(ID, a, b)</text>
-<text class="s" x="24" y="48">Measured 2.77 ns per event (median of 256-event bursts, 1 thread, ring larger than the run; Apple M5 Max).</text>
-<rect class="p" x="24" y="68" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="90">0  tracing on?</text>
-<text class="s" x="36" y="110">one relaxed load of a static; off = nothing else runs, args not evaluated</text>
-<path class="ln" marker-end="url(#ar)" d="M294 124V134"/>
-<rect class="p" x="24" y="134" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="156">1  ts = ticks()</text>
-<text class="s" x="36" y="176">read the counter register (0.25 ns); no syscall</text>
-<path class="ln" marker-end="url(#ar)" d="M294 190V200"/>
-<rect class="p" x="24" y="200" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="222">2  thread-local state</text>
-<text class="s" x="36" y="242">registered? first event only: take a ring, pre-fault its pages (cold path)</text>
-<path class="ln" marker-end="url(#ar)" d="M294 256V266"/>
-<rect class="o" x="24" y="266" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="288">3  room in the ring?</text>
-<text class="s" x="36" y="308">head - tail_cache >= cap ? if so, one acquire load of tail; still full: drops += 1, return</text>
-<path class="ln" marker-end="url(#ar)" d="M294 322V332"/>
-<rect class="g" x="24" y="332" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="354">4  store 4 words</text>
-<text class="s" x="36" y="374">ts, w1, a, b into slot head &amp; (cap - 1): plain stores to this thread's own memory</text>
-<path class="ln" marker-end="url(#ar)" d="M294 388V398"/>
-<rect class="g" x="24" y="398" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="420">5  head += 1; prov.store(head, Relaxed)</text>
-<text class="s" x="36" y="440">relaxed store on every event, no fence</text>
-<path class="ln" marker-end="url(#ar)" d="M294 454V464"/>
-<rect class="o" x="24" y="464" width="540" height="56" rx="5"/>
-<text class="m" x="36" y="486">6  if head % 64 == 0: head.store(head, Release)</text>
-<text class="s" x="36" y="506">one release store per 64 events (~75 ns each, about 1.2 ns per event amortised)</text>
-<rect class="box" x="590" y="68" width="326" height="190" rx="6"/>
-<text class="t" x="604" y="92">What keeps it cheap</text>
-<text x="604" y="116">no lock: one producer per ring, one consumer</text>
-<text x="604" y="136">no syscall, no allocation after the first event</text>
-<text x="604" y="156">no atomic read-modify-write on the hot path</text>
-<text x="604" y="176">head, tail and drop counter on separate</text>
-<text x="604" y="196">  128-byte cache lines (Apple Silicon line size)</text>
-<text x="604" y="216">the release store is paid once per 64 events</text>
-<text x="604" y="236">a full ring costs 0.65 ns: drop and return</text>
-<rect class="box" x="590" y="274" width="326" height="296" rx="6"/>
-<text class="t" x="604" y="298">Sampling a hot site</text>
-<text class="m s" x="604" y="316">trace_sampled!(ID, a, b, 64)</text>
-<text x="604" y="340">each site has its own per-thread countdown</text>
-<text x="604" y="359">skip path: decrement a counter, return</text>
-<text x="604" y="378">  (a, b are not even evaluated)</text>
-<text x="604" y="397">at zero: record one event, weight = gap just</text>
-<text x="604" y="416">  ended, then draw a new gap</text>
-<text x="604" y="435">gap uniform in 1..2*every-1, mean every,</text>
-<text x="604" y="454">  so a periodic caller cannot alias</text>
-<text x="604" y="473">sum of weights = calls (unbiased; short by</text>
-<text x="604" y="492">  the gap still open when tracing stops)</text>
-<text x="604" y="511">measured per call: 1.14 ns at 1 in 16,</text>
-<text x="604" y="530">  0.81 ns at 1 in 64</text>
-<text class="s" x="24" y="598">frame_mark(n) records a frame event and does the release store at once (~75 ns): call it per frame, not per event.</text>
-<text class="s" x="24" y="618">The ~2.77 ns is the store path alone; with a drain thread running and rates paced, the table in the README shows 3.3 to 3.9 ns.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">What one event costs</title>
+  <desc id="d">Seven steps of trace!: is tracing on, read the counter, find the ring of this thread, is there room, store four words, move the provisional head, and every 64 events publish the head.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+  </defs>
+  <rect width="1200" height="800" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="798" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">What one event costs</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">trace!(ID, a, b): 2.77 ns on an M5 Max, one thread, ring larger than the run. Median over bursts of 256 events.</text>
+  <rect x="44" y="112" width="600" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="141.5" fill="#f8fafc" font-size="19" font-weight="700">0  Tracing on?</text>
+  <text x="60" y="165.5" fill="#a9b6c9" font-size="16">one relaxed load; when off, nothing else runs</text>
+  <path d="M 344 182 V 197" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="44" y="200" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="229.5" fill="#f8fafc" font-size="19" font-weight="700">1  Read the tick counter</text>
+  <text x="60" y="253.5" fill="#a9b6c9" font-size="16">0.25 ns, no system call</text>
+  <path d="M 344 270 V 285" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="44" y="288" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="317.5" fill="#f8fafc" font-size="19" font-weight="700">2  Find this thread's ring</text>
+  <text x="60" y="341.5" fill="#a9b6c9" font-size="16">the first event of a thread makes it</text>
+  <path d="M 344 358 V 373" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="44" y="376" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="405.5" fill="#f8fafc" font-size="19" font-weight="700">3  Room in it?</text>
+  <text x="60" y="429.5" fill="#a9b6c9" font-size="16">if not: count a drop, return</text>
+  <path d="M 344 446 V 461" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="44" y="464" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="493.5" fill="#f8fafc" font-size="19" font-weight="700">4  Store 4 words</text>
+  <text x="60" y="517.5" fill="#a9b6c9" font-size="16">plain stores into memory of this thread</text>
+  <path d="M 344 534 V 549" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="44" y="552" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="581.5" fill="#f8fafc" font-size="19" font-weight="700">5  Move the provisional head</text>
+  <text x="60" y="605.5" fill="#a9b6c9" font-size="16">a relaxed store, every event</text>
+  <path d="M 344 622 V 637" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="44" y="640" width="600" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="669.5" fill="#f8fafc" font-size="19" font-weight="700">6  Every 64 events: publish the head</text>
+  <text x="60" y="693.5" fill="#a9b6c9" font-size="16">a release store, about 75 ns, so 1.2 ns an event</text>
+  <rect x="690" y="112" width="466" height="258" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="710" y="146" fill="#f8fafc" font-size="18" font-weight="700">What keeps it cheap</text>
+  <text x="710" y="180" fill="#a9b6c9" font-size="16">one writer and one reader for each ring</text>
+  <text x="710" y="210" fill="#a9b6c9" font-size="16">no lock and no system call</text>
+  <text x="710" y="240" fill="#a9b6c9" font-size="16">no memory request after the first event</text>
+  <text x="710" y="270" fill="#a9b6c9" font-size="16">head, tail and drop count lie on</text>
+  <text x="710" y="300" fill="#a9b6c9" font-size="16">cache lines of their own (128 bytes)</text>
+  <text x="710" y="330" fill="#a9b6c9" font-size="16">a full ring costs 0.65 ns: count, return</text>
+  <rect x="690" y="388" width="466" height="322" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="710" y="422" fill="#f8fafc" font-size="18" font-weight="700">A very hot place: trace_sampled!</text>
+  <text x="710" y="456" fill="#a9b6c9" font-size="16">one call in N on average is recorded</text>
+  <text x="710" y="486" fill="#a9b6c9" font-size="16">the gap is random, so a caller with a</text>
+  <text x="710" y="516" fill="#a9b6c9" font-size="16">fixed rhythm cannot hide</text>
+  <text x="710" y="546" fill="#a9b6c9" font-size="16">each record carries its gap as weight</text>
+  <text x="710" y="576" fill="#a9b6c9" font-size="16">the sum of the weights is the number of calls</text>
+  <text x="710" y="606" fill="#a9b6c9" font-size="16">each call: 1.14 ns at 1 in 16,</text>
+  <text x="710" y="636" fill="#a9b6c9" font-size="16">0.81 ns at 1 in 64</text>
+  <text x="44" y="756" fill="#a9b6c9" font-size="16">With a collector running and 2 million events a second in each thread it is 3.3 to 3.9 ns; the table in the README has all rows.</text>
 </svg>

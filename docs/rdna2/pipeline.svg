@@ -1,51 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" width="880" height="330" font-family="Helvetica, Arial, sans-serif" font-size="13">
-  <title>rdna2-oracle: decode to execute pipeline</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">From shader bytes to a result you can compare</title>
+  <desc id="d">The decoder turns machine code into instructions, the oracle runs them wave by wave on given memory, and the memory afterwards is compared with that of your translation.</desc>
   <defs>
-    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#444"/></marker>
-    <style>.b{fill:#f4f6fa;stroke:#445;stroke-width:1.4}.t{fill:#223}.s{fill:#556;font-size:11px}.k{fill:#e9f3ea;stroke:#365;stroke-width:1.4}.o{fill:#fdf2e3;stroke:#963;stroke-width:1.4}</style>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
   </defs>
-  <rect class="o" x="10" y="20" width="140" height="70" rx="6"/>
-  <text class="t" x="80" y="48" text-anchor="middle">machine code</text>
-  <text class="s" x="80" y="66" text-anchor="middle">bytes of a GFX10.3</text>
-  <text class="s" x="80" y="80" text-anchor="middle">compute shader</text>
-
-  <rect class="b" x="190" y="10" width="270" height="140" rx="6"/>
-  <text class="t" x="325" y="30" text-anchor="middle" font-weight="bold">rdna2-decode</text>
-  <text class="s" x="325" y="52" text-anchor="middle">1. classify the first dword (SOP1/2/C/K/P, SMEM, VOP1/2/C,</text>
-  <text class="s" x="325" y="66" text-anchor="middle">VOP3/3P, DS, MUBUF/MTBUF, MIMG, FLAT/GLOBAL/SCRATCH)</text>
-  <text class="s" x="325" y="84" text-anchor="middle">2. opcode -> mnemonic + operand widths (tables.rs, from LLVM)</text>
-  <text class="s" x="325" y="102" text-anchor="middle">3. fields: operands, modifiers, DPP/SDWA, literal dword</text>
-  <text class="s" x="325" y="120" text-anchor="middle">4. follow branches from offset 0 (data after the end is not code)</text>
-  <text class="s" x="325" y="138" text-anchor="middle">output: Instruction { name, encoding, fields(wave64) }</text>
-
-  <rect class="b" x="500" y="10" width="370" height="140" rx="6"/>
-  <text class="t" x="685" y="30" text-anchor="middle" font-weight="bold">rdna2-oracle: step()</text>
-  <text class="s" x="685" y="52" text-anchor="middle">Wave: SGPRs, per-lane VGPRs, EXEC, VCC, SCC, MODE, pc</text>
-  <text class="s" x="685" y="70" text-anchor="middle">scalar unit | vector ALU (lane by lane under EXEC)</text>
-  <text class="s" x="685" y="88" text-anchor="middle">SMEM / buffer / flat / global | LDS (DS) | images (MIMG)</text>
-  <text class="s" x="685" y="106" text-anchor="middle">group: waves of 64 or 32, barriers, schedules (race check)</text>
-  <text class="s" x="685" y="124" text-anchor="middle">float rules by MODE; approximate results are marked</text>
-  <text class="s" x="685" y="142" text-anchor="middle">Stop::Unsupported / Fault, never a silent guess</text>
-
-  <rect class="k" x="500" y="200" width="170" height="80" rx="6"/>
-  <text class="t" x="585" y="228" text-anchor="middle">Memory (host)</text>
-  <text class="s" x="585" y="246" text-anchor="middle">FlatMemory, images,</text>
-  <text class="s" x="585" y="260" text-anchor="middle">user SGPRs, dispatch</text>
-
-  <rect class="o" x="700" y="200" width="170" height="80" rx="6"/>
-  <text class="t" x="785" y="228" text-anchor="middle">Outcome</text>
-  <text class="s" x="785" y="246" text-anchor="middle">memory after, store log,</text>
-  <text class="s" x="785" y="260" text-anchor="middle">approximate flags</text>
-
-  <rect class="k" x="190" y="200" width="270" height="80" rx="6"/>
-  <text class="t" x="325" y="226" text-anchor="middle">compare (your translator or emulator)</text>
-  <text class="s" x="325" y="246" text-anchor="middle">same input, run it, diff the memory:</text>
-  <text class="s" x="325" y="260" text-anchor="middle">bit-exact, or within ULPs where marked approximate</text>
-
-  <path d="M150 55H190" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
-  <path d="M460 80H500" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
-  <path d="M585 200V150" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
-  <path d="M685 150V200" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none" transform="translate(100 0)"/>
-  <path d="M700 240H460" stroke="#444" stroke-width="1.6" marker-end="url(#a)" fill="none"/>
-  <text class="s" x="10" y="318">round trip check: random words with valid opcodes, decoded here and by llvm-mc, compared (tests/roundtrip.rs)</text>
+  <rect width="1200" height="720" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="718" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">From shader bytes to a result you can compare</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Your translated shader and the oracle get the same input. Then their memory is compared.</text>
+  <rect x="44" y="150" width="220" height="110" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="187.5" fill="#f8fafc" font-size="19" font-weight="700">Machine code</text>
+  <text x="60" y="211.5" fill="#a9b6c9" font-size="16">a compute shader</text>
+  <text x="60" y="235.5" fill="#a9b6c9" font-size="16">for RDNA 2, GFX10.3</text>
+  <rect x="334" y="116" width="350" height="196" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="350" y="160.5" fill="#f8fafc" font-size="19" font-weight="700">rdna2-decode</text>
+  <text x="350" y="184.5" fill="#a9b6c9" font-size="16">finds the format of the word</text>
+  <text x="350" y="208.5" fill="#a9b6c9" font-size="16">name and register widths from tables</text>
+  <text x="350" y="232.5" fill="#a9b6c9" font-size="16">registers, modifiers, literals</text>
+  <text x="350" y="256.5" fill="#a9b6c9" font-size="16">follows branches from offset 0,</text>
+  <text x="350" y="280.5" fill="#a9b6c9" font-size="16">so data behind the end is not code</text>
+  <rect x="754" y="116" width="402" height="196" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="770" y="160.5" fill="#f8fafc" font-size="19" font-weight="700">rdna2-oracle</text>
+  <text x="770" y="184.5" fill="#a9b6c9" font-size="16">waves of 32 or 64 lanes, groups, barriers</text>
+  <text x="770" y="208.5" fill="#a9b6c9" font-size="16">scalar and vector units, one lane at a time</text>
+  <text x="770" y="232.5" fill="#a9b6c9" font-size="16">buffers, shared memory, images</text>
+  <text x="770" y="256.5" fill="#a9b6c9" font-size="16">unknown instruction: it stops and names it</text>
+  <text x="770" y="280.5" fill="#a9b6c9" font-size="16">rounding as the mode register says</text>
+  <path d="M 264 205 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 684 214 H 750" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <rect x="754" y="400" width="402" height="104" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="770" y="434.5" fill="#f8fafc" font-size="19" font-weight="700">Memory after the run</text>
+  <text x="770" y="458.5" fill="#a9b6c9" font-size="16">results of approximate units are marked,</text>
+  <text x="770" y="482.5" fill="#a9b6c9" font-size="16">for example rcp and sqrt</text>
+  <path d="M 955 312 V 396" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <rect x="44" y="400" width="220" height="104" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="434.5" fill="#f8fafc" font-size="19" font-weight="700">Input</text>
+  <text x="60" y="458.5" fill="#a9b6c9" font-size="16">memory, images,</text>
+  <text x="60" y="482.5" fill="#a9b6c9" font-size="16">user registers</text>
+  <path d="M 264 430 H 720 V 290 H 750" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="334" y="452" width="350" height="104" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="350" y="486.5" fill="#f8fafc" font-size="19" font-weight="700">Your translation</text>
+  <text x="350" y="510.5" fill="#a9b6c9" font-size="16">Metal, SPIR-V, CPU code</text>
+  <text x="350" y="534.5" fill="#a9b6c9" font-size="16">of the same shader</text>
+  <path d="M 264 480 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="754" y="556" width="402" height="84" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="770" y="592.5" fill="#f8fafc" font-size="19" font-weight="700">Compare</text>
+  <text x="770" y="616.5" fill="#a9b6c9" font-size="16">bit for bit; within a few ULP where marked</text>
+  <path d="M 955 504 V 552" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 509 556 V 598 H 750" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="44" y="612" fill="#a9b6c9" font-size="16">The decoder is checked against</text>
+  <text x="44" y="636" fill="#a9b6c9" font-size="16">LLVM: about 9,900 random words</text>
+  <text x="44" y="660" fill="#a9b6c9" font-size="16">for each wave size, no difference.</text>
 </svg>

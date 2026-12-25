@@ -1,36 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" width="900" height="300" role="img" aria-labelledby="t">
-<title id="t">How siltune sizes work: the profile lists CPU clusters; fast_cores counts every non-efficiency cluster; the fan-out pool runs at a QoS and joins a workgroup</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .fast{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .eff{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.5;fill:none}
- @media (prefers-color-scheme:dark){
-  .bg{fill:#161b22;stroke:#30363d} text{fill:#e6edf3} .s{fill:#8b949e}
-  .fast{fill:#0d2438;stroke:#58a6ff} .eff{fill:#0f2a17;stroke:#3fb950}
-  .box{fill:#0d1117;stroke:#8b949e} .ln{stroke:#8b949e}
- }
-</style>
-<rect class="bg" x="0.5" y="0.5" width="899" height="299" rx="8"/>
-<text class="t" x="24" y="30">Two layouts, one question: how many fast cores?</text>
-<text class="s" x="24" y="48">M1 to M4: Performance + Efficiency.  M5 Pro and Max: Super + Performance, no efficiency cores.</text>
-<text class="m" x="24" y="88">M4 Pro (preset)</text>
-<rect class="fast" x="170" y="68" width="300" height="30"/><text class="m" x="180" y="88">Performance 10</text>
-<rect class="eff" x="470" y="68" width="120" height="30"/><text class="m" x="480" y="88">Efficiency 4</text>
-<text class="s" x="610" y="88">fast_cores() = 10</text>
-<text class="m" x="24" y="138">M5 Max (preset)</text>
-<rect class="fast" x="170" y="118" width="180" height="30"/><text class="m" x="180" y="138">Super 6</text>
-<rect class="fast" x="350" y="118" width="360" height="30"/><text class="m" x="360" y="138">Performance 12</text>
-<text class="s" x="730" y="138">fast_cores() = 18</text>
-<text class="s" x="170" y="172">Counting only level 0 would give 6 here and leave 12 fast cores idle.</text>
-<rect class="box" x="24" y="196" width="260" height="70"/><text class="m" x="36" y="220">Pool::builder()</text><text class="s" x="36" y="240">workers = fast_cores() - 1</text><text class="s" x="36" y="256">caller works too</text>
-<line class="ln" x1="284" y1="231" x2="330" y2="231"/>
-<rect class="box" x="330" y="196" width="260" height="70"/><text class="m" x="342" y="220">qos::set(class, rel)</text><text class="s" x="342" y="240">each worker, at start</text>
-<line class="ln" x1="590" y1="231" x2="636" y2="231"/>
-<rect class="box" x="636" y="196" width="240" height="70"/><text class="m" x="648" y="220">Workgroup::join()</text><text class="s" x="648" y="240">if the system has one</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 580" width="1200" height="580" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">How many fast cores does this Mac have?</title>
+  <desc id="d">M4 Pro: 10 performance and 4 efficiency cores, so 10 fast ones. M5 Max: 6 super and 12 performance cores, so 18 fast ones.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="580" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="578" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">How many fast cores does this Mac have?</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">M1 to M4 have Performance and Efficiency cores. M5 Pro and Max have Super and Performance: both are fast.</text>
+  <text x="44" y="178" fill="#f8fafc" font-size="18" font-weight="700">M4 Pro</text>
+  <text x="200" y="134" fill="#dbe4f0" font-size="16">Performance 10</text>
+  <rect x="200" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="240" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="280" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="320" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="360" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="400" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="440" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="480" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="520" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="560" y="144" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="614" y="134" fill="#dbe4f0" font-size="16">Efficiency 4</text>
+  <rect x="614" y="144" width="34" height="48" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <rect x="654" y="144" width="34" height="48" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <rect x="694" y="144" width="34" height="48" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <rect x="734" y="144" width="34" height="48" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="980" y="176" fill="#f8fafc" font-size="18" font-weight="700">fast_cores() = 10</text>
+  <text x="44" y="278" fill="#f8fafc" font-size="18" font-weight="700">M5 Max</text>
+  <text x="200" y="234" fill="#dbe4f0" font-size="16">Super 6</text>
+  <rect x="200" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="240" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="280" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="320" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="360" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="400" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="454" y="234" fill="#dbe4f0" font-size="16">Performance 12</text>
+  <rect x="454" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="494" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="534" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="574" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="614" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="654" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="694" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="734" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="774" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="814" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="854" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <rect x="894" y="244" width="34" height="48" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="980" y="276" fill="#f8fafc" font-size="18" font-weight="700">fast_cores() = 18</text>
+  <text x="200" y="324" fill="#a9b6c9" font-size="16">Counting only the first group would give 6 on the M5 Max and leave 12 fast cores without work.</text>
+  <rect x="44" y="364" width="352" height="104" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="60" y="398.5" fill="#f8fafc" font-size="19" font-weight="700">Pool</text>
+  <text x="60" y="422.5" fill="#a9b6c9" font-size="16">workers: fast_cores() - 1</text>
+  <text x="60" y="446.5" fill="#a9b6c9" font-size="16">the caller works too</text>
+  <path d="M 396 416 H 420" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <rect x="424" y="364" width="352" height="104" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="440" y="398.5" fill="#f8fafc" font-size="19" font-weight="700">qos::set</text>
+  <text x="440" y="422.5" fill="#a9b6c9" font-size="16">the priority class of</text>
+  <text x="440" y="446.5" fill="#a9b6c9" font-size="16">each worker, at its start</text>
+  <path d="M 776 416 H 800" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <rect x="804" y="364" width="352" height="104" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="820" y="398.5" fill="#f8fafc" font-size="19" font-weight="700">Workgroup::join</text>
+  <text x="820" y="422.5" fill="#a9b6c9" font-size="16">ties the workers to one</text>
+  <text x="820" y="446.5" fill="#a9b6c9" font-size="16">deadline, if macOS has it</text>
+  <text x="44" y="512" fill="#a9b6c9" font-size="16">Both rows are presets from the public specifications. On your Mac Profile::measure() reads the real counts.</text>
+  <text x="44" y="536" fill="#a9b6c9" font-size="16">The crate was tested on an M5 Pro and an M5 Max.</text>
 </svg>

@@ -6,7 +6,7 @@ taken with an old binary, an environment variable that no longer did anything, a
 Each tool is one script, driven by a config file or environment variables, with no paths of its own.
 
 Bash 3.2 and Python >= 3.9 (TOML: `tomllib` on 3.11+, `tomli` if installed, else the shared subset parser, which names the file and the construct when it cannot read one). Tested on
-macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
+macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 
 | tool | what it does |
 |---|---|
@@ -14,6 +14,11 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 | `runkit health` | Is a run healthy, said while it runs and at its end: log rules (a number over its limit, a line that must come), kernel share, thread switches and system calls against the last good run of the scene, disks that went away. Also `runkit run --health FILE`. See [guards](docs/guards.md). |
 | `runkit-heavy` | Run a heavy job (build, test, big copy) after any measured run has finished: exclusive by default, or in `--slots N` parallel slots of a class; wall cap by class, idle watchdog, every run registered as a job; kills the whole process group. `--drain-max S` bounds how long a waiting job that runs alone may close the queue (measured and timing: 120 s unless you say otherwise). Its turn is sure (each drain given up doubles the next), and such jobs share one drain. `--after-mark FILE:PREFIX` starts a job only when a line of FILE starts with PREFIX; `runkit jobs` says what it waits for, and it holds nobody back. |
 | `runkit-timing` | The timing lock of a machine: `hold` it for a measured run, `job` waits behind it and registers its process group, `pause`/`resume`/`guard` stop and continue registered jobs and compilers by process group while it is held, with an events log. |
+| `runkit-guard` | Run a command and stop it when it hangs (no CPU for `--idle-s`), runs too long (`--max-s`) or the machine runs short of memory (`--min-free`, `--swap-grow-mb`, `--wired-guard`). |
+| `runkit-lock`, `runkit-ssh` | Locks that a stuck job cannot hold, waits with a deadline, ssh that cannot hang. See [below](#locks-that-cannot-be-held-by-a-stuck-job-runkit-lock-runkit-ssh). |
+| `runkit-hazards` | From a program's event trace, per GPU resource: writes while in flight, reads before an ordered write, stale reads, use while not resident. What the trace does not hold is NOT CHECKABLE, never zero. See [hazards](docs/hazards.md). |
+| `runkit-budget-gate` | Is every scene inside a frame-time budget: PASS, FAIL or VOID per scene. |
+| `runkit-sharedbuild` | Several agents build from one base commit with shared build state: the sources are synced inside the lock, so only what differs is rebuilt. macOS (`lockf`). `--selftest`. |
 | `runkit-heavy-wait` | Block until no heavy job holds the lock. Call it before a measured run. |
 | `runkit-fresh-gate` | Refuse to run when the binary lacks a required fix, a built file is not what its source says (`--artefacts`), the cache belongs to another key, or an environment variable is unknown or dead. Exit 78. |
 | `runkit-parity` | Compare the effective-config line of two builds; allowlist with reasons; logged waiver. See [lessons](../../docs/runkit/lessons.md). |
@@ -40,7 +45,6 @@ macOS. `runkit-heavy` also has a Linux path (`flock`) that has not been run.
 | `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. |
 | `runkit-compare` | Compare N >= 2 runs of the unchanged program and one of the changed one; only differences larger than the run-to-run noise count. `runs A B` compares two runs with their conditions and refuses a verdict when one that is not under test differs ([guards](docs/guards.md)). |
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. Rules add phases (anchor events: frames count from the anchor, so runs that load at different paces line up), per-frame alignment with a frame slack, counts compared as rates with a tolerance (per bucket or per phase, per key, and for objects made by counted events), and normalised values (fence values as steps). `--phase P` names only one phase's divergences. `--selftest`. |
-| `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. `--selftest`. |
 | `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). |
 | `runkit-speed-gate` | Compare per-pass timings of a candidate against a reference; a pass regresses only if it moves past a floor in ms, a floor in percent and the reference's own spread. |
 | `runkit memwatch` | One watcher per machine (macOS), for jobs nobody started through a guard: wired and available memory every 250 ms against the `[memguard]` floors; at the floor it stops the biggest process that is yours (executable or working directory under `[memwatch] roots`; no roots: alerts only), SIGTERM then SIGKILL, and logs floor-to-stop time. Never any other process: it names it in an alert. Above the floor, a high mark publishes `level: high` in `$MPK_RUNKIT_HOME/memwatch/state.json`, and while it does new runkit jobs wait. `start`, `stop`, `status [--json]`; `runkit doctor` warns when wired-heavy work has no watcher. |
@@ -62,13 +66,14 @@ first, so a build that was already queued cannot overlap the timing.
 
 ```sh
 export PATH="$PWD/bin:$PATH"
-cp runkit.toml.example runkit.toml     # edit; or use MPK_RUNKIT_<SECTION>_<KEY> variables
-test/selftest.sh                       # about 30 s; writes under scratch/ in this directory
+cp runkit.toml.example my-runkit.toml && export MPK_RUNKIT_CONFIG=$PWD/my-runkit.toml   # edit; or use MPK_RUNKIT_<SECTION>_<KEY> variables
+test/selftest.sh                       # about a minute on a quiet machine; writes under scratch/ in this directory
 ```
 
-State (locks, registries, logs) lives in `$MPK_RUNKIT_HOME`, default `~/.runkit`. Config is looked up in
-`$MPK_RUNKIT_CONFIG`, then `./runkit.toml`, then `$MPK_RUNKIT_HOME/runkit.toml`. An environment variable always wins over
-the file. Every tool prints its own usage with `-h`.
+State (locks, registries, logs) lives in `$MPK_RUNKIT_HOME`, default `~/.metalportkit/runkit` (`~/.runkit` when only that older one exists). Settings come
+from the file named by `$MPK_RUNKIT_CONFIG` (tables `[heavy]`, `[jobs]`, ...), else from the `[runkit.*]` tables of `metalportkit.toml`: `$MPK_CONFIG`,
+`./metalportkit.toml` or `~/.metalportkit/metalportkit.toml`. `runkit.toml` in the current folder or in the state folder is still read, with a warning. An
+environment variable always wins over the file. Where this page says `runkit.toml`, it means the file of `$MPK_RUNKIT_CONFIG`. Every tool prints its own usage with `-h`, except `runkit-heavy-wait` and `runkit-ssh`, which have none (the head of each file says what it takes).
 
 ## The pieces, with the reasoning
 
@@ -106,6 +111,8 @@ Fail closed: what the gate cannot prove is refused (exit 78), and every check is
   declares `--kind tool` (or `MPK_RUNKIT_JOB_KIND=tool`) and no token matches `run_markers`.
 - Manifest: `--manifest FILE` or `manifest_required = true`: the binary must be in a `labfarm.manifest` whose files all
   re-hash equal here (see `labfarm build --artefact`).
+- Artefacts and media: `--artefacts FILE --tree DIR` checks that every built file is the version its source names, `--media PATH` warns of a
+  disk that can go away. Both are in [guards](docs/guards.md).
 - Extra: `extra_check` refuses on a non-zero exit, and when it cannot start.
 
 Overrides: only a one-time token file. `runkit-fresh-gate --grant CHECK --job GLOB --reason TEXT [--bin-glob G]
@@ -284,7 +291,7 @@ binary's keys, with exit 3 when none is registered yet and 4 when the registered
 - How long a waiting `measured` or `timing` job may close the queue: `[jobs] drain_max_s` (120), or `--drain-max S` for one job. Behind a job that may run longer it stands aside: the others start, and `runkit jobs` says whom it waits for. Each drain it gives up makes the next one twice as long, and after `[jobs] drain_patience_s` (1200) it holds the queue until the running jobs end, so its turn is sure. It still never runs beside another job. `0` (either one) = no limit: the queue stays closed from the moment it waits until it has run. An exclusive job of class `heavy` has no limit unless you give one.
   **When you upgrade:** before this, no limit was the default. A measured job may now start later (up to `drain_patience_s` plus the rest of what runs then) and other jobs run meanwhile. If you give it a short `--wait-max`, or want the machine for it at once, use `--drain-max 0`. Jobs that already wait keep the rule they were started with.
 - A command line containing `--bench` does not make a job measured: the class decides.
-A project wrapper picks the class from its own variables; ours (private) reads `NV_HEAVY_CLASS` (default `build`) and `NV_HEAVY_SLOTS` (default 3) and runs `runkit-heavy --class $CLASS [--slots $SLOTS]` (slots omitted when the class is `measured`). Rule: reported timings come only from `measured` jobs.
+A project wrapper can pick the class from variables of its own and run `runkit-heavy --class $CLASS [--slots $SLOTS]` (no slots when the class is `measured`). Rule: reported timings come only from `measured` jobs.
 
 ## Start a job: everything that fits runs
 
@@ -432,7 +439,7 @@ or `MPK_RUNKIT_CAPS_<CLASS>` sets a class. A cap kill sends TERM to the whole gr
 the highest priority starts first. Before this, waiters raced for the lock and a low-priority job that happened to poll first took the slot
 ahead of a correctness job queued later. Now a waiter that sees a strictly higher-priority job queued for the same pool (an exclusive job
 contends with everything; a slot job with exclusive jobs and with slot jobs of its class) lets go of the gate and waits, and says so
-(`job ID has a higher priority and is queued`). Equal priorities are not ordered. A running job is never preempted.
+(`job ID has a higher priority and is queued`). Among equal priorities the slot tokens and the jobs admitted by memory go by arrival. A running job is never preempted.
 
 **Classes.** `--class measured|check|build|io` (other names still work). `measured` is exclusive (no `--slots`): everything else on the host,
 slot jobs included, waits until it ends. Only a `measured` job counts as a measured run: a registered job of any other class is never matched
@@ -452,13 +459,12 @@ process, its ancestors and other runkit supervisors are never counted, so a patt
 
 Limits: the registry is per `$MPK_RUNKIT_HOME` on one machine. A job whose supervisor is killed with SIGKILL keeps running as an orphan:
 it is reported as `lost` with its pid, and runkit does not adopt it. The idle check reads CPU time from `ps` every `[jobs] idle_poll`
-seconds and watches output growth only for jobs with an output file (`runkit start` always has one). The suite was run on macOS; the
-Linux paths (`MemAvailable`, `ps` formats) are written but not yet run.
+seconds and watches output growth only for jobs with an output file (`runkit start` always has one). CI runs the suite on macOS;
+on Linux x86_64 it was last run on 12 Dec 2026.
 
 ## What is not here
 
-A resource monitor that aborts a job before the machine swaps, and the queue logic of a particular benchmark runner,
-were left out: the first is macOS-specific and the second only makes sense inside its project.
+The queue logic of a particular benchmark runner was left out: it only makes sense inside its project.
 Only the pieces that stand alone are included, and the self-test is the evidence that they work as described.
 
 ## Tests
@@ -471,7 +477,7 @@ quiet machine. The `sched` blocks run each scenario twice: on the code, and on a
 
 ## Licence
 
-MIT. See LICENSE.
+MIT.
 
 ## Locks that cannot be held by a stuck job (`runkit-lock`, `runkit-ssh`)
 

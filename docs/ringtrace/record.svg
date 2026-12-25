@@ -1,59 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400" width="940" height="400" role="img" aria-labelledby="t3">
-<title id="t3">The 32-byte record: ts u64, id u32, ring u16, weight u16, a u64, b u64, little endian</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.6;fill:none}
- .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
- </style>
- <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
-<rect class="bg" x="0.5" y="0.5" width="939" height="399" rx="8"/>
-<text class="t" x="24" y="30">One record: 32 bytes, 4 little-endian u64 words, no padding</text>
-<text class="s" x="24" y="48">Byte 0 is on the left. A ring slot holds exactly one record, and slots are 32 B apart.</text>
-<rect class="p" x="40.0" y="110" width="220.0" height="64"/>
-<text class="m" x="150.0" y="138" text-anchor="middle">ts</text>
-<text class="s" x="150.0" y="158" text-anchor="middle">u64</text>
-<text class="m s" x="40.0" y="100">0</text>
-<rect class="g" x="260.0" y="110" width="110.0" height="64"/>
-<text class="m" x="315.0" y="138" text-anchor="middle">id</text>
-<text class="s" x="315.0" y="158" text-anchor="middle">u32</text>
-<text class="m s" x="260.0" y="100">8</text>
-<rect class="o" x="370.0" y="110" width="55.0" height="64"/>
-<text class="m" x="397.5" y="138" text-anchor="middle">ring</text>
-<text class="s" x="397.5" y="158" text-anchor="middle">u16</text>
-<text class="m s" x="370.0" y="100">12</text>
-<rect class="o" x="425.0" y="110" width="55.0" height="64"/>
-<text class="m" x="452.5" y="138" text-anchor="middle">weight</text>
-<text class="s" x="452.5" y="158" text-anchor="middle">u16</text>
-<text class="m s" x="425.0" y="100">14</text>
-<rect class="p" x="480.0" y="110" width="220.0" height="64"/>
-<text class="m" x="590.0" y="138" text-anchor="middle">a</text>
-<text class="s" x="590.0" y="158" text-anchor="middle">u64</text>
-<text class="m s" x="480.0" y="100">16</text>
-<rect class="p" x="700.0" y="110" width="220.0" height="64"/>
-<text class="m" x="810.0" y="138" text-anchor="middle">b</text>
-<text class="s" x="810.0" y="158" text-anchor="middle">u64</text>
-<text class="m s" x="700.0" y="100">24</text>
-<text class="m s" x="912.0" y="100">32</text>
-<text class="s" x="44.0" y="196">word 0</text>
-<path d="M41.0 184H259.0" stroke="#57606a" stroke-width="1.2"/>
-<text class="s" x="264.0" y="196">word 1</text>
-<path d="M261.0 184H479.0" stroke="#57606a" stroke-width="1.2"/>
-<text class="s" x="484.0" y="196">word 2</text>
-<path d="M481.0 184H699.0" stroke="#57606a" stroke-width="1.2"/>
-<text class="s" x="704.0" y="196">word 3</text>
-<path d="M701.0 184H919.0" stroke="#57606a" stroke-width="1.2"/>
-<text class="m" x="40" y="240">ts</text><text x="120" y="240">raw tick counter (cntvct_el0 on aarch64). Frequency is in the file header; read it, do not assume it.</text>
-<text class="m" x="40" y="266">id</text><text x="120" y="266">event id. 0x0001 = string chunk, 0x0002 = frame mark, 0x0100 and up belong to the application.</text>
-<text class="m" x="40" y="292">ring</text><text x="120" y="292">index of the thread ring that wrote the record.</text>
-<text class="m" x="40" y="318">weight</text><text x="120" y="318">1 for an ordinary event. For a sampled site: the gap, so the sum of weights is the call count.</text>
-<text class="m" x="40" y="344">a, b</text><text x="120" y="344">two 64-bit payload words, meaning is up to the id. emit_str packs 8 bytes of text into b.</text>
-<text class="s" x="40" y="392">In the code: w1 = id | ring &lt;&lt; 32 | weight &lt;&lt; 48 is word 1; the four words are stored in the order ts, w1, a, b.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">One record: 32 bytes</title>
+  <desc id="d">Four little-endian 64-bit words: ts, then id, ring and weight, then a and b.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+
+  </defs>
+  <rect width="1200" height="560" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="558" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">One record: 32 bytes</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Four 64-bit words, little endian, without gaps. Byte 0 is on the left.</text>
+  <rect x="46" y="140" width="274" height="90" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="183" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">ts</text>
+  <text x="183" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u64</text>
+  <text x="48" y="130" fill="#a9b6c9" font-size="16">0</text>
+  <rect x="324" y="140" width="135" height="90" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="391.5" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">id</text>
+  <text x="391.5" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u32</text>
+  <text x="326" y="130" fill="#a9b6c9" font-size="16">8</text>
+  <rect x="463" y="140" width="65.5" height="90" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="495.75" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">ring</text>
+  <text x="495.75" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u16</text>
+  <text x="465" y="130" fill="#a9b6c9" font-size="16">12</text>
+  <rect x="532.5" y="140" width="65.5" height="90" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="565.25" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">weight</text>
+  <text x="565.25" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u16</text>
+  <text x="534.5" y="130" fill="#a9b6c9" font-size="16">14</text>
+  <rect x="602" y="140" width="274" height="90" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="739" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">a</text>
+  <text x="739" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u64</text>
+  <text x="604" y="130" fill="#a9b6c9" font-size="16">16</text>
+  <rect x="880" y="140" width="274" height="90" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="1017" y="180" fill="#f8fafc" font-size="17" font-weight="700" text-anchor="middle">b</text>
+  <text x="1017" y="206" fill="#a9b6c9" font-size="16" text-anchor="middle">u64</text>
+  <text x="882" y="130" fill="#a9b6c9" font-size="16">24</text>
+  <text x="1156" y="130" fill="#a9b6c9" font-size="16" text-anchor="end">32</text>
+  <line x1="48" y1="244" x2="318" y2="244" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="183" y="266" fill="#a9b6c9" font-size="16" text-anchor="middle">word 0</text>
+  <line x1="326" y1="244" x2="596" y2="244" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="461" y="266" fill="#a9b6c9" font-size="16" text-anchor="middle">word 1</text>
+  <line x1="604" y1="244" x2="874" y2="244" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="739" y="266" fill="#a9b6c9" font-size="16" text-anchor="middle">word 2</text>
+  <line x1="882" y1="244" x2="1152" y2="244" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="1017" y="266" fill="#a9b6c9" font-size="16" text-anchor="middle">word 3</text>
+  <text x="44" y="316" fill="#f8fafc" font-size="17" font-weight="700">ts</text>
+  <text x="140" y="316" fill="#a9b6c9" font-size="16">the raw tick counter. The file header has its frequency; it is not a wall clock.</text>
+  <text x="44" y="350" fill="#f8fafc" font-size="17" font-weight="700">id</text>
+  <text x="140" y="350" fill="#a9b6c9" font-size="16">which event. 1 is a piece of text, 2 a frame mark; 0x100 and up are yours (0x1000 and up beside probejack).</text>
+  <text x="44" y="384" fill="#f8fafc" font-size="17" font-weight="700">ring</text>
+  <text x="140" y="384" fill="#a9b6c9" font-size="16">the ring, so the thread, that wrote it.</text>
+  <text x="44" y="418" fill="#f8fafc" font-size="17" font-weight="700">weight</text>
+  <text x="140" y="418" fill="#a9b6c9" font-size="16">1, or for a sampled site how many calls this record stands for. The sum is the number of calls.</text>
+  <text x="44" y="452" fill="#f8fafc" font-size="17" font-weight="700">a, b</text>
+  <text x="140" y="452" fill="#a9b6c9" font-size="16">two words for you. A typed event (event!) spreads its fields over up to 8 records.</text>
+  <text x="44" y="516" fill="#a9b6c9" font-size="16">In memory word 1 is id | ring &lt;&lt; 32 | weight &lt;&lt; 48.</text>
 </svg>

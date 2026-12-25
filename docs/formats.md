@@ -11,8 +11,8 @@ hex digits. The value is the same whether the bytes are fed whole or in pieces. 
 `a`, so it equals the first 16 hex digits.
 
 Version 1 (a two-lane serial chain) was replaced because the dependency between consecutive words made it 3.6 times
-slower than the hash `probejack` used before; version 2 has eight independent chains. Digests of the two versions are
-Version 3 replaces the word step `rotl((acc ^ w) * P1, 31)` of version 2 by the folded 128-bit product (SMHasher3 found million-fold collisions of sparse keys in version 2, docs/digest-quality.md); `mpk-base::digest::v2` and `mpk_digest.digest128(data, version=2)` still compute version 2. Digests of different versions are
+slower than the hash `probejack` used before; version 2 has eight independent chains. Version 3
+replaces the word step `rotl((acc ^ w) * P1, 31)` of version 2 by the folded 128-bit product (SMHasher3 found million-fold collisions of sparse keys in version 2, docs/digest-quality.md); `mpk-base::digest::v2` and `mpk_digest.digest128(data, version=2)` still compute version 2. Digests of different versions are
 not comparable; formats that store digests say which one (`framediff.json` `"version": 2`).
 
 ```

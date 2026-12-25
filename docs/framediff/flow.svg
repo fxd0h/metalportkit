@@ -1,48 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-labelledby="t">
-<title id="t">framediff and runkit together: record three runs, export, runkit-compare judges noise, framediff shows where</title>
-<style>
- :root{--bg:#f6f8fa;--bd:#d0d7de;--tx:#1f2328;--mu:#57606a;--bx:#fff;--a:#ddf4ff;--as:#0969da;--g:#dafbe1;--gs:#1a7f37;--o:#fff1e5;--os:#bc4c00;--r:#ffebe9;--rs:#cf222e}
- @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--bd:#30363d;--tx:#e6edf3;--mu:#8b949e;--bx:#161b22;--a:#0c2d6b;--as:#58a6ff;--g:#0f2d1a;--gs:#3fb950;--o:#3a2208;--os:#f0883e;--r:#3d1418;--rs:#ff7b72}}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:var(--tx)}
- .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}.t{font-size:15px;font-weight:600}.s{font-size:11.5px;fill:var(--mu)}
- .bg{fill:var(--bg);stroke:var(--bd)}.box{fill:var(--bx);stroke:var(--mu);stroke-width:1.4}
- .a{fill:var(--a);stroke:var(--as);stroke-width:1.5}.g{fill:var(--g);stroke:var(--gs);stroke-width:1.5}.o{fill:var(--o);stroke:var(--os);stroke-width:1.5}.r{fill:var(--r);stroke:var(--rs);stroke-width:1.5}
- .ln{stroke:var(--mu);stroke-width:1.6;fill:none}.ar{fill:var(--mu)}
-</style>
-<rect class="bg" x=".5" y=".5" width="959" height="499" rx="8"/>
-<text class="t" x="20" y="28">framediff + runkit on one example</text>
-<text class="s" x="20" y="46">Question: did my change alter the picture or the buffers, or is that the usual run-to-run wobble?</text>
-
-<rect class="box" x="20" y="64" width="200" height="60" rx="6"/><text class="t" x="34" y="88">your renderer</text><text class="s" x="34" y="108">records via Rust or C API</text>
-<path class="ln" d="M220 94H260"/><polygon class="ar" points="260,94 252,90 252,98"/>
-<rect class="a" x="262" y="64" width="200" height="60" rx="6"/><text class="m" x="274" y="88">OFF1  OFF2  (unchanged)</text><text class="m" x="274" y="108">ON  (changed)  3 runs</text>
-<path class="ln" d="M462 94H502"/><polygon class="ar" points="502,94 494,90 494,98"/>
-<rect class="g" x="504" y="64" width="436" height="60" rx="6"/><text class="m" x="516" y="88">framediff export RUN OUT   for each run</text><text class="s" x="516" y="108">signatures.tsv (cell grid per target) digests.tsv (images + ranges) times.tsv</text>
-
-<path class="ln" d="M720 124V160"/><polygon class="ar" points="720,160 716,152 724,152"/>
-<rect class="o" x="504" y="162" width="436" height="104" rx="6"/>
-<text class="t" x="518" y="186">runkit-compare   (the noise judge)</text>
-<text class="m" x="518" y="208">sig:    distance(OFF1, ON) &gt; max(floor, noise + floor)</text>
-<text class="m" x="518" y="228">digest: stable keys that differ in ON; missing kept apart</text>
-<text class="s" x="518" y="250">noise = how much the unchanged runs differ among themselves</text>
-
-<path class="ln" d="M504 214H462"/><polygon class="ar" points="462,214 470,210 470,218"/>
-<rect class="r" x="262" y="162" width="200" height="104" rx="6"/>
-<text class="t" x="276" y="186">verdict</text><text class="m" x="276" y="208">CHANGED f1/tint/color</text><text class="m" x="276" y="228">distance=61 allowed=14</text><text class="s" x="276" y="250">exit code 1 = real change</text>
-
-<path class="ln" d="M362 266V300"/><polygon class="ar" points="362,300 358,292 366,292"/>
-<rect class="a" x="262" y="302" width="200" height="60" rx="6"/><text class="m" x="274" y="326">framediff heat OFF1 ON</text><text class="s" x="274" y="346">where: A | B | heatmap sheet</text>
-
-<rect class="box" x="504" y="290" width="436" height="150" rx="6"/>
-<text class="t" x="518" y="314">What only framediff knows about</text>
-<text class="s" x="518" y="336">images and heatmaps       gate: per-pass GPU time vs reference spread</text>
-<text class="s" x="518" y="356">sanity: black / white / magenta / untextured</text>
-<text class="s" x="518" y="376">match: which labelled view is this     verdict: oracle MATCH / APPROX</text>
-<text class="s" x="518" y="396">store: content-addressed chunks for runs and captures</text>
-<text class="s" x="518" y="420">runkit knows how runs are made and judged; framediff knows what GPU output is.</text>
-
-<rect class="box" x="20" y="390" width="442" height="70" rx="6"/>
-<text class="m" x="34" y="414">framediff judge OFF1 OFF2 ON      (export + runkit-compare)</text>
-<text class="m" x="34" y="434">framediff gate --ref R1 R2 R3 --cand C1 C2 C3</text>
-<text class="s" x="34" y="452">The example numbers in the verdict box are illustrative.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Did my change alter the picture?</title>
+  <desc id="d">Record the unchanged program twice and the changed one once, export the runs, let runkit-compare judge against the noise, then look with framediff heat.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+  </defs>
+  <rect width="1200" height="700" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="698" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Did my change alter the picture?</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Two runs of the unchanged program show how much it moves by itself. Only what moves more counts.</text>
+  <rect x="44" y="130" width="230" height="190" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="183.5" fill="#f8fafc" font-size="19" font-weight="700">Your renderer</text>
+  <text x="60" y="207.5" fill="#a9b6c9" font-size="16">records a run with</text>
+  <text x="60" y="231.5" fill="#a9b6c9" font-size="16">the Rust or C API,</text>
+  <text x="60" y="255.5" fill="#a9b6c9" font-size="16">or as the sink</text>
+  <text x="60" y="279.5" fill="#a9b6c9" font-size="16">of probejack</text>
+  <rect x="334" y="130" width="200" height="58" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="350" y="153.5" fill="#f8fafc" font-size="19" font-weight="700">OFF1</text>
+  <text x="350" y="177.5" fill="#a9b6c9" font-size="16">unchanged</text>
+  <path d="M 274 159 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="334" y="196" width="200" height="58" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="350" y="219.5" fill="#f8fafc" font-size="19" font-weight="700">OFF2</text>
+  <text x="350" y="243.5" fill="#a9b6c9" font-size="16">unchanged, again</text>
+  <path d="M 274 225 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="334" y="262" width="200" height="58" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="350" y="285.5" fill="#f8fafc" font-size="19" font-weight="700">ON</text>
+  <text x="350" y="309.5" fill="#a9b6c9" font-size="16">changed</text>
+  <path d="M 274 291 H 330" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 534 225 H 596" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="600" y="130" width="230" height="190" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="616" y="183.5" fill="#f8fafc" font-size="19" font-weight="700">framediff judge</text>
+  <text x="616" y="207.5" fill="#a9b6c9" font-size="16">writes for each run</text>
+  <text x="616" y="231.5" fill="#a9b6c9" font-size="16">signatures.tsv</text>
+  <text x="616" y="255.5" fill="#a9b6c9" font-size="16">digests.tsv</text>
+  <text x="616" y="279.5" fill="#a9b6c9" font-size="16">and hands them over</text>
+  <path d="M 830 225 H 886" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <rect x="890" y="130" width="266" height="190" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="906" y="171.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-compare</text>
+  <text x="906" y="195.5" fill="#a9b6c9" font-size="16">the only judge of noise</text>
+  <text x="906" y="219.5" fill="#a9b6c9" font-size="16">a picture: past the noise</text>
+  <text x="906" y="243.5" fill="#a9b6c9" font-size="16">plus a floor?</text>
+  <text x="906" y="267.5" fill="#a9b6c9" font-size="16">a digest: same in all OFF</text>
+  <text x="906" y="291.5" fill="#a9b6c9" font-size="16">runs, different in ON?</text>
+  <path d="M 1023 320 V 376" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+  <rect x="760" y="380" width="396" height="110" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="776" y="417.5" fill="#f8fafc" font-size="19" font-weight="700">Verdict</text>
+  <text x="776" y="441.5" fill="#a9b6c9" font-size="16">CHANGED f0/tint/color distance=40 allowed=12</text>
+  <text x="776" y="465.5" fill="#a9b6c9" font-size="16">exit 0 the same, 1 changed</text>
+  <path d="M 760 435 H 704" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="380" width="276" height="110" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="440" y="417.5" fill="#f8fafc" font-size="19" font-weight="700">framediff heat</text>
+  <text x="440" y="441.5" fill="#a9b6c9" font-size="16">where: picture A, picture B</text>
+  <text x="440" y="465.5" fill="#a9b6c9" font-size="16">and the difference</text>
+  <text x="44" y="406" fill="#a9b6c9" font-size="16">The line is from the sample program,</text>
+  <text x="44" y="430" fill="#a9b6c9" font-size="16">whose tint was changed by 0.2.</text>
+  <text x="44" y="454" fill="#a9b6c9" font-size="16">One pair of runs on one machine.</text>
+  <line x1="44" y1="522" x2="1156" y2="522" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="44" y="556" fill="#f8fafc" font-size="18" font-weight="700">Also in framediff</text>
+  <text x="44" y="588" fill="#dbe4f0" font-size="16" font-weight="700">sanity</text>
+  <text x="120" y="588" fill="#a9b6c9" font-size="16">is the picture black, white, magenta or without textures?</text>
+  <text x="44" y="616" fill="#dbe4f0" font-size="16" font-weight="700">match</text>
+  <text x="120" y="616" fill="#a9b6c9" font-size="16">which known picture does it look like?</text>
+  <text x="44" y="644" fill="#dbe4f0" font-size="16" font-weight="700">ranges</text>
+  <text x="120" y="644" fill="#a9b6c9" font-size="16">buffers that differ, are missing or new</text>
+  <text x="660" y="588" fill="#dbe4f0" font-size="16" font-weight="700">times</text>
+  <text x="740" y="588" fill="#a9b6c9" font-size="16">pass times, for runkit-speed-gate</text>
+  <text x="660" y="616" fill="#dbe4f0" font-size="16" font-weight="700">verdict</text>
+  <text x="740" y="616" fill="#a9b6c9" font-size="16">sorts the results of a shader oracle</text>
+  <text x="660" y="644" fill="#dbe4f0" font-size="16" font-weight="700">store</text>
+  <text x="740" y="644" fill="#a9b6c9" font-size="16">keeps runs without storing a block twice</text>
 </svg>

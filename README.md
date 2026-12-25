@@ -1,52 +1,176 @@
+![metalportkit: four small tools, for events, pictures, timing and pass graphs, plugged into one chip](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/assets/banner.webp)
+
 # metalportkit
 
-![licence](https://img.shields.io/badge/licence-MIT-blue)
-![rust](https://img.shields.io/badge/rust-%E2%89%A5%201.85-orange)
-![macOS arm64](https://img.shields.io/badge/macOS%20arm64-tested-brightgreen)
-![linux x86_64](https://img.shields.io/badge/linux%20x86__64-tools%20and%20neutral%20crates-yellow)
+[![ci](https://github.com/fxd0h/metalportkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fxd0h/metalportkit/actions/workflows/ci.yml)
+[![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+[![rust](https://img.shields.io/badge/rust-%E2%89%A5%201.85-orange)](Cargo.toml)
+![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-black?logo=apple)
+![Linux](https://img.shields.io/badge/Linux-x86__64%2C%20no%20Metal-informational)
 
-A toolkit for porting games and graphics applications to Apple Silicon and Metal, and for measuring the result
-honestly. It is a collection of small, separate pieces: each Rust library is its own crate with its own README and
-can be used alone, and the bash and Python tools are installed with one script.
+Tools for people who port games and graphics programs to Apple Silicon and Metal, and who want to know whether a change really helped.
+It is a set of small separate pieces: Rust libraries that go into your program, and commands that run, watch and compare it. Take one or take all.
+Nothing in it is tied to a particular program.
 
-![How the metalportkit pieces fit: a thin connection layer feeds ringtrace, framediff and runkit; the other libraries stand alone](docs/overview.svg)
+## Try it in five minutes
 
-## Use it with coding agents (Claude Code and other MCP clients)
+Is a change slower, or is that just noise? This needs `git`, bash and Python 3.9, no build and no install:
 
-metalportkit ships three parts for AI coding agents in [`agent/`](agent/README.md):
+```bash
+git clone https://github.com/fxd0h/metalportkit
+export PATH="$PWD/metalportkit/tools/runkit/bin:$PATH"
 
-- **Skills** (plain Markdown with frontmatter): the method — measure honestly, find the biggest term, oracle-check a shader translator, batch runs on one timing machine, brief sub-agents. Link them with `agent/install.sh skills` (into `~/.claude/skills`, or `agent/install.sh skills PROJECT/.claude/skills` for one project).
-- **MCP server** (`agent/mcp/metalportkit_mcp.py`, standard MCP over stdio): one tool per question, for jobs, machine state, comparisons, traces and stored facts; starting a job is guarded. Add it with `claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"`; other clients use `agent/mcp/mcp.example.json`.
-- **Hooks** (`PreToolUse` scripts for Bash): block deletes, require the freshness gate before a measured run, refuse heavy jobs while a timing run holds the lock, warn on the wrong machine role. Copy `agent/hooks/hooks.example.json` to `~/.metalportkit-agent/hooks.json` and merge `agent/hooks/settings.example.json` into your agent settings.
+one() { python3 -c 'import random, sys, time
+d = [random.random() for _ in range(int(sys.argv[1]))]; t = time.perf_counter(); sorted(d)
+print("sort\t%.2f" % ((time.perf_counter() - t) * 1000))' "$1"; }
 
-Check the install with `python3 agent/mcp/tests/test_server.py && python3 agent/hooks/tests/test_hooks.py`. Details and the rules behind all three parts: [agent/README.md](agent/README.md).
+mkdir -p before same after
+for i in 1 2 3 4 5; do one 300000 > before/$i.tsv; one 300000 > same/$i.tsv; one 450000 > after/$i.tsv; done
+
+runkit-speed-gate compare --ref before --cand same     # the same program again
+runkit-speed-gate compare --ref before --cand after    # half as much work again
+```
+
+On an M5 Max with some other work running (load average 8) it printed this:
+
+```
+worst     sort ref=27.860 spread=0.820 cand=27.850 -0.010 ms
+SPEED-GATE PASS total_ms ref=27.860 (spread 0.820) cand=27.850 ratio=1.000 repeats=5/5 regressed=0 new=0 gone=0
+
+REGRESSED sort ref=27.860 spread=0.820 cand=44.750 +16.890 ms
+SPEED-GATE FAIL total_ms ref=27.860 (spread 0.820) cand=44.750 ratio=1.606 repeats=5/5 regressed=1 new=0 gone=0 why=passes+total
+```
+
+Now put your own numbers into the files, one `name<TAB>milliseconds` line for each stage of your program. Let the variants take turns, as the loop
+does. When I ran all of one variant and then all of the other on a busy Mac, the gate called an unchanged program slower.
+
+## What it is good for
+
+### Did it get slower, and can I believe the number?
+
+Most bad numbers come from the run, not from the code: an old binary, a build in the background, a cache that was not ready.
+runkit checks before, during and after.
+
+<img src="docs/assets/run.svg" alt="One measured run in five steps: gate, lock, run, noise, compare, and where each can end without a verdict" width="100%">
+
+Here a build left an old file behind. The gate reads the version in the built file and the one in the source, and the run does not start:
+
+```console
+$ runkit-fresh-gate --artefacts build.artefacts.tsv --tree tree --set out=out
+... check=ARTEFACTS REFUSE STALE ARTEFACT plugin: it is `6`, the source at 68c92c089 wants `7`: the host refuses another ABI (out/plugin.bin)
+FRESH-GATE verdict=REFUSED refusals=1 overrides=0 job=gate
+$ echo $?
+78
+```
+
+[tools/runkit](tools/runkit/README.md) has the rest: a queue that starts jobs when their memory fits, A/B experiments, health rules for a run, GPU
+hazards, frame time split by cause. [Guards](tools/runkit/docs/guards.md) shows what each check once missed.
+
+### What does this function do while the program runs?
+
+Put one line into it, run the program, ask afterwards. No log lines.
+
+<img src="docs/assets/trace.svg" alt="An event goes from one line in the program through a ring in shared memory and a collector into a file, and a query answers from it" width="100%">
+
+The picture shows this example, which needs Rust, `zstd` and numpy:
+
+```bash
+cd metalportkit && cargo build --release -p ringtrace-tools
+target/release/ringtrace-collect --shm demo --out demo.rtr.zst &
+target/release/ringtrace-bench demo-typed --shm demo --events 1000; wait
+python3 tools/ringtrace/ringtrace-query.py demo.rtr.zst -e demo_call -w 'ret==0' --box 0,0,0:4,4,4 --group caller
+```
+
+```
+caller  count
+0x1020  73
+0x1000  70
+0x1030  48
+0x1010  47
+```
+
+An event costs about 3 ns for each 16 bytes of fields (2.77 ns on an M5 Max with one thread and nobody reading), and one load when tracing is off.
+[Add a probe in 5 minutes](docs/add-a-probe.md) does it in your own program, in Rust or C.
+
+### Did the picture change?
+
+A GPU rarely gives the same bytes twice, so two different pictures prove nothing. Run the unchanged program at least twice. What moves there is noise.
+In these three small files, written by hand, `particles` differs in every run and `light` only after the change (`on`):
+
+```console
+$ paste off1.tsv off2.tsv on.tsv | expand -t 12
+shadow      aa11        shadow      aa11        shadow      aa11
+light       bb22        light       bb22        light       bb99
+particles   c001        particles   c002        particles   c003
+$ runkit-compare digest off1.tsv off2.tsv on.tsv
+keys 3 stable 2 noisy 1; ON differs on 1 stable keys ['light']; ON missing 0 (not compared)
+```
+
+[framediff](crates/framediff/README.md) records the pictures, buffers and pass times of a run, makes such files from them, and draws where two runs differ.
+
+### Is my shell script lying to me?
+
+`check | tail` returns the code of `tail`, and `pgrep -f` finds the shell that runs it. runkit finds both, and offers a way without them:
+
+```console
+$ cat ci.sh
+check | tail -3; echo $?
+while pgrep -f my-app; do sleep 1; done
+$ runkit doctor --scripts ci.sh
+ci.sh:1: ERROR RK009 the exit code of a pipe is that of its last command, not of the check in front of it. Use `runkit run --tail N -- CHECK`, ...
+ci.sh:2: ERROR RK001 pgrep -f in a loop: if this script runs from a command line that contains the pattern (bash -c, ssh, ...) the loop never ends. Use `runkit wait`.
+DOCTOR scripts verdict=FAIL files=1 errors=2 warnings=0
+```
+
+(Long lines are cut here with `...`.)
+
+## The parts
+
+<img src="docs/assets/layers.svg" alt="Six layers: three are linked into your program, three stay outside and read the files it writes" width="100%">
+
+A new project starts with [probejack](crates/probejack/README.md): link it, place its calls, and the commands can read what it writes.
+Everything is off until an environment variable says otherwise.
+
+| in your program | what it does |
+|---|---|
+| [probejack](crates/probejack/README.md) | one API, Rust and C, for events, frames, passes, GPU times, digests and counters |
+| [ringtrace](crates/ringtrace/README.md) | the event rings in shared memory below it; also usable alone |
+| [framediff](crates/framediff/README.md), [framediff-metal](crates/framediff-metal/README.md) | writes what a run drew; reads textures back from Metal |
+| [metalbits](crates/metalbits/README.md) | which passes must wait for which, when a resource may be freed, which encoder calls change nothing |
+| [inputtape](crates/inputtape/README.md), [inputtape-macos](crates/inputtape-macos/README.md) | records and replays input; controllers, their glyphs, keyboard as a pad |
+| [siltune](crates/siltune/README.md) | what cores a Mac has, thread priorities, a pool for the fast cores |
+| [cachekey](crates/cachekey/README.md) | names a cache by the settings that change it, and records whether it is complete |
+| [mpk-base](crates/mpk-base/README.md) | digest, settings, file headers and exit codes that the others share |
+
+| outside your program | what it does |
+|---|---|
+| [runkit](tools/runkit/README.md) | runs, queue, locks, gates, A/B experiments, the only judge of noise and speed |
+| [framediff](crates/framediff/README.md#compare) | compares two runs: pictures, buffers, times |
+| [ringtrace-tools](crates/ringtrace-tools/README.md), [ringtrace readers](tools/ringtrace) | the collector; queries by field name; objects that never completed |
+| [cachekey-gate](crates/cachekey-tools/README.md) | refuses a launch when the cache is not proven complete |
+| [dcap](tools/dcap/README.md) | captures one compute dispatch, replays it, checks and times a rewritten kernel |
+| [rdna2-decode](crates/rdna2-decode/README.md), [rdna2-oracle](crates/rdna2-oracle/README.md) | decode and run RDNA 2 compute shaders on the CPU, to check a translator against |
+| [revfacts](tools/revfacts/README.md) | a store of findings about a binary, with their source |
+| [labfarm](tools/labfarm/README.md) | several machines: who is free, who may run what, remote builds |
+| [agent kit](agent/README.md) | skills, an MCP server and hooks for coding agents |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the rules between the layers, and `tools/arch-check/arch-check` checks them.
+`metalportkit commands WORD` finds a command by what it does.
 
 ## What it needs
 
-| for | you need | notes |
-|---|---|---|
-| everything | macOS on Apple Silicon (the target) or Linux | Linux gets the platform-neutral crates and tools, no Metal |
-| install | `git`, `curl`, `zstd`, Python 3.9+ with `venv`, Rust (offered via rustup when missing) | `./install.sh` checks all of it; `metalportkit doctor` re-checks later |
-| Metal tools (framediff-metal, metalbits, dcap, MTL4 archive repro) | macOS 26, a GPU with Metal 4, Xcode command line tools and the Metal compiler | see "Which macOS" below |
-| reverse-engineering facts (`revfacts`) | nothing extra to store and query facts; **REA** to produce them from a binary | REA is a third-party reverse-engineering tool server (MCP), not included and installed from its own project; revfacts imports its evidence bundles. Ghidra or any disassembler works too through TSV import. Workflow: [docs/revfacts/rea-workflow.md](docs/revfacts/rea-workflow.md) |
-| coding agents | Claude Code or any MCP client | see the section above |
+| for | you need |
+|---|---|
+| the Python and bash tools | macOS or Linux, Python 3.9, bash 3.2; numpy and `zstd` for traces and pictures |
+| the Rust crates | Rust 1.85; on Linux the parts without Metal |
+| the Metal parts (`metalbits::metal`, `framediff-metal`, dcap) | macOS 26 and a GPU with Metal 4; there is no Metal 3 path. [Details](docs/install.md#which-macos) |
+| `revfacts import-rea` | [REA](docs/revfacts/rea-workflow.md), a separate project; everything else in revfacts works without it |
 
-Nothing in metalportkit is tied to a particular game or application: project specifics live in your own config.
-
-### Which macOS
-
-GPU work submitted by metalportkit is Metal 4 only; there is no Metal 3 path (`tools/selftest.sh` fails when a Metal 3 queue comes into the tree).
-
-| piece | macOS 26 with Metal 4 | older macOS, or a GPU without Metal 4 (virtual machines, CI runners) |
-|---|---|---|
-| the pure crates (`metalbits` `deps`, `clock`, `retire`, `encdedup`; framediff), runkit, labfarm, the Python tools | works | works |
-| `metalbits::metal`, `framediff-metal` | works | not supported: check `supportsFamily(MTLGPUFamily::Metal4)` first. Their tests and sample print `SKIPPED` |
-| `dcap` capture and replay | works | not supported (the build needs the macOS 26 SDK) |
-| `runkit-gpucap` | works; its test captures a Metal 4 program | the tool is as before; its test prints `SKIPPED` |
+What was tested where is in [docs/status.md](docs/status.md).
 
 ## Install
 
-One command on a clean macOS (Apple Silicon) or Linux machine; no sudo, nothing system-wide:
+You can run most tools from the clone, as above. To put them all on your `PATH`:
 
 ```sh
 git clone https://github.com/fxd0h/metalportkit.git && cd metalportkit && ./install.sh
@@ -54,90 +178,21 @@ git clone https://github.com/fxd0h/metalportkit.git && cd metalportkit && ./inst
 curl -fsSL https://raw.githubusercontent.com/fxd0h/metalportkit/main/install.sh | sh
 ```
 
-It checks the platform, offers to install Rust (rustup) when missing or older than the workspace `rust-version`, creates
-a private Python venv with the pinned requirements, builds the Rust commands with `cargo install`, installs the bash and
-Python tools into `~/.local/bin`, writes a default `~/.metalportkit/metalportkit.toml` if none exists, then runs
-`metalportkit doctor` and the selftests. Re-running is safe. Useful flags: `--prefix DIR`, `--dry-run`, `--yes`,
-`--uninstall`. Details, requirements and troubleshooting: [docs/install.md](docs/install.md).
+It needs no sudo and writes to `~/.local` and `~/.metalportkit`. When Rust is missing it offers to install it. It ends with `metalportkit doctor`, which says
+what is missing and how to get it. `--dry-run` shows the steps, `--uninstall` takes it out again. More in [docs/install.md](docs/install.md).
 
-## Add a probe in 5 minutes
+## With coding agents
 
-To see what a function does at run time (every call: arguments, result, caller, frame), place one line,
-`ringtrace::event!(ID, "name", x: f32 = x, ret: u32 = r, caller: Addr = ra, ...)` (C: `PJ_RECORD`), run with
-`ringtrace-collect`, then ask offline: `ringtrace-query.py run.rtr.zst -e name -w 'ret==0' --box 0,0,0:10,10,10 --group caller`.
-No log lines, no hand packing. Page: [docs/add-a-probe.md](docs/add-a-probe.md); agents: skill `add-a-probe`, MCP tool `read_trace`.
+An agent makes the same mistakes as a tired person: it measures an old binary, or calls noise a result. The [agent kit](agent/README.md) has eight skills with the
+method, an MCP server with one tool for each question (`is_machine_quiet`, `did_speed_change`, `read_trace`), and hooks that block deletes and
+unchecked runs. From the clone:
 
-## Start here: probejack
+```sh
+agent/install.sh skills                                                                    # links them into ~/.claude/skills
+claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"                # other clients: agent/mcp/mcp.example.json
+```
 
-**probejack is the one entry point.** Link it, place `pj_*` call sites, and every tool here reads what it writes: ringtrace
-records, run identity for runkit's gates, captured images for framediff. Everything is off (one relaxed load per call
-site) until `MPK_PROBEJACK_*` says otherwise. See [crates/probejack](crates/probejack/README.md) and
-[ARCHITECTURE.md](ARCHITECTURE.md) for the layers and the rules.
-
-## Components
-
-| layer | component | what it is | where |
-|---|---|---|---|
-| L0 | mpk-base | the 128-bit digest, prefixed settings lookup and env files, file headers, exit codes | [crates/mpk-base](crates/mpk-base/README.md) |
-| L0 | ringtrace | lock-free per-thread event rings in shared memory, about 3 ns per event | [crates/ringtrace](crates/ringtrace/README.md) |
-| L1 | probejack | the connection layer (Rust, C header): events, frames, passes, GPU times, digests, counters, identity, capture sinks | [crates/probejack](crates/probejack/README.md) |
-| L2 | framediff, framediff-metal | run directory format and writer, capture sink for probejack, Metal readback | [crates/framediff](crates/framediff/README.md) |
-| L2 | metalbits | pass dependency graph, epoch clock and retire queue, encoder-state filter, GPU timestamps | [crates/metalbits](crates/metalbits/README.md) |
-| L2 | inputtape, inputtape-macos | record and replay input state; macOS controllers, glyphs, keyboard-as-pad | [crates/inputtape](crates/inputtape/README.md), [crates/inputtape-macos](crates/inputtape-macos/README.md) |
-| L2 | siltune | Apple Silicon machine profile, QoS, workgroups, fan-out pool | [crates/siltune](crates/siltune/README.md) |
-| L3 | rdna2-decode, rdna2-oracle | RDNA2 shader decoder and reference interpreter | [crates/rdna2-oracle](crates/rdna2-oracle/README.md) |
-| L3 | revfacts | findings store with provenance (Python, REA optional) | [tools/revfacts](tools/revfacts/README.md) |
-| L4 | ringtrace-tools, ringtrace-read, ringtrace-query, ringtrace-lifecycle | collector and bench; Python reader; typed-event query (filter, box, group); per-object stage tracking ("never completed" requests) | [crates/ringtrace-tools](crates/ringtrace-tools/README.md), [tools/ringtrace](tools/ringtrace) |
-| L4 | runkit | measured runs, noise-aware compare, the speed and freshness gates, heavy-job queue and parallel slots, a job registry (`start`/`wait`/`jobs`), A/B experiments (`runkit-experiment`), stuck-proof locks (`runkit-lock`), Metal 4 hazard report (`runkit-hazards`) | [tools/runkit](tools/runkit/README.md) |
-| L4 | framediff tools | compare runs, `times` for the speed gate, sanity, match | [tools/framediff](tools/framediff) |
-| L4 | labfarm | machine inventory, placement, remote runs | [tools/labfarm](tools/labfarm/README.md) |
-| L5 | agent kit | skills, an MCP server and hooks for coding agents | [agent](agent/README.md) |
-| | agent ops playbook | how to brief, supervise and measure coding agents | [docs/agent-ops](docs/agent-ops/README.md) |
-| | MTL4 archive note | notes and a reproducer for Metal 4 binary archives | [docs/mtl4-archive](docs/mtl4-archive/README.md) |
-
-## What runkit does today
-
-- **Experiments.** `runkit-experiment check|env|run|judge` runs an A/B experiment from an arms table under one lock. `env`
-  writes the exact environment file an arm launches with (no hand-built env files), `check` validates everything
-  statically before any lock is taken, an adapter may declare a `prebake` hook that fills a cache under the lock, and
-  `extends` lets one adapter build on another instead of being copied. A stop command that times out is escalated by pid,
-  the run is marked VOID and the series continues.
-- **Locks that cannot be held by a stuck job.** `runkit-lock run` takes a lock with a stall limit, a maximum hold time
-  and a wait deadline; `runkit-lock watchdog` frees locks whose holder is stuck, from outside; `runkit-lock wait` and
-  `runkit-ssh` always have a deadline.
-- **Metal 4 hazard report.** `runkit-hazards` reads an event trace and reports, per resource, writes while in flight,
-  reads before an ordered write, stale reads, non-resident use and table updates in flight. What the trace does not
-  contain is reported as not checkable, never as zero.
-- **Gates and queue.** speed gate, freshness gate (one-time override tokens), heavy-job queue with parallel slots, job
-  registry, memory pre-flight, stall watch.
-- **Overview of the rest.** ringtrace (lock-free event rings, about 3 ns per event) feeds runkit and framediff; framediff
-  compares captured images and frame times between runs; probejack connects an application to all of them.
-
-Details: [tools/runkit/README.md](tools/runkit/README.md).
-
-## Layout
-
-- `crates/`: one Rust crate per library, each with its own README and Cargo metadata, so each can be published alone.
-- `tools/`: bash and Python tools, each with its own README, and `install.sh`.
-- `docs/`: notes, design documents and SVG diagrams.
-- `examples/`: small runnable recipes.
-
-## Status: what is tested where
-
-Last full check 12 Dec 2026. Counts are not repeated here: each suite prints its own count on its last line and CI
-collects those lines in the run summary (one source). "ok" means run and passing on that machine; "-" means not run or not applicable.
-The checks below are run locally (the GitHub workflow in `.github/workflows/ci.yml` is not active).
-
-| what | macOS arm64 (Apple Silicon, Python 3.9 + numpy 1.26 / 2.0) | Linux x86_64 (Python 3.14, numpy 2.5) |
-|---|---|---|
-| `cargo test --workspace --release` | ok | ok (the macOS-only code is cfg-gated) |
-| `tools/runkit/test/selftest.sh` | ok (on a loaded machine the idle-time guard checks can fail by timing and pass alone) | ok |
-| `tools/selftest.sh` (framediff pictures, ringtrace reader, installer) | ok, with numpy 2.0.2 and in the private venv (1.26.4) | ok (inside the installer) |
-| probejack C example (`crates/probejack/tests/c_example.sh`) | ok, system Python numpy 2.0.2 and the kit venv | - |
-| `install.sh` with Rust already present | ok | - |
-| `install.sh` with no Rust (rustup branch, clean HOME) | ok | ok |
-| `install.sh --uninstall` | ok: removes only what it installed, keeps foreign files and `~/.metalportkit` | ok |
-| Metal shaders, GPU timing (`metalbits`, `framediff-metal`) | ok | not applicable |
+The server starts no job until you set `MPK_ALLOW_QUEUE=1`. The hooks are set up [by hand](agent/hooks/README.md).
 
 ## Build and test
 
@@ -145,15 +200,18 @@ The checks below are run locally (the GitHub workflow in `.github/workflows/ci.y
 cargo build --workspace --release
 cargo test --workspace --release
 bash tools/runkit/test/selftest.sh
+bash tools/labfarm/test/selftest.sh
 bash tools/selftest.sh
-./install.sh                # full install (see Install); tools/install.sh is its tools step
 ```
 
-`.github/workflows/ci.yml` describes the same steps for macOS but is currently disabled. The Python reader needs `zstd` and numpy for its tests.
+The tests of the trace and picture tools need `zstd` and numpy.
 
-## Contributing
+## More to read
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+- [LESSONS.md](LESSONS.md): what went wrong in porting work, and the tool or rule each mistake left.
+- [docs/mtl4-archive](docs/mtl4-archive/README.md): how to save a Metal 4 pipeline archive, and the ways it fails without a word.
+- [docs/agent-ops](docs/agent-ops/README.md): how to brief and supervise many coding agents.
+- [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [examples](examples/README.md).
 
 ## Licence
 

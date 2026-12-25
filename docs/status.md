@@ -1,0 +1,22 @@
+# What was tested where
+
+Two sources: the last full check by hand, on 12 Dec 2026, and [CI](https://github.com/fxd0h/metalportkit/actions/workflows/ci.yml), which runs on each pull
+request and on each push to `main`. No count of tests is repeated here; each suite prints its own on its last line, and CI collects those lines in the
+summary of the run.
+
+"ok" means run and passed on that machine, "-" not run or not applicable.
+
+| what | macOS arm64 (Apple Silicon, Python 3.9, numpy 1.26 and 2.0) | Linux x86_64 (Python 3.14, numpy 2.5) | in CI |
+|---|---|---|---|
+| `cargo test --workspace --release` | ok | ok (the macOS code is left out) | macOS and Linux |
+| `tools/runkit/test/selftest.sh` | ok (on a loaded machine the checks of the idle guard can fail by timing, and pass alone) | ok | macOS |
+| `tools/labfarm/test/selftest.sh` | - | - | macOS |
+| `tools/selftest.sh` (framediff pictures, ringtrace readers, installer) | ok, with numpy 2.0.2 and in the private venv (1.26.4) | ok (inside the installer) | macOS |
+| `tools/arch-check/arch-check` | - | - | macOS and Linux |
+| probejack's C example (`crates/probejack/tests/c_example.sh`) | ok, with the system Python (numpy 2.0.2) and the venv | - | - |
+| `install.sh` with Rust already there | ok | - | - |
+| `install.sh` without Rust (rustup, clean `HOME`) | ok | ok | - |
+| `install.sh --uninstall` | ok: removes only what it installed, keeps other files and `~/.metalportkit` | ok | - |
+| Metal shaders and GPU timing (`metalbits`, `framediff-metal`) | ok | - | only where the runner has a Metal 4 GPU, else they print `SKIPPED` |
+
+CI also builds with Rust 1.85, the oldest version the workspace allows.

@@ -12,6 +12,7 @@ threshold, format or logic of its own.
 | may a measurement start now | `is_machine_quiet` | `runkit quiet` |
 | is program X running | `is_program_running` | `runkit running` |
 | will N GB fit | `does_memory_fit` | `runkit-memfit` |
+| is the watcher against running out of memory at work, what did it stop | `is_memory_guarded` | `runkit memwatch status` |
 | which other machines are there | `list_machines` | `labfarm hosts`, `status`, `claims list` |
 | is this binary and cache current | `is_build_fresh` | `runkit-fresh-gate --dry` |
 | are the built files those of this source; is one on a disk that can go away | `is_build_fresh` | `runkit-fresh-gate --artefacts`, `--media` |
@@ -54,7 +55,7 @@ claude mcp add metalportkit -e MPK_AGENT_HOME=/private/folder -- python3 /ABSOLU
 ```
 
 The server must see the same settings as your shell. If your jobs use another `MPK_RUNKIT_HOME` or `MPK_RUNKIT_CONFIG`, set them in
-`env`; without them `list_jobs` looks at an empty registry in `~/.runkit` and says that nothing runs.
+`env`; without them `list_jobs` looks at an empty registry in `~/.metalportkit/runkit` and says that nothing runs.
 
 ## Environment
 

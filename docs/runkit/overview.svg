@@ -1,89 +1,73 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 560" width="940" height="560" role="img" aria-labelledby="t1">
-<title id="t1">How the runkit tools fit around a measured run: heavy-wait and fresh-gate before, contention sampler and stall watch during, pending registry and compare after; runkit-heavy queues builds behind the lock</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.6;fill:none}
- .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
- </style>
- <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
-<rect class="bg" x="0.5" y="0.5" width="939" height="559" rx="8"/>
-<text class="t" x="24" y="30">Around one measured run</text>
-<text class="t" x="24" y="64">Measured run</text>
-<text class="s" x="24" y="80">time runs left to right</text>
-<rect x="24" y="92" width="290" height="226" rx="6" fill="none" stroke="#57606a" stroke-dasharray="5 4"/>
-<text class="s" x="34" y="109">BEFORE</text>
-<rect x="330" y="92" width="300" height="226" rx="6" fill="none" stroke="#57606a" stroke-dasharray="5 4"/>
-<text class="s" x="340" y="109">DURING</text>
-<rect x="650" y="92" width="266" height="226" rx="6" fill="none" stroke="#57606a" stroke-dasharray="5 4"/>
-<text class="s" x="660" y="109">AFTER</text>
-<rect class="p" x="36" y="120" width="266" height="92" rx="5"/>
-<text class="m" x="45" y="139">runkit-heavy-wait</text>
-<text class="s" x="45" y="157">blocks while a heavy job holds the lock</text>
-<text class="s" x="45" y="172">exit 0 = free, 75 = still held after</text>
-<text class="s" x="45" y="187">heavy.wait_max (7200 s)</text>
-<rect class="p" x="36" y="222" width="266" height="86" rx="5"/>
-<text class="m" x="45" y="241">runkit-fresh-gate</text>
-<text class="s" x="45" y="259">binary has every required fix?</text>
-<text class="s" x="45" y="274">cache belongs to this key? variables known?</text>
-<text class="s" x="45" y="289">refuses with exit 78 and says why</text>
-<rect class="g" x="342" y="120" width="276" height="92" rx="5"/>
-<text class="m" x="351" y="139">runkit-contention run -- CMD</text>
-<text class="s" x="351" y="157">samples ps CPU% every interval s</text>
-<text class="s" x="351" y="172">foreign CPU over foreign_max for sustain s</text>
-<text class="s" x="351" y="187">-> CONTENDED, naming the neighbour</text>
-<rect class="g" x="342" y="222" width="276" height="86" rx="5"/>
-<text class="m" x="351" y="241">runkit-stall-watch</text>
-<text class="s" x="351" y="259">no file change in the job's output dir</text>
-<text class="s" x="351" y="274">for more than --stall s (600) -> SIGTERM</text>
-<text class="s" x="351" y="289">background or cron (--once)</text>
-<rect class="o" x="662" y="120" width="244" height="92" rx="5"/>
-<text class="m" x="671" y="139">runkit-pending</text>
-<text class="s" x="671" y="157">add JOB OUT MARKER, then check:</text>
-<text class="s" x="671" y="172">DONE | QUEUED/RUNNING | LOST</text>
-<text class="s" x="671" y="187">LOST = re-queue it</text>
-<rect class="o" x="662" y="222" width="244" height="86" rx="5"/>
-<text class="m" x="671" y="241">runkit-compare</text>
-<text class="s" x="671" y="259">2 runs of the unchanged program +</text>
-<text class="s" x="671" y="274">1 of the changed one; only a change</text>
-<text class="s" x="671" y="289">outside the noise counts</text>
-<path class="ln" marker-end="url(#ar)" d="M169 212V220"/>
-<path class="ln" marker-end="url(#ar)" d="M302 265C322 265 322 166 338 166"/>
-<path class="ln" marker-end="url(#ar)" d="M618 166H658"/>
-<path class="ln" marker-end="url(#ar)" d="M784 212V220"/>
-<text class="t" x="24" y="352">Heavy jobs (builds, tests, copies)</text><text class="s" x="330" y="352">runkit-heavy-wait above polls this same lock (heavy.lock), so a queued build cannot start over a run</text>
-<rect class="box" x="24" y="364" width="892" height="130" rx="6" style="fill:none"/>
-<rect class="p" x="36" y="376" width="200" height="106" rx="5"/>
-<text class="m" x="45" y="395">runkit-heavy -- CMD</text>
-<text class="s" x="45" y="413">optional pre_hook runs</text>
-<text class="s" x="45" y="428">first, e.g.</text>
-<text class="s" x="45" y="443">runkit-fresh-gate --wrap --</text>
-<rect class="o" x="256" y="376" width="206" height="106" rx="5"/>
-<text class="m" x="265" y="395">wait while measured</text>
-<text class="s" x="265" y="413">busy_pattern matches a</text>
-<text class="s" x="265" y="428">process, or hold_file names</text>
-<text class="s" x="265" y="443">a live pid; gives up: exit 75</text>
-<rect class="g" x="482" y="376" width="200" height="106" rx="5"/>
-<text class="m" x="491" y="395">take the lock</text>
-<text class="s" x="491" y="413">exclusive lockf (macOS)</text>
-<text class="s" x="491" y="428">or flock (Linux): jobs</text>
-<text class="s" x="491" y="443">queue one at a time</text>
-<rect class="p" x="702" y="376" width="204" height="106" rx="5"/>
-<text class="m" x="711" y="395">run in a new process group</text>
-<text class="s" x="711" y="413">--timeout (3600 s): TERM,</text>
-<text class="s" x="711" y="428">KILL 5 s later, lock freed,</text>
-<text class="s" x="711" y="443">exit 124</text>
-<path class="ln" marker-end="url(#ar)" d="M236 429H254"/>
-<path class="ln" marker-end="url(#ar)" d="M462 429H480"/>
-<path class="ln" marker-end="url(#ar)" d="M682 429H700"/>
-<text class="s" x="24" y="346" style="fill:#1a7f37"></text>
-<text class="s" x="24" y="520">The wait pattern and hold file also stop heavy jobs from starting while a measured run is active. Killing the whole group matters:</text>
-<text class="s" x="24" y="538">children left running after the lock is free would overlap the next measured run.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">runkit around one measured run</title>
+  <desc id="d">Before the run: the queue and the fresh gate. During: contention, health, guards. After: compare and speed gate. Builds and tests go through the same queue and wait.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+  </defs>
+  <rect width="1200" height="760" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="758" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">runkit around one measured run</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">What the commands do before, during and after, and how builds stay out of the way.</text>
+  <rect x="44" y="112" width="352" height="340" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="64" y="140" fill="#a9b6c9" font-size="16" font-weight="700">BEFORE</text>
+  <rect x="424" y="112" width="352" height="340" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="444" y="140" fill="#a9b6c9" font-size="16" font-weight="700">DURING</text>
+  <rect x="804" y="112" width="352" height="340" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="824" y="140" fill="#a9b6c9" font-size="16" font-weight="700">AFTER</text>
+  <path d="M 396 282 H 420" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+  <path d="M 776 282 H 800" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+  <rect x="62" y="152" width="316" height="98" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="78" y="183.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-fresh-gate</text>
+  <text x="78" y="207.5" fill="#a9b6c9" font-size="16">binary, built files, cache, switches</text>
+  <text x="78" y="231.5" fill="#a9b6c9" font-size="16">no: exit 78</text>
+  <rect x="62" y="262" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="78" y="295.5" fill="#f8fafc" font-size="19" font-weight="700">runkit start --class timing</text>
+  <text x="78" y="319.5" fill="#a9b6c9" font-size="16">waits until it can run alone</text>
+  <rect x="62" y="352" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="78" y="385.5" fill="#f8fafc" font-size="19" font-weight="700">runkit quiet</text>
+  <text x="78" y="409.5" fill="#a9b6c9" font-size="16">may I measure now, if not, why</text>
+  <rect x="442" y="152" width="316" height="98" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="458" y="183.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-contention</text>
+  <text x="458" y="207.5" fill="#a9b6c9" font-size="16">load of others, sampled beside it</text>
+  <text x="458" y="231.5" fill="#a9b6c9" font-size="16">CLEAN or CONTENDED</text>
+  <rect x="442" y="262" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="458" y="295.5" fill="#f8fafc" font-size="19" font-weight="700">runkit health</text>
+  <text x="458" y="319.5" fill="#a9b6c9" font-size="16">rules on the log, kernel counts</text>
+  <rect x="442" y="352" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="458" y="385.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-guard</text>
+  <text x="458" y="409.5" fill="#a9b6c9" font-size="16">stops a run that hangs or eats memory</text>
+  <rect x="822" y="152" width="316" height="98" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="838" y="183.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-compare</text>
+  <text x="838" y="207.5" fill="#a9b6c9" font-size="16">did the output change?</text>
+  <text x="838" y="231.5" fill="#a9b6c9" font-size="16">noise from the unchanged runs</text>
+  <rect x="822" y="262" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="838" y="295.5" fill="#f8fafc" font-size="19" font-weight="700">runkit-speed-gate</text>
+  <text x="838" y="319.5" fill="#a9b6c9" font-size="16">did a stage get slower?</text>
+  <rect x="822" y="352" width="316" height="78" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="838" y="385.5" fill="#f8fafc" font-size="19" font-weight="700">runkit jobs</text>
+  <text x="838" y="409.5" fill="#a9b6c9" font-size="16">what ended, what was lost</text>
+  <text x="44" y="494" fill="#f8fafc" font-size="18" font-weight="700">Everything else on the machine</text>
+  <rect x="44" y="512" width="254" height="108" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="560.5" fill="#f8fafc" font-size="19" font-weight="700">runkit start -- CMD</text>
+  <text x="60" y="584.5" fill="#a9b6c9" font-size="16">a build, a test, a copy</text>
+  <path d="M 298 566 H 326" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="330" y="512" width="254" height="108" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="346" y="548.5" fill="#f8fafc" font-size="19" font-weight="700">Is there room?</text>
+  <text x="346" y="572.5" fill="#a9b6c9" font-size="16">memory and cores it</text>
+  <text x="346" y="596.5" fill="#a9b6c9" font-size="16">needed in earlier runs</text>
+  <path d="M 584 566 H 612" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="616" y="512" width="254" height="108" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="632" y="548.5" fill="#f8fafc" font-size="19" font-weight="700">In the way?</text>
+  <text x="632" y="572.5" fill="#a9b6c9" font-size="16">a waiting measured run</text>
+  <text x="632" y="596.5" fill="#a9b6c9" font-size="16">gets its turn</text>
+  <path d="M 870 566 H 898" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="902" y="512" width="254" height="108" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="918" y="548.5" fill="#f8fafc" font-size="19" font-weight="700">It runs</text>
+  <text x="918" y="572.5" fill="#a9b6c9" font-size="16">in its own process group</text>
+  <text x="918" y="596.5" fill="#a9b6c9" font-size="16">under a memory guard</text>
+  <text x="44" y="660" fill="#a9b6c9" font-size="16">A measured run is alone on the machine: the others wait until it ends. A job past its time limit is killed with all its children,</text>
+  <text x="44" y="684" fill="#a9b6c9" font-size="16">because a child left behind would run on into the next measurement.</text>
+  <text x="44" y="720" fill="#a9b6c9" font-size="16">runkit-heavy does the same for jobs that take one lock, or one of N slots.</text>
 </svg>
