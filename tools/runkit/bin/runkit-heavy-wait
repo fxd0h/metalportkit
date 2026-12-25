@@ -3,6 +3,7 @@
 # 75 = still held after the limit, 4 = it could not tell. Call it before each measured run so a queued build cannot overlap it.
 # Env MPK_RUNKIT_TOOL_PREFIX: message prefix (default "runkit-heavy-wait: "; "" for none).
 # Config: heavy.lock, heavy.wait_max (7200 s), heavy.poll (10 s).
+case ${1:-} in -h|--help) sed -n '2,/^[^#]/{/^#/!d;s/^# \{0,1\}//;p;}' "$0"; exit 0;; esac
 . "$(dirname "$0")/../lib/runkit.sh"
 max=$(rk_cfg heavy wait_max 7200); poll=$(rk_cfg heavy poll 10)
 PFX=${MPK_RUNKIT_TOOL_PREFIX-runkit-heavy-wait: }; t0=$(date +%s); said=
