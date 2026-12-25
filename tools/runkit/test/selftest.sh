@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=638
+  DECLARED=641
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1395,6 +1395,14 @@ if want lint || want doctor; then
   "$R" running --name fakeapp --quiet; eq "running: a shell that only mentions fakeapp is NOT found" $? 1
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
   "$R" running >/dev/null; eq "running: no --name is usage (2)" $? 2
+  # a path with a blank after the name: `ps` text cut at the first blank reads ".../fakeapp"
+  D="$T/rr/fakeapp Launcher.app/Contents/MacOS"; mkdir -p "$D"; cp "$T/rr/fakeapp" "$D/fake-launcher"; ln -s "$D/fake-launcher" "$T/rr/fakelink"
+  "$D/fake-launcher" "two words" run & fp=$!; "$T/rr/fakelink" & lp=$!
+  end=$((SECONDS + 30)); while [ $SECONDS -lt $end ] && ! { "$R" running --name fake-launcher | grep -qw $fp && "$R" running --name fakelink --quiet; }; do sleep 0.2; done
+  "$R" running --name fakeapp --quiet; eq "running: another program in a folder 'fakeapp Launcher.app' is not fakeapp" $? 1
+  eq "running: a program whose path holds a blank is found by its own name and arguments" "$("$R" running --name fake-launcher --args '^ two words run$')" $fp
+  eq "running: a program started through a link is found by the name it was started with" "$("$R" running --name fakelink)" $lp
+  kill $fp $lp 2>/dev/null; wait $fp $lp 2>/dev/null
   "$R" doctor --scripts "$L/nosuch" >/dev/null 2>&1; eq "lint: missing path is 3" $? 3
   "$R" doctor --scripts "$ROOT/bin" "$ROOT/lib" "$ROOT/test" "$ROOT/../../install.sh" >/dev/null; eq "lint: runkit's own scripts are clean" $? 0
   # a case inside $( ) that bash 3.2 cannot parse and `bash -n` accepts
