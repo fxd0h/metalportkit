@@ -1,4 +1,5 @@
-# runkit.toml: copy to ./runkit.toml or $MPK_RUNKIT_HOME/runkit.toml (default ~/.runkit), or point MPK_RUNKIT_CONFIG at it.
+# Settings of runkit alone: copy it and point MPK_RUNKIT_CONFIG at the copy (or put the tables as [runkit.*] into metalportkit.toml).
+# $MPK_RUNKIT_HOME is the state directory, default ~/.metalportkit/runkit.
 # Every key can also be set from the environment as MPK_RUNKIT_<SECTION>_<KEY>, which wins over this file.
 # Paths accept ~ and $MPK_RUNKIT_HOME.
 

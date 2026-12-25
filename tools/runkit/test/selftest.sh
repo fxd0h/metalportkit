@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=627
+  DECLARED=635
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -48,6 +48,28 @@ suite() { # suite NAME COMMAND...: another suite as one check; when it fails, it
   ok "$name" $rc
   [ $rc = 0 ] || { echo "  | exit $rc, whole log: $log"; bash "$ROOT/../lib/show-failure.sh" "$log"; }
 }
+
+# ---------------------------------------------------------------- one home for all commands, with nothing set (an empty HOME)
+if want heavyhome; then
+  bare() { env -u MPK_RUNKIT_HOME -u MPK_RUNKIT_HOME_AUTO -u MPK_HOME -u MPK_RUNKIT_CONFIG -u MPK_CONFIG HOME="$1" MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_HEAVY_WAIT_MAX=2 "${@:2}"; }
+  hold() { python3 -c 'import fcntl, sys, time
+f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[1] + ".up", "w"); time.sleep(20)' "$1" & holder=$!
+    for _ in $(seq 50); do [ -e "$1.up" ] && break; sleep 0.1; done; }
+  N=$T/new; mkdir -p "$N"
+  bare "$N" "$B/runkit-heavy" -- bash -c 'touch "$0"; sleep 6' "$N/up" 2>/dev/null & job=$!
+  for _ in $(seq 100); do [ -e "$N/up" ] && break; sleep 0.1; done; [ -e "$N/up" ]; ok "home: the heavy job runs in an empty HOME" $?
+  bare "$N" "$B/runkit-heavy-wait" 2>/dev/null; eq "home: heavy-wait sees the job of runkit-heavy with nothing set" $? 75
+  wait $job; bare "$N" "$B/runkit-heavy-wait" 2>/dev/null; eq "home: heavy-wait says free when the job has ended" $? 0
+  [ ! -e "$N/.runkit" ]; ok "home: no command makes the old ~/.runkit" $?
+  mkdir -p "$N/.runkit"; hold "$N/.runkit/heavy.lock"      # an older runkit still at work beside the new home
+  bare "$N" "$B/runkit-heavy-wait" 2>/dev/null; eq "home: heavy-wait sees a lock in the old home" $? 75
+  bare "$N" "$B/runkit-heavy" --wait-max 2 -- true 2>/dev/null; eq "home: runkit-heavy waits for a lock in the old home" $? 75
+  kill $holder; wait $holder 2>/dev/null
+  bare "$N" "$B/runkit-heavy" --wait-max 9 -- true 2>/dev/null; eq "home: runkit-heavy runs when the old lock is free" $? 0
+  O=$T/old; mkdir -p "$O/.runkit"; hold "$O/.runkit/heavy.lock"      # only the old home exists: it is the home
+  bare "$O" "$B/runkit-heavy-wait" 2>/dev/null; eq "home: heavy-wait uses the old home when only that exists" $? 75
+  kill $holder; wait $holder 2>/dev/null
+fi
 
 # ---------------------------------------------------------------- heavy: process-group timeout
 if want heavy; then

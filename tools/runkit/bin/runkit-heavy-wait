@@ -1,15 +1,16 @@
 #!/bin/bash
 # runkit-heavy-wait: block while a heavy job holds the lock (see runkit-heavy). Exit 0 = free (the lock is not kept),
-# 75 = still held after the limit. Call it before each measured run so a queued build cannot overlap it.
+# 75 = still held after the limit, 4 = it could not tell. Call it before each measured run so a queued build cannot overlap it.
 # Env MPK_RUNKIT_TOOL_PREFIX: message prefix (default "runkit-heavy-wait: "; "" for none).
 # Config: heavy.lock, heavy.wait_max (7200 s), heavy.poll (10 s).
 . "$(dirname "$0")/../lib/runkit.sh"
-L=$(rk_cfg heavy lock "$RK_HOME/heavy.lock"); max=$(rk_cfg heavy wait_max 7200); poll=$(rk_cfg heavy poll 10)
-mkdir -p "$(dirname "$L")"; PFX=${MPK_RUNKIT_TOOL_PREFIX-runkit-heavy-wait: }; t0=$(date +%s); said=
-try() { if rk_have lockf; then lockf -t 0 "$L" true 2>/dev/null; else flock -n "$L" true 2>/dev/null; fi; }
-while ! try; do
+max=$(rk_cfg heavy wait_max 7200); poll=$(rk_cfg heavy poll 10)
+PFX=${MPK_RUNKIT_TOOL_PREFIX-runkit-heavy-wait: }; t0=$(date +%s); said=
+while :; do
+  L=$(python3 -I "$RK_LIB/runkit_config.py" --heavy-held); rc=$?
+  [ $rc = 0 ] && exit 0
+  [ $rc = 75 ] || { echo "${PFX}cannot tell whether the heavy lock is held" >&2; exit 4; }
   [ -z "$said" ] && { echo "${PFX}waiting for heavy job (lock $L)" >&2; said=1; }
   [ $(( $(date +%s) - t0 )) -ge "$max" ] && { echo "${PFX}heavy job still holds $L after ${max}s" >&2; exit 75; }
   sleep "$poll"
 done
-exit 0

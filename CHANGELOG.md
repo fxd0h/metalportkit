@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed: one home for all runkit commands
+
+- `runkit-heavy-wait` looked for the heavy lock in `~/.runkit` when `MPK_RUNKIT_HOME` was not set, while `runkit-heavy` and the rest use
+  `~/.metalportkit/runkit`. It said "free" beside a running heavy job. The shell tools now ask `runkit_config.py`, the one place that decides.
+  Until 1.0 `runkit-heavy`, `runkit start`, `runkit quiet` and `runkit-heavy-wait` also respect a lock that an older runkit holds in `~/.runkit`.
+- `runkit-heavy-wait` no longer removes the lock file on macOS, and exits 4 when it cannot tell.
+- Hook `refuse-heavy-while-timing.py`: looks for `batch-hold` in the same place, and in the old one.
+
 ### Changed: a waiting measured job has a limit
 
 - runkit: a `measured` or `timing` job that waits closes the queue for at most `[jobs] drain_max_s` (120 s), then stands aside, as with
