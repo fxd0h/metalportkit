@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">How the pieces fit</title>
+  <desc id="d">Six layers. L0 (ringtrace, mpk-base), L1 (probejack) and L2 (framediff, metalbits, siltune, inputtape, cachekey) are linked into your program. The program writes files. L3 (offline libraries) and L4 (commands) read them and never enter the program. L5, the agent kit, only calls the commands. Dependencies point down only.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a-yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="900" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="898" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">How the pieces fit</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Three layers go into your program, three stay outside. They meet at files. Every piece also works alone.</text>
+  <text x="44" y="145" fill="#f8fafc" font-size="19" font-weight="700">L5</text>
+  <text x="44" y="169" fill="#a9b6c9" font-size="16">agents</text>
+  <rect x="170" y="112" width="990" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="188" y="141.5" fill="#f8fafc" font-size="19" font-weight="700">Agent kit</text>
+  <text x="188" y="165.5" fill="#a9b6c9" font-size="16">skills, an MCP server and hooks; they call the commands below and hold no logic of their own</text>
+  <path d="M 665 182 V 208" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="44" y="285" fill="#f8fafc" font-size="19" font-weight="700">L4</text>
+  <text x="44" y="309" fill="#a9b6c9" font-size="16">commands</text>
+  <rect x="170" y="212" width="210" height="130" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="188" y="247.5" fill="#f8fafc" font-size="19" font-weight="700">runkit</text>
+  <text x="188" y="271.5" fill="#a9b6c9" font-size="16">runs, waits, locks</text>
+  <text x="188" y="295.5" fill="#a9b6c9" font-size="16">gates, compares</text>
+  <text x="188" y="319.5" fill="#a9b6c9" font-size="16">judges noise, speed</text>
+  <rect x="395" y="212" width="190" height="130" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="413" y="259.5" fill="#f8fafc" font-size="19" font-weight="700">framediff</text>
+  <text x="413" y="283.5" fill="#a9b6c9" font-size="16">compares what two</text>
+  <text x="413" y="307.5" fill="#a9b6c9" font-size="16">runs drew</text>
+  <rect x="600" y="212" width="175" height="130" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="618" y="259.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace-*</text>
+  <text x="618" y="283.5" fill="#a9b6c9" font-size="16">collects and</text>
+  <text x="618" y="307.5" fill="#a9b6c9" font-size="16">queries events</text>
+  <rect x="790" y="212" width="175" height="130" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="808" y="259.5" fill="#f8fafc" font-size="19" font-weight="700">labfarm</text>
+  <text x="808" y="283.5" fill="#a9b6c9" font-size="16">places work on</text>
+  <text x="808" y="307.5" fill="#a9b6c9" font-size="16">other machines</text>
+  <rect x="980" y="212" width="180" height="130" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="998" y="247.5" fill="#f8fafc" font-size="19" font-weight="700">and</text>
+  <text x="998" y="271.5" fill="#a9b6c9" font-size="16">revfacts</text>
+  <text x="998" y="295.5" fill="#a9b6c9" font-size="16">cachekey-gate</text>
+  <text x="998" y="319.5" fill="#a9b6c9" font-size="16">inputtape, dcap</text>
+  <text x="44" y="415" fill="#f8fafc" font-size="19" font-weight="700">L3</text>
+  <text x="44" y="439" fill="#a9b6c9" font-size="16">offline</text>
+  <rect x="170" y="382" width="480" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="188" y="411.5" fill="#f8fafc" font-size="19" font-weight="700">rdna2-decode, rdna2-oracle</text>
+  <text x="188" y="435.5" fill="#a9b6c9" font-size="16">check a shader translator against the ISA</text>
+  <rect x="670" y="382" width="490" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="688" y="411.5" fill="#f8fafc" font-size="19" font-weight="700">revfacts store</text>
+  <text x="688" y="435.5" fill="#a9b6c9" font-size="16">what is known about a binary, with its source</text>
+  <rect x="150" y="540" width="780" height="290" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="170" y="568" fill="#a9b6c9" font-size="16" font-weight="700">LINKED INTO YOUR PROGRAM</text>
+  <text x="44" y="617" fill="#f8fafc" font-size="19" font-weight="700">L2</text>
+  <text x="44" y="641" fill="#a9b6c9" font-size="16">libraries</text>
+  <rect x="170" y="584" width="150" height="70" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="184" y="613.5" fill="#f8fafc" font-size="19" font-weight="700">framediff</text>
+  <text x="184" y="637.5" fill="#a9b6c9" font-size="16">writes outputs</text>
+  <rect x="330" y="584" width="145" height="70" rx="10" fill="#211f3f" stroke="#9887ef" stroke-width="2"/>
+  <text x="344" y="613.5" fill="#f8fafc" font-size="19" font-weight="700">metalbits</text>
+  <text x="344" y="637.5" fill="#a9b6c9" font-size="16">Metal helpers</text>
+  <rect x="485" y="584" width="125" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="499" y="613.5" fill="#f8fafc" font-size="19" font-weight="700">siltune</text>
+  <text x="499" y="637.5" fill="#a9b6c9" font-size="16">cores, QoS</text>
+  <rect x="620" y="584" width="140" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="634" y="613.5" fill="#f8fafc" font-size="19" font-weight="700">inputtape</text>
+  <text x="634" y="637.5" fill="#a9b6c9" font-size="16">input replay</text>
+  <rect x="770" y="584" width="140" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="784" y="613.5" fill="#f8fafc" font-size="19" font-weight="700">cachekey</text>
+  <text x="784" y="637.5" fill="#a9b6c9" font-size="16">cache names</text>
+  <path d="M 245 654 V 669" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <text x="44" y="700" fill="#f8fafc" font-size="19" font-weight="700">L1</text>
+  <text x="44" y="724" fill="#a9b6c9" font-size="16">connection</text>
+  <rect x="170" y="672" width="740" height="58" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="188" y="695.5" fill="#f8fafc" font-size="19" font-weight="700">probejack</text>
+  <text x="188" y="719.5" fill="#a9b6c9" font-size="16">one API for events, frames, passes, GPU times, digests, counters</text>
+  <path d="M 415 730 V 747" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <text x="44" y="776" fill="#f8fafc" font-size="19" font-weight="700">L0</text>
+  <text x="44" y="800" fill="#a9b6c9" font-size="16">base</text>
+  <rect x="170" y="750" width="490" height="58" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="188" y="773.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace</text>
+  <text x="188" y="797.5" fill="#a9b6c9" font-size="16">32-byte records, one ring for each thread, shared memory</text>
+  <rect x="675" y="750" width="235" height="58" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="693" y="773.5" fill="#f8fafc" font-size="19" font-weight="700">mpk-base</text>
+  <text x="693" y="797.5" fill="#a9b6c9" font-size="16">digest, settings, exits</text>
+  <rect x="980" y="584" width="180" height="224" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="998" y="618.5" fill="#f8fafc" font-size="19" font-weight="700">Files</text>
+  <text x="998" y="642.5" fill="#a9b6c9" font-size="16">trace  .rtr.zst</text>
+  <text x="998" y="666.5" fill="#a9b6c9" font-size="16">run folder</text>
+  <text x="998" y="690.5" fill="#a9b6c9" font-size="16">identity</text>
+  <text x="998" y="714.5" fill="#a9b6c9" font-size="16">stamps, tapes</text>
+  <text x="998" y="738.5" fill="#a9b6c9" font-size="16"></text>
+  <text x="998" y="762.5" fill="#a9b6c9" font-size="16">each has a format</text>
+  <text x="998" y="786.5" fill="#a9b6c9" font-size="16">name and a version</text>
+  <path d="M 930 696 H 976" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 1070 584 V 500 H 655 V 456" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="676" y="490" fill="#a9b6c9" font-size="16">the layers above read these files</text>
+  <text x="44" y="864" fill="#a9b6c9" font-size="16">Dependencies point down only. L0 and L1 need std and libc, nothing else. framediff uses probejack only when you switch that feature on.</text>
+</svg>

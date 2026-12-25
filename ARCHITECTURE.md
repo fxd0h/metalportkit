@@ -4,7 +4,7 @@ This file is the rule book for the workspace. A change that breaks a rule here e
 the reason in the commit) or does not land. `tools/arch-check/arch-check` enforces the mechanical part in CI; the
 review of each component against these rules is in [docs/arch-review.md](docs/arch-review.md).
 
-![Layers of metalportkit and the allowed dependency direction](docs/architecture.svg)
+![Six layers: three are linked into the program under test, three stay outside; dependencies point down only](docs/assets/layers.svg)
 
 ## 1. Layers
 
@@ -152,7 +152,11 @@ Test-only fakes: `MPK_<COMP>_TEST_<KEY>`. A variable is read in one place per co
 | 70 | `runkit`: the job is lost (its supervisor is gone and it left no exit status) |
 | 71 | `runkit`: the job was killed by the idle watchdog (`--kill-idle`) |
 | 75 | busy, gave up waiting: retry later |
+| 76 | `runkit`: stopped by the wired-memory guard |
+| 77 | `runkit-remote-guard`: the path is on a network mount; `runkit-thermal`: no right to read `powermetrics` |
 | 78 | refused by a gate or policy (freshness gate, refusal to write to the boot disk) |
+| 79 | `runkit`: the GPU restarted during a `measured` or `timing` job, so the run is void |
+| 80, 81 | `runkit health`: red; could not judge |
 | 124 | the wrapped command hit its time limit |
 | 125 | the wrapper itself failed |
 | 128+N | the wrapped command died of signal N |
@@ -185,7 +189,7 @@ run and verdict (JSON `runkit.experiment-*`), labfarm state (TSV), `labfarm.mani
 - Rust: libraries return `std::io::Result` or their own `Error` enum (`Display` + `std::error::Error`); no `anyhow`,
   `thiserror` or panics on bad input in L0-L2. No panic crosses a C boundary.
 - C ABI: functions return 0 or a negative code (pointers: NULL); `<pfx>_last_error()` gives a per-thread message.
-- Python tools: `mpk_core.die(msg, code)` prints `<tool>: msg` to stderr and exits with a code from section 3.4.
+- Python tools: a tool that gives up prints `<tool>: msg` to stderr and exits with a code from section 3.4 (`tools/lib/mpk_exit.py`).
 
 ### 3.7 Feature flags and optional dependencies
 

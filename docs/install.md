@@ -1,8 +1,10 @@
 # Installing metalportkit
 
+It needs `git`, `curl`, `zstd`, Python 3.9+ with `venv`, and Rust; the script checks all of it and offers rustup when Rust is missing.
+
 ```sh
 ./install.sh                                    # from a clone
-curl -fsSL <raw-url>/install.sh | sh -s -- --yes   # without a clone: fetches the sources with git
+curl -fsSL https://raw.githubusercontent.com/fxd0h/metalportkit/main/install.sh | sh -s -- --yes   # without a clone: fetches the sources with git
 ```
 
 Nothing needs sudo and nothing is installed system-wide. Everything lives under one prefix (default `~/.local`) plus
@@ -17,13 +19,24 @@ the settings directory `~/.metalportkit`.
 | system tools | checks Xcode command line tools and the Metal compiler (macOS), a C compiler (Linux), `zstd`, `git`, `curl`; for what only a package manager can give it prints the exact command (`xcode-select --install`, `brew install zstd`, `apt install zstd`) |
 | Rust | needs `rust-version` of the workspace `Cargo.toml` (read from there). When missing or older it offers `rustup` (minimal profile, toolchain `stable`, into `~/.cargo`); `--yes` accepts, with no terminal and no `--yes` it stops and says how |
 | Python | any `python3` >= 3.9 with `venv`; creates `<prefix>/share/metalportkit/venv` and installs `tools/requirements.txt` (numpy, pinned) into it. No system-wide pip, ever |
-| Rust commands | `cargo install --locked --path crates/ringtrace-tools --root <prefix>`: `ringtrace-collect`, `ringtrace-bench` |
+| Rust commands | `cargo install --locked` with `--root <prefix>`, from `crates/ringtrace-tools` (`ringtrace-collect`, `ringtrace-bench`) and `crates/cachekey-tools` (`cachekey-gate`) |
 | tools | bash tools are symlinks into the sources; Python tools get a small wrapper that runs them with the venv interpreter (`<prefix>/bin`) |
 | config | writes `~/.metalportkit/metalportkit.toml` (from `tools/metalportkit/metalportkit.default.toml`) only if no config exists |
 | checks | `metalportkit doctor`, then `tools/selftest.sh` |
 
 Re-running skips finished steps: the venv is rebuilt only when `requirements.txt` changed, the Rust commands only when
 the sources or the compiler changed, the config is never overwritten.
+
+## Which macOS
+
+GPU work submitted by metalportkit is Metal 4 only; there is no Metal 3 path (`tools/selftest.sh` fails when a Metal 3 queue comes into the tree).
+
+| piece | macOS 26 with Metal 4 | older macOS, or a GPU without Metal 4 (virtual machines, CI runners) |
+|---|---|---|
+| the pure crates (`metalbits` `deps`, `clock`, `retire`, `encdedup`; framediff), runkit, labfarm, the Python tools | works | works |
+| `metalbits::metal`, `framediff-metal` | works | not supported: check `supportsFamily(MTLGPUFamily::Metal4)` first. Their tests and sample print `SKIPPED` |
+| `dcap` capture and replay | works | not supported (the build needs the macOS 26 SDK) |
+| `runkit-gpucap` | works; its test captures a Metal 4 program | the tool is as before; its test prints `SKIPPED` |
 
 ## Options
 
@@ -48,7 +61,6 @@ fetched itself. It keeps `~/.metalportkit` (your config and state). Use `--dry-r
 - `cannot continue, missing: ...`: the listed commands are the fix; run the script again.
 - `bin is not on PATH`: add `export PATH="<prefix>/bin:$PATH"` to your shell profile (the installer does not edit it).
 - Homebrew tools are not found over ssh or in `curl | sh`: the installer and doctor look in `/opt/homebrew/bin` and `/usr/local/bin` last.
-- The repository is private: `curl` of the raw file needs a token; clone with your credentials and run `./install.sh`.
 - Linux: the build of the Rust commands is verified (x86_64); a failure there is still only a warning and the Python and bash tools are installed.
 
 ## Tested
@@ -62,4 +74,4 @@ fetched itself. It keeps `~/.metalportkit` (your config and state). Use `--dry-r
 
 Notes: `MPK_NO_PATH_PROBE=1` turns off the Homebrew directory probe (for testing the no-Rust branch where Homebrew has Rust).
 The rustup installer edits shell profiles (`~/.profile`, `~/.zshenv`) unless told not to; this installer does not
-change that, and `--uninstall` does not remove Rust. Not exercised: the Homebrew offer for `zstd`, the raw `curl | sh` form of a private repository.
+change that, and `--uninstall` does not remove Rust. Not exercised: the Homebrew offer for `zstd`.

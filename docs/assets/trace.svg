@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">From a line in the program to an answer</title>
+  <desc id="d">One line in the program writes a typed event into a ring in shared memory, one ring for each thread. A second process, ringtrace-collect, drains the rings and writes a compressed file. After the run ringtrace-query answers questions by field name. Below: a question and its answer.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+  </defs>
+  <rect width="1200" height="800" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="798" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">From a line in the program to an answer</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">The program never waits for a disk. The question is asked after the run, as often as you like.</text>
+  <rect x="40" y="112" width="560" height="300" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="60" y="140" fill="#a9b6c9" font-size="16" font-weight="700">YOUR PROGRAM</text>
+  <text x="60" y="172" fill="#a9b6c9" font-size="16">one line in the function</text>
+  <rect x="60" y="184" width="520" height="84" rx="8" fill="#0b1220" stroke="#233047" stroke-width="1.5"/>
+  <text x="74" y="209" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">event!(ID, "demo_call",</text>
+  <text x="74" y="231" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">       x: f32 = x, y: f32 = y, z: f32 = z,</text>
+  <text x="74" y="253" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">       ret: u8 = ret, caller: Addr = ra);</text>
+  <path d="M 320 268 V 300" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <text x="334" y="290" fill="#a9b6c9" font-size="16">about 3 ns a record; off: one load</text>
+  <rect x="60" y="304" width="520" height="92" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="78" y="332" fill="#f8fafc" font-size="19" font-weight="700">Rings in shared memory</text>
+  <text x="78" y="356" fill="#a9b6c9" font-size="16">one for each thread, no lock, no system call</text>
+  <rect x="78" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="112" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="146" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="180" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="214" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="248" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="282" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="316" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="350" y="368" width="28" height="16" rx="3" fill="#e76624" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="384" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="418" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="452" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="486" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="520" y="368" width="28" height="16" rx="3" fill="none" stroke="#e76624" stroke-width="1.2"/>
+  <rect x="680" y="304" width="220" height="92" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="698" y="344.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace-collect</text>
+  <text x="698" y="368.5" fill="#a9b6c9" font-size="16">a process of its own</text>
+  <path d="M 580 350 H 676" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <text x="630" y="338" fill="#a9b6c9" font-size="16" text-anchor="middle">drains</text>
+  <rect x="990" y="304" width="170" height="92" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="1008" y="344.5" fill="#f8fafc" font-size="19" font-weight="700">demo.rtr.zst</text>
+  <text x="1008" y="368.5" fill="#a9b6c9" font-size="16">names inside</text>
+  <path d="M 900 350 H 986" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <text x="944" y="338" fill="#a9b6c9" font-size="16" text-anchor="middle">writes</text>
+  <text x="680" y="160" fill="#a9b6c9" font-size="16">When a ring is full, new events are dropped and counted.</text>
+  <text x="680" y="184" fill="#a9b6c9" font-size="16">The file says how many. Nothing is lost silently.</text>
+  <text x="680" y="220" fill="#a9b6c9" font-size="16">The field names travel in the file, so the reader needs no</text>
+  <text x="680" y="244" fill="#a9b6c9" font-size="16">table of ids.</text>
+  <path d="M 1075 396 V 486" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="40" y="490" width="1120" height="216" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="60" y="522" fill="#f8fafc" font-size="19" font-weight="700">ringtrace-query.py</text>
+  <text x="262" y="522" fill="#a9b6c9" font-size="16">which callers got 0 back, inside this box?</text>
+  <rect x="60" y="540" width="700" height="106" rx="8" fill="#0b1220" stroke="#233047" stroke-width="1.5"/>
+  <text x="74" y="565" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">-e demo_call</text>
+  <text x="74" y="587" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">-w "ret==0"</text>
+  <text x="74" y="609" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">--box 0,0,0:4,4,4</text>
+  <text x="74" y="631" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">--group caller</text>
+  <text x="330" y="565" fill="#a9b6c9" font-size="16">this event</text>
+  <text x="330" y="587" fill="#a9b6c9" font-size="16">only calls that returned 0</text>
+  <text x="330" y="609" fill="#a9b6c9" font-size="16">x, y and z from 0 to 4</text>
+  <text x="330" y="631" fill="#a9b6c9" font-size="16">count for each caller</text>
+  <path d="M 760 594 H 846" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <rect x="850" y="540" width="290" height="128" rx="8" fill="#0b1220" stroke="#233047" stroke-width="1.5"/>
+  <text x="864" y="565" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">caller       count</text>
+  <text x="864" y="587" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">0x1020          73</text>
+  <text x="864" y="609" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">0x1000          70</text>
+  <text x="864" y="631" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">0x1030          48</text>
+  <text x="864" y="653" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">0x1010          47</text>
+  <text x="44" y="740" fill="#a9b6c9" font-size="16">The answer is from the demo program of ringtrace-bench: 1,000 calls from 4 callers, 0 events dropped.</text>
+  <text x="44" y="764" fill="#a9b6c9" font-size="16">C and C++ write the same events through probejack (PJ_RECORD). ringtrace-read.py lists plain records.</text>
+</svg>
