@@ -30,7 +30,7 @@ Hard rules:
    and no library reads a file under `tools/`. Python code under `tools/<comp>/` imports only its own `lib/` and the
    shared `tools/lib/` modules, never another tool's `lib/`. A tool that needs another tool runs it as a process.
 2. **Tools talk through contracts, not internals.** Between processes the only contracts are: the CLI (flags, exit
-   codes, the summary line), and the versioned on-disk formats of section 4. The agent kit has no other access.
+   codes, the summary line), and the versioned on-disk formats of section 3.5. The agent kit has no other access.
 3. **The program under test links L0-L2 only.** Nothing from L3-L5 ends up in its address space.
 4. **L0 and L1 are std + `libc`.** No other crate, no build script, no proc macro. They compile on macOS and Linux.
 5. **Each library is usable alone.** Optional couplings (to `probejack`, Metal, zstd, REA) are cargo features, off
@@ -228,17 +228,7 @@ Python optional modules (numpy, zstandard) are imported lazily; missing = exit 4
 
 ## 4. Data flow
 
-```
-program under test ── probejack (L1) ── ringtrace shm (L0) ──> ringtrace-collect ──> .rtr.zst ──┐
-      │                    └── identity-<pid>.json, control block <── probejack-ctl             │
-      └── framediff capture (L2) ──> run directory ─────────────────────────────────────────────┤
-                                                                                                 v
-             runkit (measure, gate, judge) <── framediff tools (describe, compare outputs) <── readers (L3)
-                    ^
-             labfarm (place, schedule, run remotely) ── runs runkit and tools as processes
-                    ^
-             agent kit (CLIs and files only)
-```
+![Your program holds probejack, ringtrace and framediff. probejack writes records into the rings of ringtrace; ringtrace-collect drains them into a .rtr.zst file, which ringtrace-query.py and runkit read. probejack hands captured frames to framediff, which writes a run directory; the framediff command compares runs and gives digests and times to runkit. probejack also writes an identity file, which runkit's gate checks, and shares a control block with probejack-ctl. labfarm runs runkit on other machines, and the agent kit runs the commands.](docs/assets/data-flow.svg)
 
 ## 5. Changing the rules
 
