@@ -207,3 +207,15 @@ A cache key over source files changed with a comment, and ten minutes of made wo
 files and folders without comments and blank lines (Rust, C, C++, Objective-C, Metal, shell, Python). Strings that look like comments stay in. A file it cannot be
 sure about counts byte for byte and is counted as `whole`; `--list` says why, and shows which file moved the key. A `[cache] key_cmd` can call it.
 Line numbers in messages (a panic, an assert) are not part of the key: they may be those of the older build.
+
+## 36. A watch that mistakes its own wait for a stall (25 Dec)
+A thread of low priority watched a program and reported "stalled for 2 s". The program was fine: the watcher had got no core for 2 s and read its own gap as the
+program's. The same happens after a sleep of the machine. Rules for every watcher:
+- Judge by the clock of the watched thing where it has one: the time it writes with each frame or step, not the time at which you looked.
+- Where it has none, count only watched time: a gap between two looks adds as much as a normal look, never the whole gap. The first look after a gap never kills.
+- A process that is ready to run and gets no core is waiting for the machine, it is not stuck.
+- Test it with a watcher that is itself stopped (SIGSTOP on both, then SIGCONT on the watcher first), and keep the control: what really stands still is still found.
+
+`runkit health` (`must ... within`), the stall rule of `runkit-lock`, `runkit-stall-watch` and the idle watchdog of `runkit run` follow this. When health could not
+judge a rule because it stood still itself, the run is VOID. `runkit-stall-watch --once` has no look before it and cannot know. A wall cap (`--cap`, `--max-hold-min`)
+is wall time on purpose.

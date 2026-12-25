@@ -8,7 +8,8 @@
         or holds the lock longer than --max-hold-min (exit 124). Progress = the tree used >= --cpu-min CPU seconds
         (default 2) since the last progress, or a file matching --progress changed (size/mtime), or the holder touched
         $MPK_RUNKIT_LOCK_BEAT (`runkit-lock beat`, for a wait that is legitimate for an outside reason, e.g. a live game).
-        A job that keeps working is never killed by the stall rule.
+        A job that keeps working is never killed by the stall rule, nor one that wants a core and gets none. Time in which nobody
+        looked (the machine slept, the watcher itself stood still) does not count as idle.
         --shared takes it shared (LOCK_SH): any number of shared holders run side by side, never beside an exclusive one;
         each has its own record, limits and heartbeat. A waiting exclusive job holds new shared ones back (PATH.gate) until
         it has the lock or its --wait-max passes, then gives the place back. --shared under a holder of the same lock does
@@ -44,6 +45,7 @@ KINDS = {  # kind -> (stall minutes, max hold minutes; 0 = none)
     "play": (5, 0), "heavy": (15, 150), "prebake": (10, 360), "probuild": (15, 90),
     "experiment": (20, 600), "default": (10, 240),
 }
+LOOK_S = 150.0               # the longest time between two looks that counts as watched (the watchdog comes every 2 minutes)
 HOST = socket.gethostname().split(".")[0]
 
 
@@ -72,15 +74,15 @@ def parse_cpu(s):
 
 
 def table():
-    """pid -> (ppid, pgid, cpu_s, comm)"""
+    """pid -> (ppid, pgid, cpu_s, comm, state)"""
     out = {}
-    r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,time=,comm="], capture_output=True, text=True)
+    r = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,time=,state=,comm="], capture_output=True, text=True)
     for line in r.stdout.splitlines():
-        f = line.split(None, 4)
-        if len(f) < 5:
+        f = line.split(None, 5)
+        if len(f) < 6:
             continue
         try:
-            out[int(f[0])] = (int(f[1]), int(f[2]), parse_cpu(f[3]), os.path.basename(f[4]))
+            out[int(f[0])] = (int(f[1]), int(f[2]), parse_cpu(f[3]), os.path.basename(f[5]), f[4])
         except ValueError:
             continue
     return out
@@ -105,8 +107,8 @@ def ancestors(pid, tab):
 def tree(root, pgid, tab):
     """root + descendants (+ every process of the session group `pgid`, when given)."""
     kids = {}
-    for p, (pp, _, _, _) in tab.items():
-        kids.setdefault(pp, []).append(p)
+    for p, v in tab.items():
+        kids.setdefault(v[0], []).append(p)
     out, todo = set(), [root] if root in tab else []
     while todo:
         p = todo.pop()
@@ -244,14 +246,18 @@ def verdict(rec, tab=None, t=None):
     tag = rec.get("tag", "")
     sig = sig_of(list(rec.get("progress", [])) + [rec.get("beat", side(lock, tag + ".beat"))])
     hb = jload(side(lock, tag + ".hb")) or {"last_progress": t, "mark": cpu, "sig": sig, "ts": t}
-    if t - hb.get("ts", t) > 600:          # the machine slept or nobody looked for a long while: start counting again
-        hb["last_progress"], hb["mark"] = t, cpu
+    # Only time that somebody watched counts as idle: when the machine slept, or the watcher got no core, the job most likely had none
+    # either. So one look adds LOOK_S at most, and a stall takes several looks.
+    look = min(LOOK_S, max(30.0, rec["stall_s"] / 2.0)) if rec["stall_s"] else LOOK_S
+    hb["last_progress"] += max(0.0, t - hb.get("ts", t) - look)
     if sig != [tuple(x) for x in hb.get("sig", [])]:
         hb["last_progress"], hb["sig"] = t, sig
     if cpu - hb["mark"] >= rec.get("cpu_min", 2.0):
         hb["last_progress"], hb["mark"] = t, cpu
     elif doing_more(hb, members - {root}, tab):
         hb["last_progress"] = t             # near-zero CPU, but the GPU works for it or it runs one child after another
+    elif any(tab[p][4][:1] == "R" and tab[p][3] not in ("ps", "ioreg") for p in members - {root if pgid else 0} if p in tab):
+        hb["last_progress"] = t             # it wants a core and gets none: the machine is full, the job is not stuck
     elif cpu < hb["mark"]:
         hb["mark"] = cpu                    # children exited: not progress, but do not mask later CPU use
     hb["ts"] = t
