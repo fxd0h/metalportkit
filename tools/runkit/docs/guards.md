@@ -74,6 +74,9 @@ A declared or guessed reservation is what other jobs wait behind. `runkit jobs` 
 reservation again. The wired guard watches all the time. A measured kind is left alone: its peak may come late. After one complete run
 the measured peak counts, also over `--need-mb`; `--force-need` keeps the declared number.
 
+A kind that never ran and has no `--need-mb` gets a guess, a quarter of the memory. The first line of `runkit start` says so (`reserves n MB, a guess:
+name it with --need-mb N`), and when another job waits the guess goes back after `[sched] give_back_guess_s` (45) and not after 180 s.
+
 ## Two runs that cannot be compared
 
 `runkit-compare runs A B --under-test SWITCH` prints every condition that differs. When one that matters is not under test, or was not recorded,

@@ -30,7 +30,7 @@ Order: priority, then arrival. A job may pass an older one that cannot start yet
     of unknown duration runs, the promise is pass_s after the timing job was queued. An unknown duration never passes.
 Jobs older than a timing job go before it, so a stream of timing jobs cannot starve the others either.
 
-Settings: env MPK_RUNKIT_SCHED_<KEY> or [sched]: margin_pct 10, margin_mb 128, unknown_mb (0 = 25 % of RAM, at most 8192),
+Settings: env MPK_RUNKIT_SCHED_<KEY> or [sched]: give_back_s 180, give_back_guess_s 45, margin_pct 10, margin_mb 128, unknown_mb (0 = 25 % of RAM, at most 8192),
 large_pct 12.5 (a job above this share of RAM is large: it does not run beside a first run), cpu_over_pct 15,
 pass_s 120, poll 1.0, history 10,
 red_min_s 60 (a red run shorter than this is no proof of what a kind needs). The memory floors are those of [memguard] (runkit_mem.py)."""

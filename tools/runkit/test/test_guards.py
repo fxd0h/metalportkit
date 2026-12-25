@@ -532,6 +532,31 @@ class Reservation(unittest.TestCase):
         for x in (second, j):                                                  # nothing is left running
             self.assertEqual(sh([PY, B("runkit"), "wait", "--job", x, "--timeout", "60"], env)[0], 0)
 
+    def test_a_guess_says_so_and_gives_back_sooner_when_others_wait(self):
+        env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="60", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="4", MPK_RUNKIT_HEAVY_POLL="1",
+                   MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000")
+        start = lambda name, *o: sh([PY, B("runkit"), "start", "--class", "cpu", "--name", name, "--kind", name] + list(o) + ["--", PY, "-c", "import time; time.sleep(30)"], env)[1]
+        job = lambda out: next(l.split()[1] for l in out.splitlines() if l.startswith("JOB "))
+        rec = lambda j: json.loads(text(os.path.join(env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
+        out = start("unknown-kind")
+        a = job(out)
+        said = out.splitlines()[0]
+        self.assertRegex(said, r"reserves \d+ MB, a guess: .*--need-mb")
+        time.sleep(9)
+        self.assertIsNone(rec(a).get("gave_back"), "nobody waits: the guess stands until give_back_s")
+        out = start("big", "--need-mb", "2500", "--cores", "1")
+        b = job(out)
+        self.assertTrue(out.startswith("WAITING"), out)
+        self.assertNotIn("a guess", out.splitlines()[0])
+        end = time.time() + 12
+        while time.time() < end and rec(b)["state"] != "running":
+            time.sleep(0.5)
+        states = rec(b)["state"], bool(rec(a).get("gave_back"))
+        for j in (a, b):
+            os.kill(rec(j)["waiter"], signal.SIGTERM)
+            sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "20"], env)
+        self.assertEqual(states, ("running", True))
+
     def test_spare(self):
         import runkit_sched as S
         st, m = dict(margin_pct=10, margin_mb=128), 1 << 20

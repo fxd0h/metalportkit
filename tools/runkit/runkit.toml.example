@@ -34,6 +34,7 @@ keep_output_mb = 16           # a job without --out that writes to a pipe or a t
 
 [sched]                       # admission by memory (runkit start / run)
 give_back_s = 180             # a declared or guessed reservation far above the use goes back after this long (0 = off)
+give_back_guess_s = 45        # the same for a guess (a kind that never ran, no --need-mb) while another job waits
 
 [health]                      # runkit health, runkit run --health
 # notify_cmd = "/path/to/notify"   # gets one argument, the text of a red; default: a macOS notification; "" = none
