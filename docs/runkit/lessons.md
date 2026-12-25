@@ -191,3 +191,19 @@ wake is on its way, or the threads are ready and the system gives them no core (
 hot). The cures are opposite, so do not redesign the job graph before the split. `stretches` reads the thread states of a System Trace and splits the time
 with few running workers into `no core`, `waking` and `asleep`; the rows add up. Its selftest gives two traces with the same threads running at every
 instant and asks for different answers.
+
+## 34. One start dies, the next one lives: `runkit-compare logs` (25 Dec)
+One start in three died. The logs of a good and a bad start differ in every line (times, addresses, ids), so nobody saw the one difference that counted: the
+system had put the program's image at another address, and one check knew only the usual one.
+- `runkit-compare logs GOOD.log BAD.log` leaves out times, addresses, ids, order and how often a line comes, and prints the first lines only one log has, and
+  the values that differ.
+- `runkit-compare logs --runs --bad 'RE of the fault' RUNS/*` sorts many runs into good and bad and names the values and lines that go with bad. It reads only what
+  came before the fault. `luck` is the chance of such a split among equal runs, and `tried` how many were looked at: with one bad run nothing is beyond luck, so
+  read the list as candidates and try the first ones. `beyond_luck` counts what is left after that correction.
+- What goes with bad need not be its cause. Set the value yourself, both ways, before you say so.
+
+## 35. A comment is no input: `runkit-fingerprint source` (25 Dec)
+A cache key over source files changed with a comment, and ten minutes of made work were void. `runkit-fingerprint source PATH...` prints one key over the code of
+files and folders without comments and blank lines (Rust, C, C++, Objective-C, Metal, shell, Python). Strings that look like comments stay in. A file it cannot be
+sure about counts byte for byte and is counted as `whole`; `--list` says why, and shows which file moved the key. A `[cache] key_cmd` can call it.
+Line numbers in messages (a panic, an assert) are not part of the key: they may be those of the older build.

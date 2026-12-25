@@ -32,6 +32,8 @@ What porting work taught us, as tools and rules (generic; details in [docs/runki
 | 31 | A corpus test on one thread holds its slot and the queue: split it into parts inside one slot | doc (section 31) | n/a |
 | 32 | A guard around one command does not protect the machine; one watcher does, however a job was started | `runkit memwatch` (section 32) | `selftest.sh` |
 | 33 | An idle worker can be a worker without a core | `runkit-critpath stretches` (section 33) | `--selftest` |
+| 34 | A start that dies now and then is explained by a value that goes with the bad runs, not by reading one log | `runkit-compare logs` (section 34) | `test_logs_*` |
+| 35 | A comment must not void a cache built from sources, a changed string must | `runkit-fingerprint source` (section 35) | `test_source_key*` |
 
 Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
 Sections 19 to 23 are below.
