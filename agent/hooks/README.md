@@ -30,7 +30,7 @@ prompts only suggest. Python 3 standard library only.
 | `run_pattern` | fresh-gate | regex for a measured run (default: `bench`, `run-bench`, `measured-run`) |
 | `gate_cmd`, `gate_bins` | fresh-gate | gate command (default `runkit-fresh-gate --wrap --`) and `--bin` values to pass |
 | `heavy_pattern` | timing | regex for heavy jobs, matched on the command word and its arguments |
-| `timing_check_cmd` | timing | exit 0 = free. Set it to `runkit-timing status`: the default and the example file name `labfarm timing status`, which labfarm no longer has. With the value of the example every heavy command is blocked, without the key only the batch hold is seen; `$MPK_RUNKIT_HOME/batch-hold` is read too |
+| `timing_check_cmd` | timing | exit 0 = free, default `runkit-timing status`. The batch hold of runkit's state directory is read too. Until 0.3.0 the default and the example named `labfarm timing status`, which labfarm no longer has: change it in a copied `hooks.json`, or every heavy command is blocked |
 | `local_roles`, `hosts`, `classes`, `forbid`, `role_mode` | role | see the script's docstring; `hosts` maps a name used with `ssh`, `scp`, `rsync`, `labfarm run` to roles |
 
 Environment `MPK_<KEY>` overrides a string key. A hook never breaks the session on input it does not understand
