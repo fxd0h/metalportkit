@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1010" width="1200" height="1010" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Where the data goes</title>
+  <desc id="d">Your program is linked with probejack, ringtrace and framediff. probejack writes records into the rings of ringtrace, which lie in shared memory; ringtrace-collect, a process of its own, drains them into a .rtr.zst file. ringtrace-query.py and runkit-hazards read that file. probejack hands captured frames to framediff, which writes a run directory; the framediff command compares run directories and gives digests and times to runkit, which judges noise and speed. probejack writes identity-PID.json at start and end, which runkit-fresh-gate checks. It also shares a control block with probejack-ctl, which reads and sets the level. labfarm starts runkit on other machines. The agent kit starts runkit, labfarm, framediff, ringtrace-query.py and revfacts as processes.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+    <marker id="a-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+  </defs>
+  <rect width="1200" height="1010" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="1008" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Where the data goes</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Your program writes, the commands read. Between them there are only files and shared memory.</text>
+  <rect x="24" y="108" width="1152" height="236" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="40" y="134" fill="#a9b6c9" font-size="16" font-weight="700">YOUR PROGRAM</text>
+  <rect x="40" y="148" width="1120" height="70" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="58" y="177.5" fill="#f8fafc" font-size="19" font-weight="700">probejack</text>
+  <text x="58" y="201.5" fill="#a9b6c9" font-size="16">one API for events, frames, passes, GPU times, digests, counters</text>
+  <path d="M 110 218 V 256" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <text x="124" y="243" fill="#a9b6c9" font-size="16">records</text>
+  <path d="M 396 218 V 256" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <text x="410" y="243" fill="#a9b6c9" font-size="16">captured frames</text>
+  <rect x="40" y="260" width="260" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="58" y="289.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace</text>
+  <text x="58" y="313.5" fill="#a9b6c9" font-size="16">rings in shared memory</text>
+  <rect x="326" y="260" width="260" height="70" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="344" y="289.5" fill="#f8fafc" font-size="19" font-weight="700">framediff</text>
+  <text x="344" y="313.5" fill="#a9b6c9" font-size="16">writes what was drawn</text>
+  <path d="M 683 218 V 498" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <text x="697" y="276" fill="#a9b6c9" font-size="16">at start</text>
+  <text x="697" y="300" fill="#a9b6c9" font-size="16">and end</text>
+  <path d="M 970 222 V 392" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-start="url(#a-yellow)" marker-end="url(#a-yellow)"/>
+  <text x="984" y="276" fill="#a9b6c9" font-size="16">control block:</text>
+  <text x="984" y="300" fill="#a9b6c9" font-size="16">level, heartbeat</text>
+  <path d="M 110 330 V 392" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <text x="124" y="374" fill="#a9b6c9" font-size="16">drains</text>
+  <rect x="40" y="396" width="260" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="58" y="425.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace-collect</text>
+  <text x="58" y="449.5" fill="#a9b6c9" font-size="16">a process of its own</text>
+  <rect x="900" y="396" width="260" height="70" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="918" y="425.5" fill="#f8fafc" font-size="19" font-weight="700">probejack-ctl</text>
+  <text x="918" y="449.5" fill="#a9b6c9" font-size="16">reads and sets the level</text>
+  <path d="M 110 466 V 498" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-orange)"/>
+  <path d="M 396 330 V 498" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <rect x="40" y="502" width="260" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="58" y="531.5" fill="#f8fafc" font-size="19" font-weight="700">.rtr.zst</text>
+  <text x="58" y="555.5" fill="#a9b6c9" font-size="16">the trace, names inside</text>
+  <rect x="326" y="502" width="260" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="344" y="531.5" fill="#f8fafc" font-size="19" font-weight="700">run directory</text>
+  <text x="344" y="555.5" fill="#a9b6c9" font-size="16">framediff.json and data</text>
+  <rect x="613" y="502" width="260" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="631" y="531.5" fill="#f8fafc" font-size="19" font-weight="700">identity-PID.json</text>
+  <text x="631" y="555.5" fill="#a9b6c9" font-size="16">binary, switches, drops</text>
+  <path d="M 683 572 V 722 H 556 V 752" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="697" y="640" fill="#a9b6c9" font-size="16">checked by the gate:</text>
+  <text x="697" y="664" fill="#a9b6c9" font-size="16">runkit-fresh-gate --identity</text>
+  <path d="M 110 572 V 612" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 396 572 V 612" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <path d="M 300 537 H 313 V 752" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="40" y="616" width="250" height="70" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="58" y="645.5" fill="#f8fafc" font-size="19" font-weight="700">ringtrace-query.py</text>
+  <text x="58" y="669.5" fill="#a9b6c9" font-size="16">also -read, -lifecycle</text>
+  <rect x="326" y="616" width="260" height="70" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="344" y="645.5" fill="#f8fafc" font-size="19" font-weight="700">framediff</text>
+  <text x="344" y="669.5" fill="#a9b6c9" font-size="16">describes, compares</text>
+  <path d="M 396 686 V 752" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <text x="410" y="726" fill="#a9b6c9" font-size="16">digests, times</text>
+  <text x="299" y="726" fill="#a9b6c9" font-size="16" text-anchor="end">hazard events</text>
+  <rect x="40" y="756" width="546" height="84" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="58" y="792.5" fill="#f8fafc" font-size="19" font-weight="700">runkit</text>
+  <text x="58" y="816.5" fill="#a9b6c9" font-size="16">runs, waits, gates; judges noise and speed</text>
+  <rect x="700" y="756" width="460" height="84" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="718" y="792.5" fill="#f8fafc" font-size="19" font-weight="700">labfarm</text>
+  <text x="718" y="816.5" fill="#a9b6c9" font-size="16">places work on your other machines</text>
+  <path d="M 700 798 H 590" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-grey)"/>
+  <text x="645" y="786" fill="#a9b6c9" font-size="16" text-anchor="middle">runs</text>
+  <path d="M 313 892 V 844" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-grey)"/>
+  <path d="M 930 892 V 844" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#a-grey)"/>
+  <text x="327" y="874" fill="#a9b6c9" font-size="16">runs</text>
+  <text x="944" y="874" fill="#a9b6c9" font-size="16">runs</text>
+  <rect x="40" y="896" width="1120" height="70" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="58" y="925.5" fill="#f8fafc" font-size="19" font-weight="700">Agent kit</text>
+  <text x="58" y="949.5" fill="#a9b6c9" font-size="16">skills, an MCP server and hooks; it also calls framediff, ringtrace-query.py and revfacts</text>
+  <text x="44" y="990" fill="#a9b6c9" font-size="16">Solid line: data. Dashed line: one command starts another as a process.</text>
+</svg>
