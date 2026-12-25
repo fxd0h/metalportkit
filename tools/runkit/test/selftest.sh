@@ -808,15 +808,40 @@ if want drain; then
   eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 30)" finished
   faulty same 's/2 \*\* min(n, 20)/1/'; ok "drain: the fault of a drain that never grows is in" $?
   eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 12)" queued
-  # one drain for all of them: they run one after the other, before the slot job that came later
+  # one drain for all of them: they run one after the other, before the slot job that came later.
+  # No step leans on how fast the machine is: the slot job holds until all the others are queued, and each job that runs
+  # alone stays until the next has closed the queue behind it (which it does at its next poll). Both waits have an end.
+  cat > "$W/until.py" <<'PY'
+import fcntl, os, sys, time
+
+
+def ready():
+    if sys.argv[1] != "closed":
+        return os.path.exists(sys.argv[1])
+    gate = open(os.environ["MPK_RUNKIT_HEAVY_HELD"] + ".gate")
+    try:
+        fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    fcntl.flock(gate, fcntl.LOCK_UN)
+    return False
+
+
+for _ in range(20 * int(sys.argv[2])):  # runkit-lint: ok (Python, not a shell loop)
+    if ready():
+        sys.exit(0)
+    time.sleep(0.05)
+sys.exit("waited too long for " + sys.argv[1])
+PY
   shared() { # shared RUNKIT -> "what the second says | the order in which they ran"
-    local r=$1 H1 M1 M2 M3 S w; rm -f "$W/order"
-    H1=$(jid "$("$r" start --class check --slots 2 --kind held --timeout 0 -- sleep 3)")
-    M1=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m1 >> $W/order; sleep 0.5")"); sleep 0.4
-    M2=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m2 >> $W/order; sleep 0.5")")
-    M3=$(jid "$("$r" start --class measured --drain-max 30 -- sh -c "echo m3 >> $W/order; sleep 0.5")")
-    S=$(jid "$("$r" start --class check --slots 2 -- sh -c "echo slot >> $W/order")"); sleep 0.6
-    w=$(jf "$M2" waiting); for i in $H1 $M1 $M2 $M3 $S; do gone $i; done
+    local r=$1 H1 M1 M2 M3 S w next="python3 $W/until.py closed 15"; rm -f "$W/order" "$W/go"
+    H1=$(jid "$("$r" start --class check --slots 2 --kind held --timeout 0 -- python3 "$W/until.py" "$W/go" 60)")
+    M1=$(jid "$("$r" start --class measured --drain-max 600 -- sh -c "echo m1 >> $W/order; $next")")
+    M2=$(jid "$("$r" start --class measured --drain-max 600 -- sh -c "echo m2 >> $W/order; $next")")
+    M3=$(jid "$("$r" start --class measured --drain-max 600 -- sh -c "echo m3 >> $W/order")")
+    S=$(jid "$("$r" start --class check --slots 2 -- sh -c "echo slot >> $W/order")")
+    w=$(jf "$M2" waiting); : > "$W/go"      # `start` answers once a job has said why it waits: all are in line now
+    for i in $H1 $M1 $M2 $M3 $S; do gone $i; done
     case $w in ("shares the drain of job $M1"*) w=shares ;; (*) w=alone ;; esac
     echo "$w | $(tr '\n' ' ' < "$W/order")"; }
   eq "drain: several jobs that run alone share one drain and run one after the other" "$(shared "$R")" "shares | m1 m2 m3 slot "
@@ -838,16 +863,18 @@ if want drain; then
     st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
   eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 12)" queued
   eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 25)" finished
-  seed bg 40; seed quick 0.2; seed slow 100
-  JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- sleep 8)")
-  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)"); sleep 2.5
+  seed bg 400; seed quick 0.2; seed slow 1000; rm -f "$W/go"
+  JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- python3 "$W/until.py" "$W/go" 120)")
+  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)")
+  for _ in $(seq 200); do case $(jf "$JM" waiting) in "holds the queue"*) break ;; esac; sleep 0.1; done
   case $(jf "$JM" waiting) in "holds the queue until the running jobs end"*) w=says ;; *) w=$(jf "$JM" waiting) ;; esac
   eq "drain: a job that holds the queue says so" "$w" says
   case $("$R" jobs) in *"holds the queue until the running jobs end"*) true ;; *) false ;; esac; ok "drain: and runkit jobs shows it" $?
   JL=$(jid "$("$R" start --class check --slots 3 --kind slow -- true)"); JU=$(jid "$("$R" start --class check --slots 3 --kind never-seen --timeout 0 -- true)"); sleep 0.5
-  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS" 5
+  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS" 30
   eq "drain: meanwhile a job that ends before the running ones starts, though longer ones queued before it" "$(st "$JS") $(st "$JH") $(st "$JM")" "finished running queued"
   eq "drain: a longer one and one of unknown length wait" "$(st "$JL") $(st "$JU")" "queued queued"
+  : > "$W/go"
   gone "$JM" 30; gone "$JL"; gone "$JU"
   eq "drain: all run in the end" "$(st "$JM") $(st "$JL") $(st "$JU")" "finished finished finished"
   # and when the first stands aside, the others do too: none of them closes the queue in its place
