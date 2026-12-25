@@ -2,8 +2,19 @@
 
 ## Unreleased
 
+### Changed: a waiting measured job has a limit
+
+- runkit: a `measured` or `timing` job that waits closes the queue for at most `[jobs] drain_max_s` (120 s), then stands aside, as with
+  `--drain-max 120`; before, it kept the queue closed until it had run. It still runs alone, and `drain_patience_s` still makes its turn
+  sure, but it may start later. `--drain-max 0` or `drain_max_s = 0` is the old behaviour. Class `heavy` is as before.
+- runkit queue report: a job that stands aside no longer counts as closing the queue, and as waiting only after `drain_patience_s`. A job that runs
+  longer than its last runs is named (`LONGER THAN USUAL`).
+- runkit `--drain-max`: a job no longer stands aside for one that was killed together with its supervisor.
+
 ### Added
 
+- `runkit wait --report --host NAME` and `runkit jobs --report --host NAME` (repeatable): the queue report of several machines, this one
+  included, through `runkit-ssh`. The wait also ends at a newly lost job and at a machine that did not answer 3 looks in a row (`--misses`).
 - `runkit health` and `runkit run|start --health FILE`: log rules applied while a program runs (a number over its limit, a line that must come), its kernel counts against the last good run of the scene, lost disks; a red goes to the end line, a notification and exit 80. Every job's record has its numbers.
 - `runkit-fresh-gate --artefacts`: every built file must be the version its source names; `--media`: a file on a disk that can go away.
 - runkit: a declared reservation that is not used is given back after three minutes, `runkit jobs` says so before; `--force-need`.

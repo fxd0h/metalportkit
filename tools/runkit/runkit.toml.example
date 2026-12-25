@@ -21,6 +21,14 @@ test = 3600
 idle_min = 20                 # report a job with ~0% CPU (tree) and no output growth for this many minutes (0 = off)
 idle_poll = 10                # seconds between idle samples
 heartbeat = 5                 # seconds between heartbeats written to the job record
+drain_max_s = 120             # a waiting measured or timing job closes the queue at most this long, then stands aside (0 = no limit); --drain-max wins
+drain_patience_s = 1200       # after standing aside this long it holds the queue until the running jobs end (0 = never)
+hold_min = 6                  # queue report: a job that held its place this long (0 = off) ...
+wait_min = 2                  # ... while another waited behind it this long
+watch_every = 60              # runkit wait --report: seconds between looks
+host_misses = 3               # ... --host: looks in a row without an answer that end the wait
+host_timeout_s = 25           # ... --host: seconds one machine has for one look
+remote_runkit = "runkit"      # ... --host: how runkit is called there; one machine: --host NAME=COMMAND
 keep_output_mb = 16           # a job without --out that writes to a pipe or a terminal: keep the last MB in jobs/<id>.out (0 = off)
 
 [sched]                       # admission by memory (runkit start / run)

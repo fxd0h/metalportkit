@@ -493,7 +493,7 @@ def shown(box):
     """timing alone; `runkit jobs` names the blocker and since when; old and new classes respect each other."""
     b = box()
     a = b.start("--class", "gpu", "--kind", "corr", "--need-mb", "500", "--", "sleep", "4")
-    t = b.start("--class", "timing", "--kind", "bench", "--need-mb", "500", "--", "sleep", "3")
+    t = b.start("--class", "timing", "--drain-max", "0", "--kind", "bench", "--need-mb", "500", "--", "sleep", "3")
     c = b.start("--class", "cpu", "--kind", "lint", "--need-mb", "500", "--cores", "1", "--", "sleep", "1")
     s = b.start("--class", "check", "--slots", "2", "--", "sleep", "1")
     txt = b.text("jobs")
