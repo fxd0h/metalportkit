@@ -19,7 +19,7 @@
   runkit health watch|check|show|media                             is a run healthy: log rules, numbers against the last good
                                       run of its scene, disks that can go away (also: runkit run --health FILE)
   runkit running --name N [--args RE] [--json]   is program N running? by argv[0] basename, never by command text
-Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.runkit/jobs)."""
+Each subcommand prints its own usage with -h. State: $MPK_RUNKIT_HOME/jobs (default ~/.metalportkit/runkit/jobs)."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import runkit_jobs as J

@@ -76,7 +76,7 @@ def rec_path(jid):
 
 
 def lock_path():
-    return conf("heavy", "lock", os.path.join(home(), "heavy.lock"))
+    return cfg.heavy_lock()
 
 
 def now():
@@ -386,6 +386,9 @@ class Admission(object):
                 self.busy_val = "a measured batch holds %s (pid %d)" % (self.hold_file, hp)
         except (OSError, ValueError, IndexError):
             pass
+        old = cfg.old_heavy_lock()
+        if not self.busy_val and old and cfg.lock_held(old):
+            self.busy_val = "an older runkit holds %s" % old
         if not self.busy_val and self.busy_exe:
             import runkit_app
             app = runkit_app.running(self.busy_exe)

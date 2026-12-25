@@ -19,7 +19,7 @@ def hook(script, command, cfg=None, env=None):
     cp = os.path.join(WS, "hooks.json")
     with open(cp, "w") as f:
         json.dump(cfg or {}, f)
-    e = dict(os.environ, MPK_HOOKS_CONFIG=cp, MPK_RUNKIT_HOME=os.path.join(WS, "rk"), **(env or {}))
+    e = dict(os.environ, **dict({"MPK_HOOKS_CONFIG": cp, "MPK_RUNKIT_HOME": os.path.join(WS, "rk")}, **(env or {})))
     p = subprocess.run([sys.executable, os.path.join(HOOKS, script)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
                        capture_output=True, text=True, env=e)
     return p.returncode, p.stdout, p.stderr
@@ -71,6 +71,18 @@ class T(unittest.TestCase):
         self.assertEqual(hook("refuse-heavy-while-timing.py", "ls", cfg)[0], 0)
         self.assertEqual(hook("refuse-heavy-while-timing.py", "nice -n 19 make -j8", cfg)[0], 2)
         self.flag("held", False)
+
+    def test_batch_hold_home(self):
+        cfg = {"timing_check_cmd": self.timing}
+        for sub in (".metalportkit/runkit", ".runkit"):     # the home of today, and the old one
+            home = os.path.join(WS, "home" + sub.replace("/", "-"))
+            os.makedirs(os.path.join(home, sub))
+            env = {"HOME": home, "MPK_RUNKIT_HOME": "", "MPK_HOME": ""}
+            self.assertEqual(hook("refuse-heavy-while-timing.py", "cargo build", cfg, env)[0], 0)
+            with open(os.path.join(home, sub, "batch-hold"), "w") as f:
+                f.write("%d\n" % os.getpid())
+            rc, _, err = hook("refuse-heavy-while-timing.py", "cargo build", cfg, env)
+            self.assertEqual(rc, 2, sub); self.assertIn("batch hold", err)
 
     def test_role(self):
         cfg = {"local_roles": ["timing"], "hosts": {"buildbox": ["build"], "lab": ["analysis"]}}
