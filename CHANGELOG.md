@@ -9,6 +9,8 @@
   and `--kill-idle` could end a healthy job, and `runkit health` could call a run red for a line that came in time. Only watched time counts now, and a job that
   wants a core and gets none is not stuck.
 - `runkit-switches forks --ours DIR --theirs DIR`: two source trees of one program, which switches are on there and off or absent here, with the place on each side.
+- `runkit start` says when the memory it reserves is a guess (a kind that never ran, no `--need-mb`), and gives the unused part of a guess back after 45 s when another
+  job waits (`[sched] give_back_guess_s`); it was 180 s.
 - LESSONS.md: 34 to 40.
 
 ## 0.4.0 (25 December 2026)

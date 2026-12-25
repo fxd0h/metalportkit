@@ -1427,6 +1427,17 @@ class Beside(object):
             self.job.set(beside=list(self.seen.values()))
 
 
+def give_back_after(v, waited_for):
+    """Seconds after which a job gives back what it reserved and did not use; 0 = never. waited_for() -> does another job wait?"""
+    s, g = float(conf("sched", "give_back_s", 180.0)), float(conf("sched", "give_back_guess_s", 45.0))
+    return g if 0 < g < s and v and v["basis"] == "guess" and waited_for() else s
+
+
+def guess_text(v):
+    """What to say of a reservation that nobody named and no run has measured, or ''."""
+    return "reserves %d MB, a guess: name it with --need-mb N (and --cores N)" % (v["mem"] // mem.MIB) if v.get("basis") == "guess" else ""
+
+
 class Watch(object):
     """Beside a running job: its meter (every job), the wired guard and the reservation check (jobs admitted by memory)."""
 
@@ -1499,8 +1510,9 @@ class Watch(object):
 
     def give_back(self, t):
         """A declared or guessed reservation much larger than the use keeps other jobs waiting beside free memory. After
-        [sched] give_back_s (180; 0 = off), with the peak flat for the last minute, the rest is given back. The guard stays."""
-        m, wait_s = self.meter, float(conf("sched", "give_back_s", 180.0))
+        [sched] give_back_s (180; 0 = off), with the peak flat for the last minute, the rest is given back. A guess, which nobody
+        asked for, goes back after give_back_guess_s (45) when another job waits. The guard stays."""
+        m, wait_s = self.meter, give_back_after(self.job["reserve"], lambda: any(r.get("state") == "queued" for r in all_recs()))
         if m.peak > self.flat * 1.05:
             self.flat, self.flat_at = m.peak, t
         if not wait_s or not self.job["fit"] or self.job["gave_back"] or self.job["over"] or t - m.t0 < wait_s or t - self.flat_at < min(60.0, wait_s / 3):
@@ -1874,8 +1886,10 @@ def answer(r, st, note):
             me, when(r["started_at"]), when(r["started_at"] + v["expect_s"]) if v.get("expect_s") is not None else "unknown (no complete run of this kind yet)")
         if v.get("basis", "").startswith("declared, "):
             s += " (%s)" % v["basis"]
+        s += "; " + guess_text(v) if guess_text(v) else ""
     elif st == "queued":
         s = "WAITING %s since %s: %s; expected start %s" % (me, when(r["queued_at"]), note, when(r.get("expected_start")))
+        s += "; " + guess_text(v) if guess_text(v) else ""
     elif st == "lost":
         s = "LOST %s: %s" % (me, note)
     elif r["outcome"] in ("ok", "failed", "signal"):
@@ -2184,7 +2198,7 @@ def unused_text(r, v, u):
     back = r.get("gave_back")
     if back:
         return "; %s" % ("took its first reservation back" if back.get("retaken") else "gave back %sMB at %s" % (mb(back["from"] - back["to"]), sched.at(back["at"])))
-    age, wait_s = now() - (r.get("started_at") or now()), float(conf("sched", "give_back_s", 180.0))
+    age, wait_s = now() - (r.get("started_at") or now()), give_back_after(v, lambda: any(x.get("state") == "queued" for x in all_recs()))
     new = sched.spare(v, u.get("peak"), sched.settings()) if age > min(20.0, wait_s or 20.0) else None
     return "" if not new else "; HOLDS %sMB IT HAS NOT USED (%s)" % (
         mb(v["mem"] - new["mem"]), "[sched] give_back_s = 0: never given back" if not wait_s else "given back from %s on" % sched.at(r["started_at"] + wait_s))
