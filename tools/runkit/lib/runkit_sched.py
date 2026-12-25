@@ -111,6 +111,36 @@ def procs():
     return out
 
 
+def program_of(pid):
+    """The path of the file that a process runs, or '' (gone, or not ours to read)."""
+    if _lib:
+        b = ctypes.create_string_buffer(4096)
+        n = _lib.proc_pidpath(pid, b, ctypes.sizeof(b))
+        return os.fsdecode(b.raw[:n]) if n > 0 else ""
+    try:
+        p = os.readlink("/proc/%d/exe" % pid)
+    except OSError:
+        return ""
+    return p[:-len(" (deleted)")] if p.endswith(" (deleted)") else p
+
+
+def argv_of(pid):
+    """The arguments of a process one by one, argv[0] first, or None (gone, or not ours to read)."""
+    if not _lib:
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                b = f.read()
+        except OSError:
+            return None
+        return [os.fsdecode(x) for x in b[:-1].split(b"\0")] if b else None
+    mib, size = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(1 << 20)       # KERN_PROCARGS2: argc, path, zeros, argv
+    b = ctypes.create_string_buffer(size.value)
+    if ctypes.CDLL(None).sysctl(mib, 3, b, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0 or size.value < 5:
+        return None
+    raw = b.raw[:size.value]
+    return [os.fsdecode(x) for x in raw[raw.index(b"\0", 4):].lstrip(b"\0").split(b"\0")[:int.from_bytes(raw[:4], sys.byteorder)]] if b"\0" in raw[4:] else None
+
+
 def usage(pid):
     """-> dict(mem, rss, peak: bytes; cpu: seconds with reaped children; start) or None (gone, or not ours to read)."""
     if _lib:

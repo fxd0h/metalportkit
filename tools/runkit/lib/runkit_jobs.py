@@ -2437,29 +2437,22 @@ if __name__ == "__main__":
 
 # ----------------------------------------------------------------------------------------------- running
 RUNNING_USAGE = """runkit running --name NAME [--args REGEX] [--quiet | --json]
-  Is a program running? Matches the BASENAME OF ARGV[0] exactly (and REGEX against the rest of its arguments), so a
-  shell, an agent or a script whose command line merely CONTAINS the text never matches (the `pgrep -f` trap).
+  Is a program running? Matches the BASE NAME of the program's file, or of the name it was started with, exactly (and
+  REGEX against a blank and its arguments), so a shell, an agent or a script whose command line merely CONTAINS the text never matches (the `pgrep -f` trap).
   Exit 0 = running (pids on stdout unless --quiet), 1 = not running, 2 = usage."""
 
 
-def running_pids(name, args_re=None, table=None):
-    rx = re.compile(args_re) if args_re else None
-    if table is None:
-        out = subprocess.run(["ps", "-axww", "-o", "pid=,args="], stdout=subprocess.PIPE, universal_newlines=True).stdout
-        table = []
-        for l in out.splitlines():
-            parts = l.strip().split(None, 1)
-            if len(parts) == 2 and parts[0].isdigit():
-                table.append((int(parts[0]), parts[1]))
-    me = os.getpid()
-    hits = []
-    for pid, args in table:
-        if pid == me:
+def running_pids(name, args_re=None):
+    """The program is the file that runs, as the system names it, or the name it was started with (a link, `python3`). The text of `ps` is no
+    source for either: a path may hold a blank, and cut there `/x/Foo Launcher.app/.../foo-launcher` reads as Foo."""
+    rx, hits = re.compile(args_re) if args_re else None, []
+    for pid in sorted(sched.procs()):
+        if pid == os.getpid():
             continue
-        a0, _, rest = args.partition(" ")
-        if os.path.basename(a0) != name:
+        argv = sched.argv_of(pid)
+        if name not in (os.path.basename(sched.program_of(pid)), os.path.basename(argv[0]) if argv else ""):
             continue
-        if rx and not rx.search(" " + rest):
+        if rx and not rx.search(" " + " ".join((argv or [])[1:])):
             continue
         hits.append(pid)
     return hits

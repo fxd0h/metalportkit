@@ -326,7 +326,7 @@ def lint_text(text):
             elif lb[pm.start():pm.start() + 5] == "pgrep" and (LIVENESS.search(l[:pm.start()]) or LIVENESS_AFTER.match(l[pm.end():]) or re.search(r">\s*/dev/null|\s-q\b", l[pm.end():].split("|")[0])):
                 found.append((n, "error", "RK004", "pgrep -f as an 'is it running' test: it matches ANY process whose command line "
                               "contains the text, including an agent's or a user's shell that only mentions it, so the test says "
-                              "'running' when nothing runs. Use `runkit running --name N [--args RE]` (argv[0] basename)."))
+                              "'running' when nothing runs. Use `runkit running --name N [--args RE]` (the name of its file)."))
         inner = INLINE.search(l)
         finds = [m for m in FINDROOT.finditer(l) if lb[l.index("find", m.start()):][:4] == "find"]     # not quoted text
         if finds or (inner and FINDROOT.search(inner.group("body"))):
