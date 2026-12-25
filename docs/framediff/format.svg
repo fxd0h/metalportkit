@@ -1,49 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 430" width="940" height="430" role="img" aria-labelledby="t">
-<title id="t">framediff run format: a directory with framediff.json, one JSON file per frame and raw image files</title>
-<style>
- :root{--bg:#f6f8fa;--bd:#d0d7de;--tx:#1f2328;--mu:#57606a;--bx:#fff;--a:#ddf4ff;--as:#0969da;--g:#dafbe1;--gs:#1a7f37;--o:#fff1e5;--os:#bc4c00;--r:#ffebe9;--rs:#cf222e}
- @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--bd:#30363d;--tx:#e6edf3;--mu:#8b949e;--bx:#161b22;--a:#0c2d6b;--as:#58a6ff;--g:#0f2d1a;--gs:#3fb950;--o:#3a2208;--os:#f0883e;--r:#3d1418;--rs:#ff7b72}}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:var(--tx)}
- .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}.t{font-size:15px;font-weight:600}.s{font-size:11.5px;fill:var(--mu)}
- .bg{fill:var(--bg);stroke:var(--bd)}.box{fill:var(--bx);stroke:var(--mu);stroke-width:1.4}
- .a{fill:var(--a);stroke:var(--as);stroke-width:1.5}.g{fill:var(--g);stroke:var(--gs);stroke-width:1.5}.o{fill:var(--o);stroke:var(--os);stroke-width:1.5}.r{fill:var(--r);stroke:var(--rs);stroke-width:1.5}
- .ln{stroke:var(--mu);stroke-width:1.6;fill:none}.ar{fill:var(--mu)}
-</style>
-<rect class="bg" x=".5" y=".5" width="939" height="429" rx="8"/>
-<text class="t" x="20" y="28">A framediff run (format version 1)</text>
-<rect class="box" x="20" y="48" width="270" height="180" rx="6"/>
-<text class="m" x="34" y="72">run-a/</text>
-<text class="m" x="50" y="94">framediff.json</text>
-<text class="m" x="50" y="114">frames/000000.json</text>
-<text class="m" x="50" y="134">frames/000001.json</text>
-<text class="m" x="50" y="154">images/000000-00-color.raw</text>
-<text class="m" x="50" y="174">images/000000-01-color.raw</text>
-<text class="s" x="34" y="204">every file is plain JSON or raw bytes</text>
-<path class="ln" d="M290 90H330"/><polygon class="ar" points="330,90 322,86 322,94"/>
-<rect class="a" x="332" y="48" width="260" height="84" rx="6"/>
-<text class="t" x="346" y="70">framediff.json</text>
-<text class="m" x="346" y="92">format, version 1, producer</text>
-<text class="m" x="346" y="110">frames, meta {key: value}</text>
-<path class="ln" d="M290 114H310V190H330"/><polygon class="ar" points="330,190 322,186 322,194"/>
-<rect class="g" x="332" y="150" width="260" height="84" rx="6"/>
-<text class="t" x="346" y="172">frames/NNNNNN.json</text>
-<text class="m" x="346" y="194">frame, label?, passes[]</text>
-<text class="s" x="346" y="214">one file per frame, matched by number</text>
-<path class="ln" d="M592 192H632"/><polygon class="ar" points="632,192 624,188 624,196"/>
-<rect class="o" x="634" y="48" width="286" height="186" rx="6"/>
-<text class="t" x="648" y="70">pass</text>
-<text class="m" x="648" y="92">name, index</text>
-<text class="m" x="648" y="110">gpu_ms?  program?  verdict?</text>
-<text class="m" x="648" y="132">targets[]: name, format, width,</text>
-<text class="m" x="660" y="150">height, row_bytes, file, digest</text>
-<text class="m" x="648" y="172">buffers[]: name, offset, length,</text>
-<text class="m" x="660" y="190">digest</text>
-<text class="s" x="648" y="214">? = optional</text>
-<rect class="box" x="20" y="256" width="900" height="156" rx="6"/>
-<text class="t" x="34" y="280">Pixel formats (target.format) and the digest</text>
-<text class="m" x="34" y="304">r8 rg8 rgba8 bgra8   8-bit unorm, 0..255</text>
-<text class="m" x="34" y="324">r16f rgba16f r32f rgba32f   float, compared on 0..1 scaled to 0..255</text>
-<text class="m" x="34" y="344">files hold height rows of row_bytes bytes, rows padded to row_bytes, no header</text>
-<text class="m" x="34" y="368">digest: 32 hex characters, 128-bit, same value whole or in pieces (algorithm in FORMAT.md)</text>
-<text class="s" x="34" y="392">Readers ignore fields they do not know. A change that breaks existing readers raises "version".</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">A framediff run on disk</title>
+  <desc id="d">A folder with framediff.json, one JSON file for each frame and raw image files. A frame holds passes, a pass holds targets and buffers.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+  </defs>
+  <rect width="1200" height="680" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="678" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">A framediff run on disk</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Format version 3: one folder, plain JSON and raw bytes. Any language can write it.</text>
+  <rect x="44" y="116" width="300" height="250" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="62" y="150" fill="#f8fafc" font-size="18" font-weight="700">run-a/</text>
+  <rect x="58" y="166" width="272" height="128" rx="8" fill="#0b1220" stroke="#233047" stroke-width="1.5"/>
+  <text x="72" y="191" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">framediff.json</text>
+  <text x="72" y="213" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">frames/000000.json</text>
+  <text x="72" y="235" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">frames/000001.json</text>
+  <text x="72" y="257" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">images/000000-00-</text>
+  <text x="72" y="279" fill="#dbe4f0" font-size="15" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" xml:space="preserve">          color.raw</text>
+  <text x="62" y="336" fill="#a9b6c9" font-size="16">one image file for each target</text>
+  <rect x="424" y="116" width="300" height="104" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="440" y="150.5" fill="#f8fafc" font-size="19" font-weight="700">framediff.json</text>
+  <text x="440" y="174.5" fill="#a9b6c9" font-size="16">format, version, producer</text>
+  <text x="440" y="198.5" fill="#a9b6c9" font-size="16">frames, and meta of your own</text>
+  <path d="M 344 168 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="262" width="300" height="104" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="440" y="296.5" fill="#f8fafc" font-size="19" font-weight="700">frames/NNNNNN.json</text>
+  <text x="440" y="320.5" fill="#a9b6c9" font-size="16">frame, label, passes</text>
+  <text x="440" y="344.5" fill="#a9b6c9" font-size="16">runs are matched by frame</text>
+  <path d="M 344 314 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="804" y="116" width="352" height="250" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="822" y="150" fill="#f8fafc" font-size="18" font-weight="700">Pass</text>
+  <text x="822" y="182" fill="#a9b6c9" font-size="16">name, index</text>
+  <text x="822" y="212" fill="#a9b6c9" font-size="16">gpu_ms, program, verdict (optional)</text>
+  <text x="822" y="242" fill="#a9b6c9" font-size="16">targets: name, format, width, height,</text>
+  <text x="822" y="272" fill="#a9b6c9" font-size="16">   row_bytes, file, digest</text>
+  <text x="822" y="302" fill="#a9b6c9" font-size="16">buffers: name, offset, length, digest</text>
+  <text x="822" y="346" fill="#a9b6c9" font-size="16">only a digest of a buffer is kept</text>
+  <path d="M 724 314 H 800" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+  <line x1="44" y1="404" x2="1156" y2="404" stroke="#3b4d6b" stroke-width="1.5"/>
+  <text x="44" y="442" fill="#f8fafc" font-size="16" font-weight="700">8-bit formats</text>
+  <text x="190" y="442" fill="#a9b6c9" font-size="16">r8, rg8, rgba8, bgra8: compared as they are, 0 to 255</text>
+  <text x="44" y="476" fill="#f8fafc" font-size="16" font-weight="700">Float formats</text>
+  <text x="190" y="476" fill="#a9b6c9" font-size="16">r16f, rgba16f, r32f, rgba32f: 0 to 1 is compared as 0 to 255, the rest is cut</text>
+  <text x="44" y="510" fill="#f8fafc" font-size="16" font-weight="700">Image files</text>
+  <text x="190" y="510" fill="#a9b6c9" font-size="16">height rows of row_bytes bytes each, no header</text>
+  <text x="44" y="544" fill="#f8fafc" font-size="16" font-weight="700">Digest</text>
+  <text x="190" y="544" fill="#a9b6c9" font-size="16">128 bits, 32 hex characters; test vectors in docs/formats.md</text>
+  <text x="44" y="578" fill="#f8fafc" font-size="16" font-weight="700">Older runs</text>
+  <text x="190" y="578" fill="#a9b6c9" font-size="16">versions 1 and 2 can be read, but their digests do not compare with version 3</text>
+  <text x="44" y="640" fill="#a9b6c9" font-size="16">Readers pass over fields they do not know.</text>
 </svg>

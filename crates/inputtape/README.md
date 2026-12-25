@@ -1,12 +1,15 @@
 # inputtape
 
-A Rust crate (no dependencies) that records gamepad, keyboard and mouse state to a small text file and plays it back. It is meant for repeatable tests of programs that read input: you record one session by hand, then replay it, cut it down, or replay it on a slower or faster machine and get the same input at the same place.
+Record gamepad, keyboard and mouse state to a small text file and play it back, for repeatable tests of programs that read input. A Rust crate without dependencies. You record one session by hand, then replay it, cut it down, or replay it on a slower or faster machine and get the same input at the same place.
 
-![Two runs of one tape: the phase marker arrives at frame 30 when recording and frame 500 when replaying; replay follows the frames since the marker](../../docs/inputtape/tape.svg)
+![Two runs of one tape: the phase marker arrives at frame 30 when recording and frame 500 when replaying; replay follows the frames since the marker](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/inputtape/tape.svg)
 
 *The host names a phase. The tape counts frames and microseconds since that marker, so a different load time does not shift the input.*
 
-Status: 0.1. Tests pass on macOS / Apple Silicon. The crate has no operating-system code, and no clock of its own.
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. It works without the rest.
+
+Status: 0.1. Tests pass on macOS / Apple Silicon, and on Linux x86_64 in CI. The crate has no operating-system code, and no clock of its own.
 
 ## What it does
 
@@ -21,18 +24,23 @@ Status: 0.1. Tests pass on macOS / Apple Silicon. The crate has no operating-sys
 
 ```rust
 use inputtape::*;
-let ck = |f| Clock { frame: f, wall_us: f * 16_667 };
 
-// record
-let mut rec = Recorder::new(std::fs::File::create("run.tape")?, ck(0))?;
-rec.phase(ck(30), "gameplay")?;
-rec.pad(ck(45), 0, &PadState { buttons: 1, left_x: 1.0, ..Default::default() })?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ck = |f| Clock { frame: f, wall_us: f * 16_667 };
 
-// replay
-let tape = Tape::parse(&std::fs::read_to_string("run.tape")?)?;
-let mut rp = Replayer::new(tape, Align::Frame, ck(0));
-rp.begin_phase("gameplay", ck(500));          // the host got there at frame 500 this time
-let now = rp.step(ck(515));                   // &Snapshot: pads, keys, mouse held at that point
+    // record
+    let mut rec = Recorder::new(std::fs::File::create("run.tape")?, ck(0))?;
+    rec.phase(ck(30), "gameplay")?;
+    rec.pad(ck(45), 0, &PadState { buttons: 1, left_x: 1.0, ..Default::default() })?;
+    drop(rec);
+
+    // replay
+    let tape = Tape::parse(&std::fs::read_to_string("run.tape")?)?;
+    let mut rp = Replayer::new(tape, Align::Frame, ck(0));
+    rp.begin_phase("gameplay", ck(500));          // the host got there at frame 500 this time
+    let _now = rp.step(ck(515));                  // &Snapshot: pads, keys, mouse held at that point
+    Ok(())
+}
 ```
 
 `cargo run --example record_replay` prints a tape and a replay. Merging the replayed state with live input
@@ -76,4 +84,4 @@ ranges, replaying the cut tape equals replaying the original over the same span;
 
 ## Licence
 
-MIT. See LICENSE.
+MIT.

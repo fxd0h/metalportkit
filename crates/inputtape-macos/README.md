@@ -1,10 +1,12 @@
 # inputtape-macos
 
-A Rust crate for game input on macOS in three parts that work separately: **which controller is this** (and what its buttons are called and look like), **keyboard and mouse as a virtual gamepad** with rebinding and a settings file, and an optional **wrapper for Apple's GameController framework**.
+For games and ports on macOS: input in three parts that work separately: **which controller is this** (and what its buttons are called and look like), **keyboard and mouse as a virtual gamepad** with rebinding and a settings file, and an optional **wrapper for Apple's GameController framework**.
 
-![The same nine roles drawn for Xbox, DualSense, DualShock 4 and Switch Pro layouts](docs/glyphs.svg)
+![The same nine roles drawn for Xbox, DualSense, DualShock 4 and Switch Pro layouts](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/inputtape-macos/glyphs.svg)
 
 *Glyphs come from `inputtape-macos::glyph`. They are drawn from simple shapes in this crate; no console maker's icon set is used or needed.*
+
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and measuring the result. It works without the rest.
 
 Status 0.1. The core (no dependencies) is tested on macOS / Apple Silicon and has no OS code, so it builds anywhere. The GameController wrapper builds and runs, but has **not been tried with a physical controller**: its tests ran with none connected, so button mapping and `current()` behaviour are unverified on real hardware.
 
@@ -51,7 +53,7 @@ bind=WU:dpad_up
 ## GameController wrapper (feature `gamecontroller`, macOS only)
 
 ```toml
-inputtape-macos = { version = "0.1", features = ["gamecontroller"] }
+inputtape-macos = { git = "https://github.com/fxd0h/metalportkit", features = ["gamecontroller"] }
 ```
 
 `gc::controllers()`, `gc::active()` (the one used last, or the first), `gc::read_active()` (its state as the same `Pad` the virtual pad produces, so the two can be merged), `gc::monitor_background(true)`. It polls; call it once per frame. It uses the `objc2-game-controller` bindings and is a fresh implementation, not a copy of anyone's code. The framework fills its list from the main run loop, so a program that never runs one may see no controllers.
@@ -69,4 +71,4 @@ inputtape-macos = { version = "0.1", features = ["gamecontroller"] }
 
 ## Licence
 
-MIT. See LICENSE.
+MIT.

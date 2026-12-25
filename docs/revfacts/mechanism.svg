@@ -1,35 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 330" width="900" height="330" role="img" aria-labelledby="t">
-<title id="t">A question goes through the database first, then to the analysis tool; every answer, including an empty one, is stored with its provenance; a hypothesis becomes proven after two independent reads</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .db{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .ok{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .no{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.5;fill:none}
- @media (prefers-color-scheme:dark){
-  .bg{fill:#161b22;stroke:#30363d} text{fill:#e6edf3} .s{fill:#8b949e}
-  .box{fill:#0d1117;stroke:#8b949e} .db{fill:#0d2438;stroke:#58a6ff} .ok{fill:#0f2a17;stroke:#3fb950} .no{fill:#2d1a0a;stroke:#f0883e} .ln{stroke:#8b949e}
- }
-</style>
-<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8b949e"/></marker></defs>
-<rect class="bg" x="0.5" y="0.5" width="899" height="329" rx="8"/>
-<text class="t" x="24" y="30">Ask the database first; store everything that comes back</text>
-<rect class="box" x="24" y="60" width="150" height="56"/><text x="38" y="84">question</text><text class="s" x="38" y="102">revfacts queue add</text>
-<line class="ln" x1="174" y1="88" x2="236" y2="88" marker-end="url(#a)"/>
-<rect class="db" x="240" y="50" width="200" height="76"/><text x="254" y="76">revfacts q / q --at</text><text class="s" x="254" y="96">symbol, fact, negative</text><text class="s" x="254" y="112">already known? stop here</text>
-<line class="ln" x1="440" y1="88" x2="502" y2="88" marker-end="url(#a)"/>
-<text class="s" x="446" y="80">not known</text>
-<rect class="box" x="506" y="50" width="370" height="76"/><text x="520" y="76">analysis tool (REA), 3 to 4 questions per agent</text><text class="s" x="520" y="96">decompiler, search, cross-references</text><text class="s" x="520" y="112">heavy work on a separate machine over ssh</text>
-<line class="ln" x1="690" y1="126" x2="690" y2="170" marker-end="url(#a)"/>
-<text class="m" x="24" y="160">store, always:</text>
-<rect class="ok" x="24" y="176" width="260" height="70"/><text x="38" y="200">symbol / fact</text><text class="s" x="38" y="220">fact starts H (hypothesis)</text><text class="s" x="38" y="236">two independent reads: promote to F</text>
-<rect class="no" x="304" y="176" width="260" height="70"/><text x="318" y="200">negative</text><text class="s" x="318" y="220">searched X, here, found nothing</text><text class="s" x="318" y="236">plus what that search cannot see</text>
-<rect class="box" x="584" y="176" width="292" height="70"/><text x="598" y="200">provenance on every row</text><text class="s" x="598" y="220">tool, call, address range, session id,</text><text class="s" x="598" y="236">date, confidence F or H</text>
-<text class="s" x="24" y="282">One sqlite file per target binary. Binary id = sha256 + name. Rows from another binary are never imported.</text>
-<text class="s" x="24" y="302">A fix cites the fact id and its status.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Ask the store first, keep every answer</title>
+  <desc id="d">A question goes to the store. If the answer is there the work ends. Else the analysis tool is asked, and whatever comes back is stored, also when nothing was found.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a-yellow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="640" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="638" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Ask the store first, keep every answer</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Work on a binary repeats itself. Also "looked, not there" is an answer worth keeping.</text>
+  <rect x="44" y="130" width="240" height="100" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="174.5" fill="#f8fafc" font-size="19" font-weight="700">Question</text>
+  <text x="60" y="198.5" fill="#a9b6c9" font-size="16">what is at 0x3000?</text>
+  <rect x="374" y="130" width="340" height="100" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="390" y="174.5" fill="#f8fafc" font-size="19" font-weight="700">revfacts q, or q --at</text>
+  <text x="390" y="198.5" fill="#a9b6c9" font-size="16">names, facts, and what was not found</text>
+  <path d="M 284 180 H 370" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="844" y="130" width="312" height="100" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="860" y="162.5" fill="#f8fafc" font-size="19" font-weight="700">Analysis tool</text>
+  <text x="860" y="186.5" fill="#a9b6c9" font-size="16">Ghidra, REA or another;</text>
+  <text x="860" y="210.5" fill="#a9b6c9" font-size="16">several questions at once</text>
+  <path d="M 714 180 H 840" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="777" y="168" fill="#a9b6c9" font-size="16" text-anchor="middle">not known</text>
+  <rect x="374" y="270" width="340" height="64" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="390" y="308.5" fill="#f8fafc" font-size="19" font-weight="700">Known: stop here</text>
+  <path d="M 544 230 V 266" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-yellow)"/>
+  <path d="M 1000 230 V 348" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <text x="988" y="316" fill="#a9b6c9" font-size="16" text-anchor="end">every answer</text>
+  <rect x="44" y="352" width="1112" height="180" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="64" y="380" fill="#a9b6c9" font-size="16" font-weight="700">THE STORE: ONE SQLITE FILE FOR EACH BINARY</text>
+  <rect x="64" y="396" width="344" height="112" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="80" y="434.5" fill="#f8fafc" font-size="19" font-weight="700">Fact</text>
+  <text x="80" y="458.5" fill="#a9b6c9" font-size="16">starts as H, a hypothesis</text>
+  <text x="80" y="482.5" fill="#a9b6c9" font-size="16">F after two independent reads</text>
+  <rect x="428" y="396" width="344" height="112" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="444" y="434.5" fill="#f8fafc" font-size="19" font-weight="700">Not found</text>
+  <text x="444" y="458.5" fill="#a9b6c9" font-size="16">what was searched, and where</text>
+  <text x="444" y="482.5" fill="#a9b6c9" font-size="16">what that search cannot see</text>
+  <rect x="792" y="396" width="344" height="112" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="808" y="434.5" fill="#f8fafc" font-size="19" font-weight="700">Source of each row</text>
+  <text x="808" y="458.5" fill="#a9b6c9" font-size="16">tool, call, address range,</text>
+  <text x="808" y="482.5" fill="#a9b6c9" font-size="16">session, date</text>
+  <text x="44" y="572" fill="#a9b6c9" font-size="16">The binary is known by its name and sha256, so facts of another build do not mix in.</text>
+  <text x="44" y="596" fill="#a9b6c9" font-size="16">Everything but the import from REA works with Python alone.</text>
 </svg>

@@ -1,60 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 470" width="940" height="470" role="img" aria-labelledby="t">
-<title id="t">Saving an MTL4 pipeline archive: which serializer configuration and which compile call work</title>
-<style>
- :root{--bg:#f6f8fa;--bd:#d0d7de;--tx:#1f2328;--mu:#57606a;--bx:#fff;--g:#dafbe1;--gs:#1a7f37;--r:#ffebe9;--rs:#cf222e;--a:#ddf4ff;--as:#0969da}
- @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--bd:#30363d;--tx:#e6edf3;--mu:#8b949e;--bx:#161b22;--g:#0f2d1a;--gs:#3fb950;--r:#3d1418;--rs:#ff7b72;--a:#0c2d6b;--as:#58a6ff}}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:var(--tx)}
- .m{font-family:ui-monospace,Menlo,monospace;font-size:12px}.t{font-size:15px;font-weight:600}.s{font-size:11.5px;fill:var(--mu)}
- .bg{fill:var(--bg);stroke:var(--bd)}.box{fill:var(--bx);stroke:var(--mu);stroke-width:1.4}
- .g{fill:var(--g);stroke:var(--gs);stroke-width:1.6}.r{fill:var(--r);stroke:var(--rs);stroke-width:1.6}.a{fill:var(--a);stroke:var(--as);stroke-width:1.5}
- .ln{stroke:var(--mu);stroke-width:1.6;fill:none}.ar{fill:var(--mu)}
-</style>
-<rect class="bg" x=".5" y=".5" width="939" height="469" rx="8"/>
-<text class="t" x="20" y="28">Saving an MTL4 pipeline archive: what works and what does not</text>
-<text class="s" x="20" y="46">Measured with repro/repro.m on macOS build 26C5056a, Apple M5 Max.</text>
-
-<rect class="a" x="20" y="62" width="250" height="62" rx="6"/>
-<text class="t" x="34" y="86">1  Serializer descriptor</text><text class="m" x="34" y="108">configuration = ?</text>
-<path class="ln" d="M270 80H320"/><polygon class="ar" points="320,80 312,76 312,84"/>
-<path class="ln" d="M270 106H320"/><polygon class="ar" points="320,106 312,102 312,110"/>
-<rect class="g" x="322" y="62" width="300" height="30" rx="5"/><text class="m" x="334" y="82">CaptureBinaries            save=1</text>
-<rect class="r" x="322" y="96" width="300" height="30" rx="5"/><text class="m" x="334" y="116">CaptureDescriptors | any   save=0, no error</text>
-
-<rect class="a" x="20" y="150" width="250" height="62" rx="6"/>
-<text class="t" x="34" y="174">2  Compiler</text><text class="m" x="34" y="196">pipelineDataSetSerializer = ser</text>
-<path class="ln" d="M270 168H320"/><polygon class="ar" points="320,168 312,164 312,172"/>
-<path class="ln" d="M270 194H320"/><polygon class="ar" points="320,194 312,190 312,198"/>
-<rect class="g" x="322" y="150" width="300" height="30" rx="5"/><text class="m" x="334" y="170">pipelines made by that compiler</text>
-<rect class="r" x="322" y="184" width="300" height="30" rx="5"/><text class="m" x="334" y="204">any other: "Nothing to serialize"</text>
-
-<rect class="a" x="20" y="238" width="250" height="62" rx="6"/>
-<text class="t" x="34" y="262">3  Compile call</text><text class="m" x="34" y="284">blocking or completion handler</text>
-<path class="ln" d="M270 256H320"/><polygon class="ar" points="320,256 312,252 312,260"/>
-<path class="ln" d="M270 282H320"/><polygon class="ar" points="320,282 312,278 312,286"/>
-<rect class="g" x="322" y="238" width="300" height="30" rx="5"/><text class="m" x="334" y="258">blocking (any thread count)  save=1</text>
-<rect class="r" x="322" y="272" width="300" height="30" rx="5"/><text class="m" x="334" y="292">async + CaptureBinaries, N=64: crash</text>
-
-<rect class="a" x="20" y="326" width="250" height="62" rx="6"/>
-<text class="t" x="34" y="350">4  Save</text><text class="m" x="34" y="372">serializeAsArchiveAndFlush</text>
-<path class="ln" d="M270 357H320"/><polygon class="ar" points="320,357 312,353 312,361"/>
-<rect class="g" x="322" y="326" width="300" height="62" rx="5"/><text class="m" x="334" y="350">writes the file, empties the set;</text><text class="m" x="334" y="370">a second flush: "Nothing to serialize"</text>
-
-<rect class="box" x="650" y="62" width="270" height="326" rx="6"/>
-<text class="t" x="664" y="86">The crash</text>
-<text class="s" x="664" y="108">com.apple.MTLCompilerConnectionQueue</text>
-<text class="m" x="664" y="134">_platform_memmove</text>
-<text class="m" x="664" y="154">MTLHashKey::getHashTools</text>
-<text class="m" x="664" y="174">MTLCompilerFunctionRequest::</text><text class="m" x="664" y="190">  serializedRequest</text>
-<text class="m" x="664" y="210">MTLSchedulerRequest::</text><text class="m" x="664" y="226">  generateXPCBlock</text>
-<text class="s" x="664" y="256">EXC_BAD_ACCESS (SIGBUS), stack guard</text>
-<text class="s" x="664" y="272">region. Only with CaptureBinaries and</text>
-<text class="s" x="664" y="288">completion-handler compiles.</text>
-<text class="s" x="664" y="316">N=64: 3 of 3 crashed. N=8..16: 0 of 12</text>
-<text class="s" x="664" y="332">in a quiet period, 3 of 3 crashed once</text>
-<text class="s" x="664" y="348">when the machine was busy.</text>
-
-<rect class="g" x="20" y="408" width="900" height="44" rx="6"/>
-<text class="t" x="34" y="428">Working recipe</text>
-<text class="m" x="150" y="428">CaptureBinaries alone + compiler with the serializer + blocking compiles on worker threads + one save</text>
-<text class="s" x="34" y="444">64 pipelines from 64 threads: archive 644,864 bytes, 3 of 3 runs.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Saving a Metal 4 pipeline archive</title>
+  <desc id="d">Four settings decide whether the archive is saved: CaptureBinaries alone, a compiler that carries the serializer, blocking compile calls, and one save.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+  </defs>
+  <rect width="1200" height="820" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="818" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Saving a Metal 4 pipeline archive</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Four choices. The left answer works, the right one fails.</text>
+  <text x="424" y="128" fill="#00a888" font-size="16" font-weight="700">WORKS</text>
+  <text x="800" y="128" fill="#f0616d" font-size="16" font-weight="700">FAILS</text>
+  <rect x="44" y="142" width="310" height="96" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="184.5" fill="#f8fafc" font-size="19" font-weight="700">1  Serializer</text>
+  <text x="60" y="208.5" fill="#a9b6c9" font-size="16">its configuration</text>
+  <path d="M 354 190 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="142" width="346" height="96" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="440" y="184" fill="#f8fafc" font-size="17" font-weight="700">CaptureBinaries</text>
+  <text x="440" y="210" fill="#a9b6c9" font-size="16">and nothing else</text>
+  <rect x="800" y="142" width="356" height="96" rx="10" fill="#3a1822" stroke="#f0616d" stroke-width="2"/>
+  <text x="816" y="184" fill="#f8fafc" font-size="17" font-weight="700">CaptureDescriptors, alone or added</text>
+  <text x="816" y="210" fill="#a9b6c9" font-size="16">save says NO, no error, no file</text>
+  <rect x="44" y="254" width="310" height="96" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="296.5" fill="#f8fafc" font-size="19" font-weight="700">2  Compiler</text>
+  <text x="60" y="320.5" fill="#a9b6c9" font-size="16">pipelineDataSetSerializer</text>
+  <path d="M 354 302 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="254" width="346" height="96" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="440" y="296" fill="#f8fafc" font-size="17" font-weight="700">pipelines made by the compiler</text>
+  <text x="440" y="322" fill="#a9b6c9" font-size="16">that carries the serializer</text>
+  <rect x="800" y="254" width="356" height="96" rx="10" fill="#3a1822" stroke="#f0616d" stroke-width="2"/>
+  <text x="816" y="296" fill="#f8fafc" font-size="17" font-weight="700">any other pipeline</text>
+  <text x="816" y="322" fill="#a9b6c9" font-size="16">"Nothing to serialize"</text>
+  <rect x="44" y="366" width="310" height="96" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="408.5" fill="#f8fafc" font-size="19" font-weight="700">3  Compile call</text>
+  <text x="60" y="432.5" fill="#a9b6c9" font-size="16">how you ask</text>
+  <path d="M 354 414 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="366" width="346" height="96" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="440" y="408" fill="#f8fafc" font-size="17" font-weight="700">the blocking call, from as many</text>
+  <text x="440" y="434" fill="#a9b6c9" font-size="16">threads as you like</text>
+  <rect x="800" y="366" width="356" height="96" rx="10" fill="#3a1822" stroke="#f0616d" stroke-width="2"/>
+  <text x="816" y="408" fill="#f8fafc" font-size="17" font-weight="700">the call with a completion handler</text>
+  <text x="816" y="434" fill="#a9b6c9" font-size="16">can crash inside Metal</text>
+  <rect x="44" y="478" width="310" height="96" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="60" y="520.5" fill="#f8fafc" font-size="19" font-weight="700">4  Save</text>
+  <text x="60" y="544.5" fill="#a9b6c9" font-size="16">serializeAsArchiveAndFlush</text>
+  <path d="M 354 526 H 420" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-grey)"/>
+  <rect x="424" y="478" width="346" height="96" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="440" y="520" fill="#f8fafc" font-size="17" font-weight="700">once, at the end</text>
+  <text x="440" y="546" fill="#a9b6c9" font-size="16">the set is empty after it</text>
+  <rect x="800" y="478" width="356" height="96" rx="10" fill="#3a1822" stroke="#f0616d" stroke-width="2"/>
+  <text x="816" y="520" fill="#f8fafc" font-size="17" font-weight="700">a second save</text>
+  <text x="816" y="546" fill="#a9b6c9" font-size="16">"Nothing to serialize"</text>
+  <rect x="44" y="606" width="1112" height="84" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="60" y="642.5" fill="#f8fafc" font-size="19" font-weight="700">What works</text>
+  <text x="60" y="666.5" fill="#a9b6c9" font-size="16">CaptureBinaries alone, the serializer in the compiler, blocking compiles on worker threads, one save: 64 pipelines, 644,864 bytes</text>
+  <text x="44" y="728" fill="#a9b6c9" font-size="16">The crash: 3 of 3 runs with 64 pipelines and 3 of 3 with 32. With 1 to 16 pipelines none in 6 runs each while the Mac was quiet,</text>
+  <text x="44" y="752" fill="#a9b6c9" font-size="16">and 3 of 3 with 8 once while it was busy. So a clean run with few pipelines proves nothing.</text>
+  <text x="44" y="788" fill="#a9b6c9" font-size="16">Measured on an M5 Max with macOS build 26C5056a. Other builds may differ.</text>
 </svg>

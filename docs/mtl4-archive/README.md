@@ -1,7 +1,7 @@
 # Saving MTL4 pipeline archives
 
 How to write a Metal 4 pipeline archive to disk with `MTL4PipelineDataSetSerializer`, and the three ways it fails
-without telling you why. Everything here was measured with the reproducers in `repro/` on macOS build 26C5056a
+without telling you why. Everything here was measured with the reproducers in `examples/mtl4-archive-repro/` on macOS build 26C5056a
 (Apple M5 Max); an earlier probe of the same behaviour on an M5 Pro, build 26C60, gave the same results.
 
 ![Serializer configuration, compiler, compile call and save: what works](mechanism.svg)
@@ -21,7 +21,7 @@ without telling you why. Everything here was measured with the reproducers in `r
 
 ## Measurements
 
-`repro/repro.m` makes N small compute kernels, compiles them, then saves. One line of output per run. Times are not
+`examples/mtl4-archive-repro/repro.m` makes N small compute kernels, compiles them, then saves. One line of output per run. Times are not
 measured here; the numbers are outcomes.
 
 | serializer configuration | compile call | N | outcome |
@@ -58,7 +58,7 @@ process from the saved archive took 311 us (render) and 10 us (compute), against
 ## Reproduce
 
 ```sh
-cd repro
+cd examples/mtl4-archive-repro
 clang -fobjc-arc -framework Metal -framework Foundation repro.m -o repro
 ./repro sync 4                  # save=1
 ./repro threads 64              # save=1

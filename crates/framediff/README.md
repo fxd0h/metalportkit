@@ -1,6 +1,6 @@
 # framediff
 
-Compare what a renderer produced between two runs: render targets, buffer range digests, per-pass GPU times and
+For people who change a renderer. Compare what it produced between two runs: render targets, buffer range digests, per-pass GPU times and
 shader-oracle verdicts. Engines, ports and emulators record a run through a small Rust or C API into an open on-disk
 format; Python tools compare runs, draw heatmaps, check pictures for obvious breakage, gate GPU time per pass and
 store captures by content.
@@ -9,33 +9,40 @@ It answers the question a graphics change always raises: did the picture, the bu
 more than the run-to-run wobble of a GPU? It does not record or replay command streams (that depends on the graphics
 API and on the program), and it does not decide what counts as noise: that is `runkit-compare`'s job, see below.
 
-![framediff and runkit together: record three runs, export, runkit-compare judges noise, framediff shows where](../../docs/framediff/flow.svg)
+![framediff and runkit together: record three runs, export, runkit-compare judges noise, framediff shows where](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/framediff/flow.svg)
 
 *Record three runs (two of the unchanged program, one of the changed one), export them, let runkit-compare judge against the noise, then look at where it changed.*
+
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. The Python tools that compare are in its folder `tools/framediff`.
 
 Status: 0.1. Tested on macOS / Apple Silicon (Metal adapter and sample) and on the portable parts (format, Rust and C
 API, Python tools). Vulkan and Direct3D 12 adapters are future work; the format does not depend on any API.
 
 ## Record
 
-The Rust crate `framediff` has no dependencies. The C API (`include/framediff.h`) is the same code behind
+The Rust crate `framediff` depends only on `mpk-base`, which is std only. The C API (`include/framediff.h`) is the same code behind
 `extern "C"`; build it with `cargo build --release -p framediff` and link `libframediff.a`.
 
 ```rust
-use framediff::{Run, Format};
+use framediff::{Format, Run};
 
-let mut run = Run::create("out/run-a", "my-engine 1.0")?;
-run.meta("scene", "demo");                                  // anything you want to find later
-for n in 0..3 {
-    let mut frame = run.frame(n)?;
-    let mut pass = frame.pass("shadow");
-    pass.gpu_ms(0.42).program("shadow-v3");                 // optional: time, program id, oracle verdict
-    pass.target("depth", Format::R32F, w, h, row_bytes, &pixels)?;   // raw pixels, any supported format
-    pass.buffer("constants", 0, &bytes);                    // records the digest of the range
-    pass.end();
-    frame.finish()?;
+fn main() -> std::io::Result<()> {
+    let (w, h, pixels, bytes) = (4, 4, [0u8; 64], [1u8; 16]);       // what your renderer read back
+    let mut run = Run::create("out/run-a", "my-engine 1.0")?;
+    run.meta("scene", "demo");                                      // anything you want to find later
+    for n in 0..3 {
+        let mut frame = run.frame(n)?;
+        let mut pass = frame.pass("shadow");
+        pass.gpu_ms(0.42).program("shadow-v3");                     // optional: time, program id, oracle verdict
+        pass.target("depth", Format::R32F, w, h, 4 * w as usize, &pixels)?;   // raw pixels, any supported format
+        pass.buffer("constants", 0, &bytes);                        // records the digest of the range
+        pass.end();
+        frame.finish()?;
+    }
+    run.finish()?;
+    Ok(())
 }
-run.finish()?;
 ```
 
 ```c
@@ -47,18 +54,18 @@ fd_pass_target(p, "depth", FD_FORMAT_R32F, w, h, row_bytes, pixels);
 fd_pass_end(p); fd_frame_finish(f); fd_run_finish(run);      /* every call returns < 0 on failure: fd_last_error() */
 ```
 
-`examples/c/record.c` is a complete C program. The on-disk format is specified in [docs/framediff/FORMAT.md](../../docs/framediff/FORMAT.md): a
+`examples/c/record.c` is a complete C program. The on-disk format is specified in [docs/framediff/FORMAT.md](https://github.com/fxd0h/metalportkit/blob/main/docs/framediff/FORMAT.md): a
 directory with `framediff.json`, one JSON file per frame and raw pixel files, plus a 128-bit digest with test vectors.
 You can write it from any language.
 
-![A framediff run: a directory with framediff.json, one JSON file per frame and raw image files](../../docs/framediff/format.svg)
+![A framediff run: a directory with framediff.json, one JSON file per frame and raw image files](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/framediff/format.svg)
 
 *The format: one directory, plain JSON and raw bytes.*
 
 ### Metal adapter and sample
 
 `crates/framediff-metal` reads a Metal texture back into CPU memory (`read_texture`, `record_texture`; any storage
-mode, it blocks until the GPU is done) (Metal 4 only, macOS 26; GPU times of commits are `metalbits::metal::gpu_time`, which owns GPU timestamps; the sample uses it). `examples/sample.rs` is a stand-alone sample with nothing else in it: a render pass that draws
+mode; it blocks until the GPU is done). It is Metal 4 only (macOS 26). GPU times of commits come from `metalbits::metal::gpu_time`; the sample uses it. `examples/sample/` is a stand-alone sample with nothing else in it: a render pass that draws
 a gradient and a compute pass that tints it, recorded for a few frames.
 
 ```sh
@@ -107,7 +114,7 @@ by up to 8.5. Measure yours: run the unchanged program twice and look at the dis
 
 ### framediff + runkit
 
-[runkit](https://github.com/fxd0h/runkit) is the other half. It knows how runs are made and judged for any key/value
+[runkit](https://github.com/fxd0h/metalportkit/blob/main/tools/runkit/README.md) is the other half. It knows how runs are made and judged for any key/value
 output: queueing, contention checks, freshness gates, and `runkit-compare`, which takes N runs of the unchanged program
 and one of the changed one and reports only the differences that exceed what the unchanged runs show among themselves.
 framediff knows what GPU output looks like. The two meet at three TSV files per run:
@@ -136,7 +143,7 @@ flat, as the sample's output shows (`sanity out/run-a` reports UNTEXTURED for it
 `match` thumbnails each image to 320 x 180 and compares a grey layout, a colour layout and a difference hash with
 labelled examples (`refs/<label>/*.png`). Provide your own references; the tool ships none.
 
-Timing is described here and judged by [runkit](../../tools/runkit/README.md): `times` writes each run's per-pass
+Timing is described here and judged by [runkit](https://github.com/fxd0h/metalportkit/blob/main/tools/runkit/README.md): `times` writes each run's per-pass
 GPU time (the median over its frames) as `name<TAB>ms` files, which is exactly what `runkit-speed-gate compare` reads.
 `gate` is only a shortcut that exports and runs that tool; framediff holds no thresholds, spreads or medians of repeats.
 
@@ -184,4 +191,4 @@ Exit codes of the command line: 0 same or within tolerance, 1 different, 2 usage
 Build with `--features probejack`, call `framediff::probejack_sink::install()` (C: `fd_install_probejack_sink()`) once
 after `probejack::init_from_env()`, and run with `MPK_PROBEJACK_CAPTURE=<dir>` (and optionally
 `MPK_PROBEJACK_CAPTURE_FRAMES=3,10-20`). The program's `pj_target!` calls then write a run; frame numbers and pass
-names are the ones `probejack` already carries. See [probejack](../probejack/README.md).
+names are the ones `probejack` already carries. See [probejack](https://github.com/fxd0h/metalportkit/blob/main/crates/probejack/README.md).

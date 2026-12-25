@@ -1,6 +1,10 @@
 # probejack
 
-**The one entry point for any project.** Link `probejack`, place `pj_*` call sites, and every tool in this repository
+One thin layer that makes a game, an engine, an emulator or a port observable: events, frames, passes, GPU times, digests, counters. Free when
+off, in Rust and C.
+
+It is the one entry point of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. Link `probejack`, place `pj_*` call sites, and every tool in this repository
 reads what it writes: ringtrace records, run identity for runkit's gates, and (with `framediff`'s `probejack` feature)
 captured images. A program needs nothing else to be observable.
 
@@ -16,22 +20,22 @@ pj_frame_end(f); pj_shutdown();           /* 6 */
 
 Rust: the same names as macros (`pj_pass_begin!`, `pj_gpu_time!`, `pj_target!`...). Call sites are macros; with a
 category off, each one is one relaxed load of a global word and its arguments are not evaluated. With a category on,
-the call writes a 32-byte record into a [ringtrace](../ringtrace/README.md) ring in shared memory, and a separate
+the call writes a 32-byte record into a [ringtrace](https://github.com/fxd0h/metalportkit/blob/main/crates/ringtrace/README.md) ring in shared memory, and a separate
 collector process writes the file.
 
-![One program links probejack once; probejack feeds ringtrace, framediff and runkit](../../docs/probejack/connect.svg)
+![One program links probejack once; probejack feeds ringtrace, framediff and runkit](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/probejack/connect.svg)
 
 *The program places call sites once. Records go to ringtrace, which framediff reads; the run identity goes to the
 files runkit's freshness gate and switch ledger check.*
 
-Status: 0.1, tested on macOS / Apple Silicon only. The Linux paths are written and have not been run.
+Status: 0.1. Measured on macOS / Apple Silicon only. The tests also run on Linux x86_64 in CI; no times were taken there.
 
 ## What you can send
 
 | call (Rust / C) | category | what it records |
 |---|---|---|
 | `pj_event!(id, a, b)` / `PJ_EVENT` | events | one application event, `id >= 0x1000` |
-| `pj_record!(id, "name", f: u32 = v, ...)` / `PJ_RECORD(id, "name\|f:u32,...", packed_struct)` | events | one typed event (named fields, up to 128 bytes), queried with `ringtrace-query.py`: [docs/add-a-probe.md](../../docs/add-a-probe.md) |
+| `pj_record!(id, "name", f: u32 = v, ...)` / `PJ_RECORD(id, "name\|f:u32,...", packed_struct)` | events | one typed event (named fields, up to 128 bytes), queried with `ringtrace-query.py`: [docs/add-a-probe.md](https://github.com/fxd0h/metalportkit/blob/main/docs/add-a-probe.md) |
 | `frame_begin(n)`, `frame_end(n)` / `pj_frame_begin`, `pj_frame_end` | frames | frame boundaries; `frame_end` also publishes the thread's ring |
 | `pj_pass_begin!("name")`, `pj_pass_end!` | frames | a named pass, tagged with the current frame |
 | `pj_gpu_time!("pass", ns)` | frames | GPU time of a pass, from your own timer |
@@ -47,12 +51,13 @@ counters and the ring's drop count (`"format":"probejack.identity","version":1`)
 header. `runkit-fresh-gate --identity FILE` compares the file with runkit's binary registry, switch ledger and cache
 directory and exits 78 on a mismatch.
 
-Record layout: [docs/probejack/schema.md](../../docs/probejack/schema.md). `probejack::schema` decodes it, for a reader written in Rust.
+Record layout: [docs/probejack/schema.md](https://github.com/fxd0h/metalportkit/blob/main/docs/probejack/schema.md). `probejack::schema` decodes it, for a reader written in Rust.
 
 ## Use
 
 ```rust
 use probejack::{pj_counter, pj_digest, pj_gpu_time, pj_pass_begin, pj_pass_end};
+let readback = [0u8; 64];                  // your render target, read back
 probejack::init_from_env();
 probejack::set_cache_key("abc123");
 probejack::frame_begin(1);
@@ -224,11 +229,17 @@ Tests write under `$MPK_TEST_DIR` (default `target/mpk-test/`).
 
 ## Formats and exit codes
 
-Formats: the record layout and `identity-<pid>.json` in [docs/probejack/schema.md](../../docs/probejack/schema.md), the
+Formats: the record layout and `identity-<pid>.json` in [docs/probejack/schema.md](https://github.com/fxd0h/metalportkit/blob/main/docs/probejack/schema.md), the
 control block `PJKD`. Exit codes: a library; `probejack-ctl` exits 0 ok, 1 not acknowledged, 2 usage, 3 control block
 not found.
 
+## Limits
+
+- The call sites have to be in the program: it cannot observe one that does not link it.
+- Records are numbers and short typed fields, up to 128 bytes. A full ring drops new events and counts them.
+- One machine family was measured (see Cost). Take your own numbers with `probejack-bench` before you rely on one.
+
 ## Layout and dependencies
 
-Dependencies: `ringtrace` and `mpk-base` (workspace crates) and `libc`. The deprecated the old env-file variable are read in `src/compat.rs` only, with one warning, until the next minor release. Licence:
+Dependencies: `ringtrace` and `mpk-base` (workspace crates) and `libc`. The old names of the settings are read in `src/compat.rs` only, with one warning, until the next minor release. Licence:
 MIT (the repository root).

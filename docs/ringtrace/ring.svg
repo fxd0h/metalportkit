@@ -1,95 +1,79 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 520" width="940" height="520" role="img" aria-labelledby="t2">
-<title id="t2">One ring: head and tail indices, wrap-around by masking, and the full case where new events are dropped</title>
-<style>
- .bg{fill:#f6f8fa;stroke:#d0d7de}
- text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:13px;fill:#1f2328}
- .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
- .t{font-size:15px;font-weight:600}
- .s{font-size:11.5px;fill:#57606a}
- .box{fill:#fff;stroke:#57606a;stroke-width:1.5}
- .p{fill:#ddf4ff;stroke:#0969da;stroke-width:1.5}
- .g{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.5}
- .o{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.5}
- .ln{stroke:#57606a;stroke-width:1.6;fill:none}
- .dash{stroke:#57606a;stroke-width:1.2;fill:none;stroke-dasharray:5 4}
- </style>
- <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker></defs>
-<rect class="bg" x="0.5" y="0.5" width="939" height="519" rx="8"/>
-<text class="t" x="24" y="30">One ring, drawn with 8 slots (the real one has 2^MPK_RINGTRACE_CAP_LOG2, default 2^18)</text>
-<text class="s" x="24" y="48">head and tail are u64 counters that only grow. A record lives in slot (index &amp; (cap - 1)). Producer owns head, collector owns tail.</text>
-<text class="t" x="60" y="80">1. Normal: collector keeps up</text>
-<rect class="box" x="60" y="114" width="62" height="44"/>
-<text class="m s" x="91.0" y="140" text-anchor="middle">slot 0</text>
-<rect class="box" x="122" y="114" width="62" height="44"/>
-<text class="m s" x="153.0" y="140" text-anchor="middle">slot 1</text>
-<rect class="g" x="184" y="114" width="62" height="44"/>
-<text class="m s" x="215.0" y="140" text-anchor="middle">slot 2</text>
-<rect class="g" x="246" y="114" width="62" height="44"/>
-<text class="m s" x="277.0" y="140" text-anchor="middle">slot 3</text>
-<rect class="g" x="308" y="114" width="62" height="44"/>
-<text class="m s" x="339.0" y="140" text-anchor="middle">slot 4</text>
-<rect class="box" x="370" y="114" width="62" height="44"/>
-<text class="m s" x="401.0" y="140" text-anchor="middle">slot 5</text>
-<rect class="box" x="432" y="114" width="62" height="44"/>
-<text class="m s" x="463.0" y="140" text-anchor="middle">slot 6</text>
-<rect class="box" x="494" y="114" width="62" height="44"/>
-<text class="m s" x="525.0" y="140" text-anchor="middle">slot 7</text>
-<text class="m" x="188" y="108" style="fill:#0969da">tail=2</text>
-<path d="M185 115v-3" stroke="#0969da" stroke-width="2"/>
-<text class="m" x="374" y="176" style="fill:#bc4c00">head=5</text>
-<path d="M371 157v3" stroke="#bc4c00" stroke-width="2"/>
-<text x="580" y="128">3 records waiting</text>
-<text class="s" x="580" y="146">filled = in [tail, head)</text>
-<text class="s" x="580" y="162">free slots: producer writes at head</text>
-<text class="t" x="60" y="210">2. After wrap-around: the index grows, the slot wraps</text>
-<rect class="g" x="60" y="244" width="62" height="44"/>
-<text class="m s" x="91.0" y="270" text-anchor="middle">slot 0</text>
-<rect class="g" x="122" y="244" width="62" height="44"/>
-<text class="m s" x="153.0" y="270" text-anchor="middle">slot 1</text>
-<rect class="g" x="184" y="244" width="62" height="44"/>
-<text class="m s" x="215.0" y="270" text-anchor="middle">slot 2</text>
-<rect class="box" x="246" y="244" width="62" height="44"/>
-<text class="m s" x="277.0" y="270" text-anchor="middle">slot 3</text>
-<rect class="box" x="308" y="244" width="62" height="44"/>
-<text class="m s" x="339.0" y="270" text-anchor="middle">slot 4</text>
-<rect class="box" x="370" y="244" width="62" height="44"/>
-<text class="m s" x="401.0" y="270" text-anchor="middle">slot 5</text>
-<rect class="g" x="432" y="244" width="62" height="44"/>
-<text class="m s" x="463.0" y="270" text-anchor="middle">slot 6</text>
-<rect class="g" x="494" y="244" width="62" height="44"/>
-<text class="m s" x="525.0" y="270" text-anchor="middle">slot 7</text>
-<text class="m" x="436" y="238" style="fill:#0969da">tail=6</text>
-<path d="M433 245v-3" stroke="#0969da" stroke-width="2"/>
-<text class="m" x="250" y="306" style="fill:#bc4c00">head=11</text>
-<path d="M247 287v3" stroke="#bc4c00" stroke-width="2"/>
-<text x="580" y="258">5 records waiting</text>
-<text class="s" x="580" y="276">slot of head = 11 &amp; 7 = 3</text>
-<text class="s" x="580" y="292">drain copies in two pieces:</text>
-<text class="s" x="580" y="308">slots 6..7, then 0..2</text>
-<text class="t" x="60" y="350">3. Collector late: ring full</text>
-<rect class="g" x="60" y="384" width="62" height="44"/>
-<text class="m s" x="91.0" y="410" text-anchor="middle">slot 0</text>
-<rect class="g" x="122" y="384" width="62" height="44"/>
-<text class="m s" x="153.0" y="410" text-anchor="middle">slot 1</text>
-<rect class="g" x="184" y="384" width="62" height="44"/>
-<text class="m s" x="215.0" y="410" text-anchor="middle">slot 2</text>
-<rect class="g" x="246" y="384" width="62" height="44"/>
-<text class="m s" x="277.0" y="410" text-anchor="middle">slot 3</text>
-<rect class="g" x="308" y="384" width="62" height="44"/>
-<text class="m s" x="339.0" y="410" text-anchor="middle">slot 4</text>
-<rect class="g" x="370" y="384" width="62" height="44"/>
-<text class="m s" x="401.0" y="410" text-anchor="middle">slot 5</text>
-<rect class="g" x="432" y="384" width="62" height="44"/>
-<text class="m s" x="463.0" y="410" text-anchor="middle">slot 6</text>
-<rect class="g" x="494" y="384" width="62" height="44"/>
-<text class="m s" x="525.0" y="410" text-anchor="middle">slot 7</text>
-<text class="m" x="436" y="378" style="fill:#0969da">tail=6</text>
-<path d="M433 385v-3" stroke="#0969da" stroke-width="2"/>
-<text class="m" x="436" y="446" style="fill:#bc4c00">head=14</text>
-<path d="M433 427v3" stroke="#bc4c00" stroke-width="2"/>
-<text x="580" y="398">head - tail = 8 = cap</text>
-<text class="s" x="580" y="416">the new event is dropped, not stored</text>
-<text class="s" x="580" y="432">drops += 1 (relaxed), old records stay</text>
-<text class="s" x="580" y="448">tail refreshed from memory first</text>
-<text class="s" x="24" y="500">Producer never waits, so a late collector loses the newest events of a burst (counted per ring, reported in the footer), not the oldest.</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">One ring: normal, wrapped, full</title>
+  <desc id="d">A ring drawn with 8 slots. The writer owns the head index, the collector the tail index. Three states: three records waiting, five records waiting over the end of the ring, and full.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+
+  </defs>
+  <rect width="1200" height="700" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="698" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">One ring: normal, wrapped, full</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">Drawn with 8 slots. Head and tail only grow; a record stands in slot (index &amp; 7). The program moves the head, the collector the tail.</text>
+  <text x="44" y="134" fill="#f8fafc" font-size="18" font-weight="700">1  The collector keeps up</text>
+  <rect x="44" y="180" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="86" y="213" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 0</text>
+  <rect x="132" y="180" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="174" y="213" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 1</text>
+  <rect x="220" y="180" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="262" y="213" fill="#f8fafc" font-size="16" text-anchor="middle">slot 2</text>
+  <rect x="308" y="180" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="350" y="213" fill="#f8fafc" font-size="16" text-anchor="middle">slot 3</text>
+  <rect x="396" y="180" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="438" y="213" fill="#f8fafc" font-size="16" text-anchor="middle">slot 4</text>
+  <rect x="484" y="180" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="526" y="213" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 5</text>
+  <rect x="572" y="180" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="614" y="213" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 6</text>
+  <rect x="660" y="180" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="702" y="213" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 7</text>
+  <text x="262" y="170" fill="#e2b340" font-size="16" font-weight="700" text-anchor="middle">tail = 2</text>
+  <text x="526" y="258" fill="#e76624" font-size="16" font-weight="700" text-anchor="middle">head = 5</text>
+  <text x="790" y="196" fill="#dbe4f0" font-size="16">3 records wait</text>
+  <text x="790" y="220" fill="#a9b6c9" font-size="16">new ones go to slot 5</text>
+  <text x="44" y="300" fill="#f8fafc" font-size="18" font-weight="700">2  Past the end</text>
+  <rect x="44" y="346" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="86" y="379" fill="#f8fafc" font-size="16" text-anchor="middle">slot 0</text>
+  <rect x="132" y="346" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="174" y="379" fill="#f8fafc" font-size="16" text-anchor="middle">slot 1</text>
+  <rect x="220" y="346" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="262" y="379" fill="#f8fafc" font-size="16" text-anchor="middle">slot 2</text>
+  <rect x="308" y="346" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="350" y="379" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 3</text>
+  <rect x="396" y="346" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="438" y="379" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 4</text>
+  <rect x="484" y="346" width="84" height="54" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="526" y="379" fill="#a9b6c9" font-size="16" text-anchor="middle">slot 5</text>
+  <rect x="572" y="346" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="614" y="379" fill="#f8fafc" font-size="16" text-anchor="middle">slot 6</text>
+  <rect x="660" y="346" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="702" y="379" fill="#f8fafc" font-size="16" text-anchor="middle">slot 7</text>
+  <text x="614" y="336" fill="#e2b340" font-size="16" font-weight="700" text-anchor="middle">tail = 6</text>
+  <text x="350" y="424" fill="#e76624" font-size="16" font-weight="700" text-anchor="middle">head = 11</text>
+  <text x="790" y="362" fill="#dbe4f0" font-size="16">5 records wait</text>
+  <text x="790" y="386" fill="#a9b6c9" font-size="16">slot of the head: 11 &amp; 7 = 3</text>
+  <text x="790" y="410" fill="#a9b6c9" font-size="16">read in two pieces: 6 to 7, then 0 to 2</text>
+  <text x="44" y="466" fill="#f8fafc" font-size="18" font-weight="700">3  The collector is late</text>
+  <rect x="44" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="86" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 0</text>
+  <rect x="132" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="174" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 1</text>
+  <rect x="220" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="262" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 2</text>
+  <rect x="308" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="350" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 3</text>
+  <rect x="396" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="438" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 4</text>
+  <rect x="484" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="526" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 5</text>
+  <rect x="572" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="614" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 6</text>
+  <rect x="660" y="512" width="84" height="54" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="702" y="545" fill="#f8fafc" font-size="16" text-anchor="middle">slot 7</text>
+  <text x="614" y="502" fill="#e2b340" font-size="16" font-weight="700" text-anchor="middle">tail = 6</text>
+  <text x="614" y="590" fill="#e76624" font-size="16" font-weight="700" text-anchor="middle">head = 14</text>
+  <text x="790" y="528" fill="#dbe4f0" font-size="16">head - tail = 8: full</text>
+  <text x="790" y="552" fill="#a9b6c9" font-size="16">the new event is dropped and counted</text>
+  <text x="790" y="576" fill="#a9b6c9" font-size="16">old ones stay as they are</text>
+  <text x="44" y="640" fill="#a9b6c9" font-size="16">The program never waits. A burst that is too fast loses its newest events, and the end of the file says how many.</text>
+  <text x="44" y="664" fill="#a9b6c9" font-size="16">A real ring has 262,144 slots by default (MPK_RINGTRACE_CAP_LOG2 = 18).</text>
 </svg>

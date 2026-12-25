@@ -25,7 +25,7 @@ Keep the role-to-machine table in the farm config (`labfarm hosts`), not in prom
    --role R --resource X --for 40m`; release when done. A claimed resource means do other work and say so.
 3. Check capacity before assigning: memory, load, disk floor, free slots (`labfarm status`, `labfarm pick KIND`).
    Do not move work to a machine that is full.
-4. The timing guard: `labfarm timing hold` takes the timing lock around a measured job; `labfarm timing guard` pauses
+4. The timing guard: `runkit-timing hold -- CMD` takes the timing lock around a measured job; `runkit-timing guard` pauses
    other jobs while it is held and resumes them after. A heavy job that finds the lock held waits or refuses.
 5. Idle machines get their next task from a prepared list (`labfarm tasks`, `labfarm idle`); a free machine is a
    diagnosed task away from being useful. Idle time may be filled with non-timing work only (builds, tests, digest

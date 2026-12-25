@@ -1,8 +1,10 @@
 # siltune
 
-A small Rust crate (depends only on `libc`) for sizing and scheduling threads on Apple Silicon Macs. It reads what the machine is, sets QoS and real-time policy on threads, joins interval workgroups, and has a fan-out pool for spreading short jobs over the fast cores.
+Size and schedule threads on Apple Silicon Macs: for Rust programs that spread work over the fast cores and must not land on the slow ones. It depends only on `libc`. It reads what the machine is, sets QoS and real-time policy on threads, joins interval workgroups, and has a fan-out pool for spreading short jobs over the fast cores.
 
-![M1-M4 have Performance and Efficiency clusters; M5 Pro and Max have Super and Performance; fast_cores counts every non-efficiency cluster](../../docs/siltune/cores.svg)
+![M1-M4 have Performance and Efficiency clusters; M5 Pro and Max have Super and Performance; fast_cores counts every non-efficiency cluster](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/siltune/cores.svg)
+
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and measuring the result. It works without the rest.
 
 **macOS only** for the parts that talk to the system (`qos`, `workgroup`, `fanout`, `Profile::measure`). The profile types, presets and overrides compile on any OS, so sizing code can be tested elsewhere. Status 0.1; tested on an Apple M5 Max and an Apple M5 Pro. Other chips are covered by presets from vendor specifications and have **not** been measured by this crate.
 
@@ -22,12 +24,15 @@ Presets `m1`, `m4-pro`, `m5-pro`, `m5-max` and per-field overrides (`with_overri
 use siltune::{fanout::Pool, qos::Class, workgroup::Workgroup, Profile};
 use std::sync::Arc;
 
-let p = Profile::current().unwrap();
-println!("{p}");   // Apple M5 Pro [Measured]: Super 5 Performance 10 | 15 logical | GPU 16 cores | 24 GiB
-let mut b = Pool::builder().workers(p.fast_cores() as usize - 1).qos(Class::UserInteractive, 0);
-if let Some(g) = Workgroup::new("frame") { b = b.workgroup(Arc::new(g)); }
-let pool = b.build()?;
-pool.run(64, &|i| encode_list(i));
+fn main() -> std::io::Result<()> {
+    let p = Profile::current().expect("not a Mac");
+    println!("{p}");   // Apple M5 Pro [Measured]: Super 5 Performance 10 | 15 logical | GPU 16 cores | 24 GiB
+    let mut b = Pool::builder().workers(p.fast_cores() as usize - 1).qos(Class::UserInteractive, 0);
+    if let Some(g) = Workgroup::new("frame") { b = b.workgroup(Arc::new(g)); }
+    let pool = b.build()?;
+    pool.run(64, &|_i| { /* encode list _i */ });
+    Ok(())
+}
 ```
 
 ## Micro bench
@@ -58,7 +63,7 @@ The two runs disagree a lot, so these numbers show only that a persistent pool b
 
 ## Licence
 
-MIT. See LICENSE.
+MIT.
 
 ## Settings
 

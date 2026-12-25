@@ -5,31 +5,34 @@ translators and GPU emulators against. You give it the bytes of a shader, the us
 dispatch shape; it runs every wave lane by lane, as the ISA describes, and gives back the memory the shader wrote. Your
 translated shader (Metal, SPIR-V, CPU code, anything) runs on the same input and you compare the two memories.
 
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. It works without the rest.
+
 It is two crates:
 
-- `rdna2-decode`: a decoder of the RDNA 2 microcode formats. The field layouts come from the AMD "RDNA 2" Instruction Set
+- [`rdna2-decode`](https://github.com/fxd0h/metalportkit/blob/main/crates/rdna2-decode/README.md): a decoder of the RDNA 2 microcode formats. The field layouts come from the AMD "RDNA 2" Instruction Set
   Architecture reference guide (chapter "Microcode Formats"). Mnemonics and the register width of each operand come
-  from LLVM's AMDGPU backend (`llvm-mc` driven as a black box by `tools/gen_tables.py`). No code of either was copied.
+  from LLVM's AMDGPU backend (`llvm-mc` driven as a black box by `tools/rdna2/gen_tables.py`). No code of either was copied.
 - `rdna2-oracle`: the interpreter on top of it.
 
-![decode to execute pipeline](../../docs/rdna2/pipeline.svg)
+![decode to execute pipeline](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/rdna2/pipeline.svg)
 
 ## Use
 
 ```rust
 use rdna2_oracle::{run, Dispatch, FlatMemory, Limits, Mode, NoImages, Program, Schedule};
 
-let words: Vec<u32> = /* the shader, e.g. from llvm-mc */ vec![];
+let words = [0xBF81_0000u32];                   // the shader, e.g. from llvm-mc; this one is only s_endpgm
 let mut mem = FlatMemory::new();
 mem.map(0x10000, 0x1000);                       // the buffer the shader writes
 let d = Dispatch {
-    program: Program::from_words(&words, /* wave64 */ true)?,
+    program: Program::from_words(&words, /* wave64 */ true).unwrap(),
     user_sgprs: vec![0x10000, 0],               // s[0:1] = output pointer
     rsrc2: 2 << 1,                              // COMPUTE_PGM_RSRC2: 2 user SGPRs, thread id in v0
     threads: [64, 1, 1], groups: [1, 1, 1], thread_limit: None,
     vgprs: 16, mode: Mode::COMPUTE, lds_bytes: Some(1024),
 };
-run(&d, &mut mem, &mut NoImages, Schedule::Lockstep, Limits::default(), false)?;
+run(&d, &mut mem, &mut NoImages, Schedule::Lockstep, Limits::default(), false).unwrap();
 let out = mem.get_u32s(0x10000, 64);
 ```
 
@@ -74,13 +77,13 @@ Interpreter: the instruction families it executes (anything else stops with `Sto
 ## Validation
 
 - `rdna2-decode/tests/roundtrip.rs`: about 9,900 random instruction words per wave size, each with a valid opcode, were
-  disassembled with `llvm-mc -triple=amdgcn -mcpu=gfx1030` (LLVM 21.1.8; `tools/gen_fixtures.py`, files in
+  disassembled with `llvm-mc -triple=amdgcn -mcpu=gfx1030` (LLVM 21.1.8; `tools/rdna2/gen_fixtures.py`, files in
   `tests/fixtures`). The decoder must consume the same number of bytes and render the same mnemonic, registers and
   modifiers. 0 mismatches in both wave sizes. The test needs no LLVM: the LLVM output is checked in.
 - `rdna2-oracle/tests/programs.rs`: 15 programs assembled with `llvm-mc` (sources in `tests/asm`, words in
   `tests/fixtures/programs.tsv`), results worked out by hand from the ISA text.
 - `rdna2-oracle` unit tests (68): scalar and vector ALU edge cases, float modes, buffers, LDS, images, BC decoding.
-- `cargo test` runs all of it. `tools/remote-test.sh` runs cargo on a remote Linux machine (`RDNA2_REMOTE=user@host`).
+- `cargo test` runs all of it. `tools/rdna2/remote-test.sh` runs cargo on a remote Linux machine (`RDNA2_REMOTE=user@host`).
 
 ## Limitations
 
@@ -102,8 +105,8 @@ Interpreter: the instruction families it executes (anything else stops with `Sto
 
 ## Regenerating the data
 
-`tools/gen_tables.py` (needs `llvm-mc`) rewrites `crates/rdna2-decode/src/tables.rs`; `tools/gen_fixtures.py` the round-trip
-fixtures; `tools/gen_programs.py` the program words from `tests/asm`.
+`tools/rdna2/gen_tables.py` (needs `llvm-mc`) rewrites `crates/rdna2-decode/src/tables.rs`; `tools/rdna2/gen_fixtures.py` the round-trip
+fixtures; `tools/rdna2/gen_programs.py` the program words from `tests/asm`.
 
 ## Licence
 

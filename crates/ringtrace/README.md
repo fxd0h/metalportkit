@@ -1,6 +1,6 @@
 # ringtrace
 
-A Rust crate (written in Rust; the library depends only on libc, the collector adds zstd) for low-overhead event tracing, for code where a log call is too slow. Each thread writes 32-byte records into its own ring in shared
+Event tracing for code where a log call is too slow, in Rust, about 3 ns an event. The library depends only on `libc`; the collector adds zstd. Each thread writes 32-byte records into its own ring in shared
 memory. The write is a counter read, four stores and a relaxed store of the head index: about 2.7 ns on the machine
 below, with no lock, no syscall and no allocation. A second process drains the rings, compresses them with zstd and
 writes the file, so the traced program never waits for a disk.
@@ -9,11 +9,14 @@ It is aimed at one situation: you want millions of events per second from a runn
 section enter/exit, counters, per-frame marks) and you cannot afford for the measurement to change what you measure.
 It is not a general logging library. Records are fixed-size numbers; names for them live outside the hot path.
 
-![ringtrace architecture: per-thread rings in shared memory, drained by a collector process into a zstd file](../../docs/ringtrace/architecture.svg)
+![ringtrace architecture: per-thread rings in shared memory, drained by a collector process into a zstd file](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/ringtrace/architecture.svg)
 
 *Threads write into rings in shared memory; a separate collector drains them, compresses and writes the file.*
 
-Status: 0.1, tested on macOS / Apple Silicon only. The Linux and x86_64 paths are written but have never been run.
+One of the pieces of [metalportkit](https://github.com/fxd0h/metalportkit), a toolkit for porting graphics programs to Apple Silicon and
+measuring the result. It works without the rest.
+
+Status: 0.1. Measured on macOS / Apple Silicon only. The tests also run on Linux x86_64 in CI; no times were taken there.
 
 ## Use
 
@@ -37,13 +40,14 @@ fn main() {
 
 ```rust
 use ringtrace::{event, Addr};
+let (obj, p, ret, ra, frame) = (7u32, [1.0f32, 2.0, 3.0], 0u32, 0x1000u64, 1u64);   // what your function knows
 event!(0x1400, "lookup_call", obj: u32 = obj, x: f32 = p[0], y: f32 = p[1], z: f32 = p[2], ret: u32 = ret,
        caller: Addr = ra, frame: u64 = frame);
 ```
 
 Named, typed fields (up to 128 bytes: a head record plus `id::CONT` records, written all or none); the schema goes
 into the meta text once per call site. Query by field name: `tools/ringtrace/ringtrace-query.py FILE --describe`,
-`-e lookup_call -w 'ret==0' --box X0,Y0,Z0:X1,Y1,Z1 --group caller`. Page: [docs/add-a-probe.md](../../docs/add-a-probe.md).
+`-e lookup_call -w 'ret==0' --box X0,Y0,Z0:X1,Y1,Z1 --group caller`. Page: [docs/add-a-probe.md](https://github.com/fxd0h/metalportkit/blob/main/docs/add-a-probe.md).
 
 ```sh
 cargo build --release -p ringtrace-tools   # from the metalportkit root
@@ -61,7 +65,9 @@ the block format is in `docs/ringtrace/design.md`.
 - `crates/ringtrace`: the library. Depends only on `libc`.
 - `crates/ringtrace-tools`: `ringtrace-collect` and `ringtrace-bench`.
 - `tools/ringtrace/ringtrace-read.py`: reader (`--stats`, `--tsv`, `--frames`, `--header`, `--footer`, `--meta`).
-- `tools/ringtrace/ringtrace-query.py`: typed events by field name (`--describe`, `--where`, `--box`, `--group`, `--agg`, `--csv`).
+- `tools/ringtrace/ringtrace-query.py`: typed events by field name (`--describe`, `--where`, `--box`, `--group`, `--agg`, `--per`, `--hex`, `--csv`).
+- `tools/ringtrace/ringtrace-lifecycle.py`: follows objects (requests, loads) through their stages, by a JSON spec, and names the ones that never
+  completed and where each stopped.
 
 ## How it works
 
@@ -69,7 +75,7 @@ Each thread that records an event gets its own ring the first time it does. A ri
 and one consumer (the collector), so neither side needs a lock. The producer owns the head index and the collector
 owns the tail index. Both are 64-bit counters that only grow; a record's slot is the counter masked with the ring size.
 
-![A ring drawn with 8 slots in three states: normal, wrapped, and full](../../docs/ringtrace/ring.svg)
+![A ring drawn with 8 slots in three states: normal, wrapped, and full](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/ringtrace/ring.svg)
 
 *Head and tail only grow and slots wrap; when the collector falls behind and the ring fills, new events are dropped and counted.*
 
@@ -77,7 +83,7 @@ When the collector is late the code drops the new event and increments the ring'
 records the collector has not read yet, and the producer never waits. A burst that outruns the collector therefore
 loses its newest events, and the footer of the output file says how many.
 
-![The 32-byte record: ts, id, ring, weight, a, b](../../docs/ringtrace/record.svg)
+![The 32-byte record: ts, id, ring, weight, a, b](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/ringtrace/record.svg)
 
 *One record is 32 bytes: a timestamp, an id with the ring number and a weight packed beside it, and two payload words.*
 
@@ -86,7 +92,7 @@ tail, so it usually does not touch the consumer's cache line), stores four words
 provisional head is a relaxed store on every event. The published head, which is what the collector normally trusts,
 is a release store once per 64 events, because that store is the expensive instruction.
 
-![Producer write path in seven steps, with the 2.77 ns figure and the sampling countdown](../../docs/ringtrace/write-path.svg)
+![Producer write path in seven steps, with the 2.77 ns figure and the sampling countdown](https://raw.githubusercontent.com/fxd0h/metalportkit/main/docs/ringtrace/write-path.svg)
 
 *The producer path is a counter read, four stores and a relaxed head store, with one release store per 64 events; hot sites can be sampled.*
 
@@ -152,4 +158,4 @@ processes and checks the reader's counts against the producer's. The reader part
 
 ## Licence
 
-MIT. See ../../LICENSE.
+MIT.

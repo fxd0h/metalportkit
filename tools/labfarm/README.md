@@ -5,8 +5,9 @@ file, plain TSV files for shared state. It came out of running measurements on o
 and CI ran on others, and learning the same lessons repeatedly: a build starting in the middle of a timing run, two agents
 claiming the same machine, a CI box filling its disk, a pipeline restarting from scratch after a failure in stage 3.
 
-Python 3.8+ and POSIX `sh`, `rsync` and `perl` on the machines; no other dependencies. The config is TOML: Python 3.11+ reads it
-with `tomllib`, older versions with a small built-in parser for the subset the example uses. Tested on macOS.
+Python 3.9+ and POSIX `sh`, `rsync` and `perl` on the machines; no other dependencies. The config is TOML: Python 3.11+ reads it
+with `tomllib`, older versions with a small built-in parser for the subset the example uses (inline tables such as
+`runkit_env = { ... }`, and so the selftest, need 3.11). Tested on macOS.
 Needs `git` for `ci`.
 
 ![Roles of the machines, a three-stage pipeline across them, and the shared TSV files](../../docs/labfarm/overview.svg)
@@ -171,4 +172,4 @@ Set `MPK_TEST_DIR` to choose the work directory (default `scratch/` in this dire
 
 ## Licence
 
-MIT. See LICENSE.
+MIT.
