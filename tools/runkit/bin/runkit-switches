@@ -13,6 +13,9 @@ The ledger is a TSV with a header row. Required columns: name, status, conflict_
                                            UNLISTED  name used in code but not in the ledger
                                            NO-READER name in the ledger, never read in code (candidate for DEAD)
                                            and one line per name: readers (lines that read the environment), mentions.
+  runkit-switches forks --ours DIR --theirs DIR [--prefix A_] [--their-prefix B_]
+                                           two trees of one program: which switches are on there and off or absent here
+                                           (`runkit-switches forks -h`)
   runkit-switches status NAME              the ledger row as key=value lines
   runkit-switches explain [--context C] NAME|VAR=VAL ...   one JSON object: the row of every name, the names not in the
                                            ledger, and what is wrong with setting these values together; exit 1 when a
@@ -298,11 +301,14 @@ def explain(a):
 
 
 def main(a):
-    global LEDGER
+    global LEDGER, EXT
     if "--registry" in a:
         i = a.index("--registry"); LEDGER = a[i + 1]; a = a[:i] + a[i + 2:]
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return 2
+    if a[0] == "forks":
+        import runkit_forks
+        return runkit_forks.main(a[1:], PREFIX, EXT)
     if a[0] == "sync":
         return sync_main(a)
     if a[0] == "explain":
@@ -322,7 +328,6 @@ def main(a):
     if a[0] == "inventory":
         srcs = [a[i + 1] for i, x in enumerate(a) if x == "--src"]
         if "--ext" in a:
-            global EXT
             EXT = tuple(a[a.index("--ext") + 1].split(","))
         if not srcs:
             print(__doc__); return 2

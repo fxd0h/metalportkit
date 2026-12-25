@@ -204,6 +204,9 @@ greps your source for names with the prefix and compares them with the ledger. S
 "reader" test is textual (a line that mentions `getenv`, `environ`, `env::var` and so on), so check what it flags
 before deleting anything.
 
+`forks --ours DIR --theirs DIR [--prefix OUR_] [--their-prefix THEIR_]` compares two source trees of one program, a fork and yours: `TAKE?` is on
+there and off or absent here, `VALUE` has another default, `MISSING` is absent here, `UNKNOWN` could not be read. It needs no ledger.
+
 #### Switch registry (format `runkit.switches 2`)
 
 One TSV per project: first line `# runkit.switches 2`, a header, one row per switch. The columns and the condition
