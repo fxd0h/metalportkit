@@ -5,6 +5,11 @@
 - `runkit-compare logs A B`: why did this start die and that one live. The first lines that only one log has and the values that differ, without times, addresses, ids
   and counts. `--runs --bad RE PATH...` sorts many runs into good and bad and names the values that go with bad, with the chance of such a split by luck.
 - `runkit-fingerprint source PATH...`: a key over source files that a changed comment or blank line does not move (Rust, the C family, shell, Python).
+- Mended: watchers that took their own wait for a stall. After a sleep of the machine, or when they got no core themselves, `runkit-lock` (stall rule), `runkit-stall-watch`
+  and `--kill-idle` could end a healthy job, and `runkit health` could call a run red for a line that came in time. Only watched time counts now, and a job that
+  wants a core and gets none is not stuck.
+- `runkit-switches forks --ours DIR --theirs DIR`: two source trees of one program, which switches are on there and off or absent here, with the place on each side.
+- LESSONS.md: 34 to 40.
 
 ## 0.4.0 (25 December 2026)
 

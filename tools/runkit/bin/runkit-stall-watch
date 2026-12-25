@@ -7,7 +7,8 @@ Every --interval seconds, for each process whose command line matches --match, t
 applied to its command line as the job's output directory (e.g. 'run --out (\\S+)'). When no file under that directory
 changed for more than --stall seconds, log a line and send SIGTERM. Directories that do not exist or hold no file yet
 are skipped (a job that has not started writing is not stalled). (Write --dir-regex=ERE with an equals sign when the pattern starts with dashes.) Defaults come from [stall] in runkit.toml:
-match, dir_regex, stall, interval, log. --once does a single pass (cron, tests); --dry-run only logs."""
+match, dir_regex, stall, interval, log. --once does a single pass (cron, tests); --dry-run only logs.
+When the watch itself stood still (the machine slept, no core for it), silence counts from its next look on. --once cannot know that."""
 import argparse, os, re, signal, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
@@ -26,7 +27,7 @@ def newest(d):
             best = m if best is None or m > best else best
     return best
 
-def scan(match, dir_re, stall, log, dry, key="dir"):
+def scan(match, dir_re, stall, log, dry, key="dir", since=0.0):
     me = os.getpid()
     killed = []
     for l in subprocess.run(["ps", "-Ao", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
@@ -39,7 +40,7 @@ def scan(match, dir_re, stall, log, dry, key="dir"):
         n = newest(m.group(1))
         if n is None:
             continue
-        age = int(time.time() - n)
+        age = int(time.time() - max(n, since))
         if age > stall:
             line = "%s %s pid %s silent %ds %s=%s" % (time.strftime("%F %T"), "WOULD-KILL" if dry else "KILL", pid, age, key, m.group(1))
             print(line)
@@ -68,8 +69,13 @@ def main():
     if not a.match or not a.dir_regex:
         ap.error("--match and --dir-regex are required (or set them in [stall])")
     os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
+    last, since = time.time(), 0.0
     while True:
-        scan(a.match, a.dir_regex, a.stall, a.log, a.dry_run, a.log_key)
+        t = time.time()
+        if t - last > 2 * a.interval + 2:       # we stood still ourselves (sleep, a full machine), and so did the jobs: count from here
+            since = t
+        last = t
+        scan(a.match, a.dir_regex, a.stall, a.log, a.dry_run, a.log_key, since)
         if a.once:
             return
         time.sleep(a.interval)

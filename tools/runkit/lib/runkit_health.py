@@ -14,7 +14,8 @@ The end line: HEALTH verdict=GREEN|RED|VOID reds=N warns=N scene=S ...; VOID = i
 The config is a TSV; its first line is `# runkit.health 1`. Row types:
   rule    NAME  red|warn  never|max|count|must  LIMIT  PATTERN  MEANING  [WHEN]
             never  no line may match           max    group 1 of the pattern (a number, commas allowed) may not be over LIMIT
-            count  not more than LIMIT lines   must   a line must match within LIMIT seconds (`end`: before the run ends)
+            count  not more than LIMIT lines   must   a line must match within LIMIT seconds (`end`: before the run ends);
+                   seconds in which the watcher itself stood still do not count
             WHEN   K=V: only when the run has this condition
   limit   NUMBER  MAX|-  GROWTH_PCT|-  FLOOR  MEANING      over MAX, or more than GROWTH_PCT % and FLOOR above the last good
                                                           run of the scene = red. Built-in growth limits stand for the rest
@@ -30,6 +31,7 @@ import runkit_sched as sched
 import runkit_secrets as secrets
 
 EX_RED, EX_VOID = 80, 81
+LOOK_S = 2.0            # looks are half a second apart
 MAGIC = "# runkit.health 1"
 I32 = 2 ** 31 - 1
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
@@ -433,6 +435,7 @@ class Run(object):
         self.conf, self.scene, self.conds, self.dir, self.power = conf, scene, dict(conds or {}), rundir, power
         self.out = out or (lambda m: (sys.stderr.write(m + "\n"), sys.stderr.flush()))
         self.reds, self.warns, self.t0, self.every = [], [], time.time(), every
+        self.watched, self.last = 0.0, self.t0
         self.rules = Rules(conf, self.conds, self.say)
         self.tail = Tail(log) if log else None
         self.log, self.count, self.next = log, Counter(pid), 0.0
@@ -454,10 +457,18 @@ class Run(object):
                 self.count.look()
             self.rules.feed(l)
 
+    def clock(self):
+        """Seconds that this watcher really watched. A look long after the last one means that it stood still itself (a full machine, a sleep),
+        and the program most likely did too: such a gap counts as LOOK_S, or `must ... within` would blame the program for it."""
+        t = time.time()
+        self.watched += min(max(0.0, t - self.last), LOOK_S)
+        self.last = t
+        return self.watched
+
     def step(self):
         """-> does the program still run?"""
         self.lines()
-        self.rules.clock(time.time() - self.t0)
+        self.rules.clock(self.clock())
         if time.time() >= self.next:
             self.next = time.time() + (self.every if time.time() - self.t0 > 3 else min(1.0, self.every))     # a short run has numbers too
             self.alive = self.count.look()
@@ -467,8 +478,12 @@ class Run(object):
         """died: how the program ended when that was no good end. judge=False: it was stopped too early to compare numbers."""
         self.lines(True)
         el = time.time() - self.t0
-        self.rules.end(el)
+        watched = self.clock()
+        self.rules.end(watched)
         void = []
+        late = [r["name"] for r in self.rules.r if r["kind"] == "must" and not r["hits"] and r["limit"] is not None and watched <= r["limit"] < el]
+        if late:
+            void.append("the watcher stood still for %d of %d s: not judged: %s" % (el - watched, el, ", ".join(late)))
         if self.tail and self.tail.f is None:
             void.append("the log %s never appeared: no rule was applied" % self.log)
         elif self.conf["rules"] and not self.tail:

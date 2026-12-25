@@ -194,6 +194,27 @@ class Activity(object):
         return why
 
 
+class Idle(object):
+    """For how long has a job done nothing? Only watched time counts: a gap between two looks (the machine slept, the watcher got no
+    core) adds two looks at most, and CPU work in a gap is measured against that, not against the whole gap."""
+
+    def __init__(self, every, t):
+        self.every, self.quiet, self.prev, self.t = every, 0.0, None, t
+
+    def step(self, t, cpu, other, out, wants_core):
+        """cpu: CPU seconds of the tree so far; other: activity of another kind; out: the output's signature; wants_core: a process of the tree
+        is ready to run, so it waits for the machine. -> idle seconds."""
+        dt = min(max(t - self.t, 1e-6), 2.0 * self.every)
+        if self.prev is None:
+            busy = True
+        else:
+            dcpu, was = cpu - self.prev[0], self.prev[1]
+            busy = other or wants_core or dcpu < 0 or dcpu / dt >= 0.02 or (out is not None and was is not None and out != was)
+        self.quiet = 0.0 if busy else self.quiet + dt
+        self.prev, self.t = (cpu, out), t
+        return self.quiet
+
+
 # ------------------------------------------------------------------ profiles
 WRAPPERS = ("env", "nice", "nohup", "time", "caffeinate", "sudo", "exec", "command")
 SHELLS = ("sh", "bash", "zsh", "dash", "python", "python3", "perl", "ruby")

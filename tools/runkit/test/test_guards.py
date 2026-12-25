@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the guards: each puts a failure in and must see it red, then the clean case, which must stay quiet.
 Run: python3 test/test_guards.py. Writes under $MPK_RUNKIT_TEST_DIR (else scratch/), never a system temp folder. No sudo, no xctrace."""
-import json, os, plistlib, subprocess, sys, time, unittest
+import json, os, plistlib, signal, subprocess, sys, time, unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -541,6 +541,105 @@ class Reservation(unittest.TestCase):
         self.assertIsNone(S.spare(v(8320, "forced"), 3000 * m, st))
         self.assertIsNone(S.spare(v(8320), 3000 * m, st, 7900))                # the kind has used 7900 before
         self.assertIsNone(S.spare(v(3400), 3000 * m, st))
+
+
+class WatcherStoodStill(unittest.TestCase):
+    """A watcher that got no time itself (full machine, sleep, SIGSTOP) must not take its own wait for a stall of the program.
+    Every case has its control: the program that really stands still is still found."""
+
+    def stopped_together(self, watcher, program, seconds):
+        for p in (watcher, program):
+            os.kill(p.pid, signal.SIGSTOP)
+        time.sleep(seconds)
+        for p in (watcher, program):                    # the watcher wakes first: it sees nothing new yet
+            os.kill(p.pid, signal.SIGCONT)
+            time.sleep(0.7)
+
+    def health(self, name, prints):
+        log = path(name + ".log")
+        write(name + ".log", "")
+        conf = write(name + ".tsv", "# runkit.health 1\nrule\tready\tred\tmust\t7\tREADY\tit never got ready\n")
+        # 12 x 0.25 s of its own time, then the line, then it lives on for a while
+        job = subprocess.Popen([PY, "-c", "import sys, time\nfor i in range(12): time.sleep(0.25)\nopen(sys.argv[1], 'a').write(sys.argv[2])\nfor i in range(14): time.sleep(0.25)", log, prints])
+        w = subprocess.Popen([PY, B("runkit"), "health", "watch", "--pid", str(job.pid), "--dir", path(name), "--config", conf, "--log", log, "--every", "60"],
+                             env=home(name), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(1.2)
+        self.stopped_together(w, job, 8)
+        out = w.communicate(timeout=60)[0]
+        job.wait()
+        return w.returncode, out
+
+    def test_health_counts_the_time_it_watched(self):
+        rc, out = self.health("still-ok", "READY\n")
+        self.assertNotIn("RED", out)
+        rc, out = self.health("still-bad", "no\n")
+        self.assertEqual(rc, 80, out)
+
+    def test_health_says_when_it_could_not_judge(self):
+        import runkit_health as H
+        conf = H.load(write("gap.tsv", "# runkit.health 1\nrule\tready\tred\tmust\t10\tREADY\tit never got ready\n"))
+        r = H.Run(os.getpid(), conf, write("gap.log", "x\n"), out=lambda m: None)
+        r.t0 -= 60                                       # started a minute ago, and this is the first look
+        r.last -= 60
+        d = r.end(judge=False)
+        self.assertEqual(d["reds"], [])
+        self.assertTrue(any("stood still" in v for v in d["void"]), d["void"])
+
+    def test_stall_watch(self):
+        mark = "still-%d" % os.getpid()
+        d = path("still-out")
+        write("still-out/f", "x")
+        job = subprocess.Popen([PY, "-c", "import sys, time\nwhile 1:\n open(sys.argv[2] + '/f', 'a').write('x')\n time.sleep(0.3)", mark, d])
+        dead = subprocess.Popen([PY, "-c", "import time; time.sleep(60)", mark, os.path.dirname(write("still-dead/f", "x"))])
+        w = subprocess.Popen([PY, B("runkit-stall-watch"), "--match", mark, "--dir-regex=" + mark + r" (\S+)", "--stall", "4", "--interval", "1", "--log", path("still.log")],
+                             env=home("still"), stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1.5)
+            self.stopped_together(w, job, 6)
+            time.sleep(1)
+            self.assertIsNone(job.poll(), "a job that slept with its watcher was ended")
+            end = time.time() + 15
+            while dead.poll() is None and time.time() < end:
+                time.sleep(0.2)
+            self.assertIsNotNone(dead.poll(), "a silent job must still be ended")
+            self.assertIsNone(job.poll())
+        finally:
+            for p in (w, job, dead):
+                p.kill()
+                p.wait()
+
+    def lock_looks(self, name, looks, cpu=lambda t: 1.0, state="S"):
+        """The first look at which the lock's holder is called stalled; looks are seconds on a clock of the test."""
+        import runkit_lock as L
+        me, rec = os.getpid(), dict(lock=path(name + ".lock"), start=1000.0, pid=os.getpid(), pgid=0, stall_s=300, max_hold_s=0)
+        for t in looks:
+            tab = {me: (1, me, 0.0, "wrapper", "S"), 999999: (me, me, cpu(t), "job", state)}
+            if L.verdict(rec, tab, 1000.0 + t)[0] == "stall":
+                return t
+        return None
+
+    def test_lock_holder(self):
+        steady = list(range(0, 1200, 5))
+        self.assertEqual(self.lock_looks("a", steady), 305)                                 # the control
+        # the machine slept for 9 minutes: under the old limit of 10, over the stall time of 5
+        self.assertIsNone(self.lock_looks("b", [0, 5, 545, 550, 555]))
+        self.assertIsNotNone(self.lock_looks("c", [0, 5, 545] + list(range(550, 1200, 5))))  # and still none after it: stalled
+        self.assertIsNotNone(self.lock_looks("d", range(0, 1200, 120)))                      # one look in two minutes, as the watchdog
+        # it wants a core and gets none: that is a full machine, no stuck job
+        self.assertIsNone(self.lock_looks("e", steady, state="R"))
+
+    def test_idle_job(self):
+        import runkit_sched as S
+        def quiet(looks, cpu, state="S", every=10.0):
+            i, out = S.Idle(every, 0.0), 0
+            for t in looks:
+                out = i.step(t, cpu(t), False, None, state == "R")
+            return out
+        self.assertEqual(quiet(range(10, 611, 10), lambda t: 1.0), 600)                      # the control
+        self.assertEqual(quiet(range(10, 611, 10), lambda t: t * 0.5), 0)
+        self.assertEqual(quiet([10, 20, 620], lambda t: 1.0 if t < 600 else 5.0), 0)         # 4 s of work in a gap of ten minutes
+        self.assertLessEqual(quiet([10, 20, 620], lambda t: 1.0), 30)                        # nobody looked: not idle for ten minutes
+        self.assertEqual(quiet(range(10, 611, 10), lambda t: 1.0, "R"), 0)
 
 
 if __name__ == "__main__":

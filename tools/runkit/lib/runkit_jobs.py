@@ -1241,7 +1241,7 @@ def _execute(job, foreground, pfx, adm, stop):
     idle_s = (job["idle_min"] or 0) * 60.0
     idle_poll = float(conf("jobs", "idle_poll", 10.0))
     t_run, nxt = time.time(), time.time() + idle_poll
-    prev_cpu, prev_t, prev_out, active_t = None, None, None, time.time()
+    idle = sched.Idle(idle_poll, t_run)
     verdict = None      # (outcome, exit, reason)
     act = sched.Activity() if idle_s else None
     out_nxt = time.time()
@@ -1277,18 +1277,11 @@ def _execute(job, foreground, pfx, adm, stop):
             cpu = sum(r[3] for r in rows if r[0] in tr)
             other = act.look(p.pid)
             osz = output_signature([job["out"] or keep.log])     # only a file of the job alone tells that the job works
-            if prev_cpu is None:
-                active_t = t
-            else:
-                dcpu, dt = cpu - prev_cpu, max(t - prev_t, 1e-6)
-                if other or dcpu < 0 or dcpu / dt >= 0.02 or (osz is not None and prev_out is not None and osz != prev_out):
-                    active_t = t
-            prev_cpu, prev_t, prev_out = cpu, t, osz
-            quiet = t - active_t
+            quiet = idle.step(t, cpu, other, osz, any(r[2][:1] == "R" for r in rows if r[0] in tr))
             if quiet >= idle_s:
                 if not job["idle"]:
                     msg = "idle: ~0%% CPU in the whole tree, no GPU work, no new child process and no output growth for %.1f min" % (quiet / 60.0)
-                    job.set(idle={"since": active_t, "msg": msg}, idle_events=(job["idle_events"] or 0) + 1)
+                    job.set(idle={"since": t - quiet, "msg": msg}, idle_events=(job["idle_events"] or 0) + 1)
                     say(pfx, "job %s %s%s" % (job["id"], msg, "; killing (--kill-idle)" if job["kill_idle"] else
                                               " (reported only; --kill-idle to kill)"))
                     out_sig = output_signature(seen)        # our own line is not the job's output

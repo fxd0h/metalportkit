@@ -34,6 +34,11 @@ What porting work taught us, as tools and rules (generic; details in [docs/runki
 | 33 | An idle worker can be a worker without a core | `runkit-critpath stretches` (section 33) | `--selftest` |
 | 34 | A start that dies now and then is explained by a value that goes with the bad runs, not by reading one log | `runkit-compare logs` (section 34) | `test_logs_*` |
 | 35 | A comment must not void a cache built from sources, a changed string must | `runkit-fingerprint source` (section 35) | `test_source_key*` |
+| 36 | A watcher without a core takes its own wait for a stall of the program: only watched time counts | `runkit health`, `runkit-lock`, `runkit-stall-watch`, the idle rule of jobs (section 36) | `test_guards.py` WatcherStoodStill |
+| 37 | A fork's commits hide what it switched on; compare the defaults of the two trees | `runkit-switches forks` (section 37) | `test_forks` |
+| 38 | A fast checker replaces a slow one when it finds the same planted faults and the same findings on a whole tree | doc (section 38) | n/a |
+| 39 | A test on a counter must also show that the real program feeds it | doc (section 39) | n/a |
+| 40 | A scene that does not show the fault proves nothing for the mend: measure the fault without it first | doc (section 40) | n/a |
 
 Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
 Sections 19 to 23 are below.

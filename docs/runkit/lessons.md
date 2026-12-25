@@ -207,3 +207,37 @@ A cache key over source files changed with a comment, and ten minutes of made wo
 files and folders without comments and blank lines (Rust, C, C++, Objective-C, Metal, shell, Python). Strings that look like comments stay in. A file it cannot be
 sure about counts byte for byte and is counted as `whole`; `--list` says why, and shows which file moved the key. A `[cache] key_cmd` can call it.
 Line numbers in messages (a panic, an assert) are not part of the key: they may be those of the older build.
+
+## 36. A watch that mistakes its own wait for a stall (25 Dec)
+A thread of low priority watched a program and reported "stalled for 2 s". The program was fine: the watcher had got no core for 2 s and read its own gap as the
+program's. The same happens after a sleep of the machine. Rules for every watcher:
+- Judge by the clock of the watched thing where it has one: the time it writes with each frame or step, not the time at which you looked.
+- Where it has none, count only watched time: a gap between two looks adds as much as a normal look, never the whole gap. The first look after a gap never kills.
+- A process that is ready to run and gets no core is waiting for the machine, it is not stuck.
+- Test it with a watcher that is itself stopped (SIGSTOP on both, then SIGCONT on the watcher first), and keep the control: what really stands still is still found.
+
+`runkit health` (`must ... within`), the stall rule of `runkit-lock`, `runkit-stall-watch` and the idle watchdog of `runkit run` follow this. When health could not
+judge a rule because it stood still itself, the run is VOID. `runkit-stall-watch --once` has no look before it and cannot know. A wall cap (`--cap`, `--max-hold-min`)
+is wall time on purpose.
+
+## 37. The defaults of a fork: `runkit-switches forks` (25 Dec)
+Two trees of one program had grown apart by hundreds of commits. The commits did not say which mends the other tree runs by default and ours only has, or has not at
+all; the switches did. `runkit-switches forks --ours DIR --theirs DIR --prefix OUR_ --their-prefix THEIR_` lists them with the place on each side. Read each place before
+you take one: the default is read from the text, and a switch that is off here may have been replaced by something else, or be off for a written reason.
+
+## 38. A checker counts once it was seen to fail (doc only, 25 Dec)
+A slow check was replaced by one that takes seconds. "It finds nothing" is what a broken checker says too. Before the old one goes:
+1. Plant faults of every kind the old one finds, also at the edges (first and last byte, a file of another type, a match over a block border), and see each one found.
+2. Run both on one whole real tree and compare the findings, not the counts.
+3. Keep the planted faults as the new checker's test, and let it fail when it read no file.
+
+## 39. The counter that nobody feeds (doc only, 25 Dec)
+A test called the function that counts frames, read the counter and was green. The real program never called that function: every check that hung on the counter
+stood still. A test of a counter needs a second half: in the real program, or in a test that goes in by its entry, the counter moves. A check that reads a counter which
+never moved says "not measured", never "good".
+
+## 40. First show the fault, then the mend (doc only, 25 Dec)
+A mend was judged by a scene in which the fault did not appear without it either. Run the unchanged program in that scene first and measure the fault: a number or a
+count, not a look. When it is not there, look for another scene. The same holds for a rare fault: a mend for one start in three needs enough starts that luck would
+have shown it (8 of 8 good starts happen by luck in 4 of 100 tries). And write with each number which build it belongs to, read from the program that ran, not from the
+folder it should have come from: a build made meanwhile gives a right number for the wrong program.
