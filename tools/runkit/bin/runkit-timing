@@ -33,7 +33,7 @@ import mpk_config as cfg
 import mpk_exit as ex
 
 ME = "runkit-timing"
-VERSION = "0.1.0"
+VERSION = "0.4.0"
 EV_HDR = ["time", "event", "pid", "pgid", "what", "holder"]
 PH = ["pid", "pgid", "comm", "group"]
 DEFAULT_RE = r"^(cargo|rustc|clang|clang\+\+|cc1|cc1plus|ld|swift-frontend|metal|metallib|make|ninja)$"

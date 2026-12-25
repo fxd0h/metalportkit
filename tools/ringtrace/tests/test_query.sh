@@ -59,5 +59,11 @@ out=$("${q[@]}" -e lookup_call --group obj --hex obj --where 'obj==10' 2>/dev/nu
 out=$("${q[@]}" -e lookup_call --hex obj --fields obj --where 'obj==10' 2>/dev/null | tail -1)
 [ "$out" = 0xa ] || fail "--hex" "$out"
 if "${q[@]}" -e lookup_call --hex x --limit 1 >/dev/null 2>&1; then fail "--hex on a float is refused"; fi
+# a file that is cut, is no trace, or is not there: exit 3 and one line, no Python traceback
+head -c $(( $(wc -c < "$d/t.rtr.zst") / 2 )) "$d/t.rtr.zst" > "$d/cut.rtr.zst"; echo text > "$d/text.rtr.zst"
+for f in cut text none; do for t in ringtrace-query.py ringtrace-read.py; do
+  rc=0; out=$($py "$here/$t" "$d/$f.rtr.zst" 2>&1) || rc=$?
+  [ $rc = 3 ] && grep -q "cannot read .*$f.rtr.zst" <<<"$out" && ! grep -q Traceback <<<"$out" || fail "$t on a bad file ($f) -> exit 3" "$rc $out"
+done; done
 echo "PASS ringtrace-query (describe, where, box, group, agg, nan, frame, csv, after/window, per, hex)"
 mv "$d" "$base/discard-rt-query-$$" 2>/dev/null || true

@@ -241,7 +241,7 @@ else
      act cargo install --locked --path "$src/crates/cachekey-tools" --root "$prefix" --quiet; then
     [ "$dry" = 1 ] || echo "$stamp" > "$share/installed-stamp"
   else
-    if [ "$mac" = 1 ]; then die "cargo install failed"; else warn "cargo install failed on Linux (platform support is not yet verified); the Python and bash tools are still installed"; fi
+    if [ "$mac" = 1 ]; then die "cargo install failed"; else warn "cargo install failed; the Python and bash tools are still installed"; fi
   fi
 fi
 

@@ -26,8 +26,10 @@ Apple Silicon cache lines are 128 bytes, so the producer's lines (head, prov) an
 are separate. The default ring is 2^18 records, 8 MiB, per thread. Pages are touched once when the thread
 registers, because a first touch inside the hot path costs about 25 microseconds per 16 KB page.
 
-A ring is handed to a thread the first time it records an event and is never reused: when the thread exits the ring
-is marked retired and the collector drains what is left. At most 128 threads get a ring; later ones record nothing.
+A ring is handed to a thread the first time it records an event. When the thread exits, the ring is marked retired; the next
+new thread takes a retired ring first and goes on with its counters, so nothing that the collector has not read is lost
+(`os_tid` then names the new thread). At most 128 threads have a ring at the same time. An event of a thread that got none
+is counted in `lost_no_ring`.
 
 ## Header
 
@@ -40,9 +42,15 @@ is marked retired and the collector drains what is left. At most 128 threads get
 | freq | u64 | tick counter frequency in Hz |
 | start_ticks | u64 | counter value when the mapping was created |
 | pid | u32 | producer process id; the collector stops when it is gone |
-| state | u32 | 1 ready, 2 closed (producer called `shutdown`) |
+| state | u32 | 1 ready, 2 closed (producer called `shutdown`), 3 claimed (one producer is taking over an object whose creator is gone; the others wait) |
 | next_ring | u32 | rings handed out |
 | meta_len | u32 | bytes of meta text published (release store after the bytes) |
+| lost_no_ring | u64 | events lost because all 128 rings belonged to living threads |
+| reused | u64 | times a retired ring went to a new thread |
+
+An object can outlive its program. A producer that finds one whose creator is gone claims it with a compare-and-swap of
+`state`, so that only one of several does. If that creator never recorded anything, the new one takes the object over, and a
+collector that is attached already keeps following it; else the object is unlinked and made afresh.
 
 ## Record
 
@@ -82,7 +90,7 @@ A series of zstd frames; `zstd -d` reads the whole file. The decoded stream is a
 |---|---|
 | 0 | header text: `ringtrace=1`, `freq`, `start_ticks`, `pid`, `layout`, ..., then the producer's meta text |
 | 1 | `n` records of one ring, timestamps replaced by deltas from the previous record (first one 0, absolute value in `base_ts`) |
-| 2 | footer text: per ring `events` and `drops`, totals |
+| 2 | footer text: per ring `events` and `drops`, then `ring_reuses`, `lost_no_ring` and the totals (`total_drops` includes `lost_no_ring`) |
 | 3 | the meta text again, read at the end (lines added after the collector attached) |
 
 Kind 1 payload layouts, chosen with `--layout` and recorded as `layout=` in the header text:
@@ -91,6 +99,9 @@ Kind 1 payload layouts, chosen with `--layout` and recorded as `layout=` in the 
 - `planes`: 32 byte-planes, plane j holds byte j of every record (default; compresses best on the synthetic stream, see README)
 - `rows`: records as they are
 
-The collector stops when the producer calls `shutdown`, or when the producer's pid no longer exists. A size cap
+The collector stops when the producer calls `shutdown`, when the producer's pid no longer exists, or on SIGTERM and SIGINT; each
+time it drains the rings and writes the footer. When the producer's pid cannot be seen from this host it ends after 30 s without a
+record (`--idle-secs`). It writes to the file at least every `--flush-ms` (1000), so that a reader can follow a living run. An object left by a
+program that is gone and never recorded is waited out for `--stale-secs` (60) in case a new producer takes it over. A size cap
 (`--max-bytes`, default 32 GiB) stops a runaway trace from filling the disk; frames past it are counted and dropped.
 `--refuse-internal` (macOS) refuses to start when the output is on the boot disk.

@@ -1,4 +1,6 @@
 #!/bin/bash
 # runkit-ssh [--timeout S] ssh-args...: ssh that cannot hang (BatchMode, ConnectTimeout, ServerAlive*, hard deadline).
+# --timeout S: the deadline (default MPK_RUNKIT_SSH_TIMEOUT, 900). Exit: the remote command's own, 255 ssh failed, 124 deadline.
 self=$0; while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+case ${1:-} in -h|--help) sed -n '2,/^self=/{/^self=/d;s/^# \{0,1\}//;p;}' "$self"; exit 0;; esac
 exec python3 "$(cd "$(dirname "$self")/../lib" && pwd)/runkit_lock.py" ssh "$@"

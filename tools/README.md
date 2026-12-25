@@ -8,6 +8,7 @@ Bash and Python tools. Most have a README of their own; `metalportkit commands [
 | labfarm | machine inventory, remote run, staged pipeline, timing guard, branch-head CI, claims and batch queue for a multi-machine, multi-agent farm | [labfarm/README.md](labfarm/README.md) |
 | metalportkit | the umbrella command: `metalportkit doctor` checks every dependency, version and installed tool and says how to fix what is missing | [../docs/install.md](../docs/install.md) |
 | arch-check | CI check of the architecture rules (layers, dependency direction, naming, settings names, personal data); not installed | [../ARCHITECTURE.md](../ARCHITECTURE.md), `arch-check -h` |
+| doc-check | CI check that the commands, options, settings, paths and links named in the documents exist, and that the version is the same everywhere; not installed | `doc-check -h` |
 | dcap | capture one compute dispatch of an MSC-style Metal backend into a bundle (dcap.h), replay it, diff a candidate kernel in ulp, time both | [dcap/README.md](dcap/README.md) |
 | lib/ | shared Python and shell modules for the tools (settings, exit codes, digest, verdicts, override tokens, hiding of secrets, old settings names) | ARCHITECTURE.md 3.2 |
 | framediff | compare what two runs drew: pictures, buffers, times; `judge` lets `runkit-compare` decide what is noise | [../crates/framediff/README.md](../crates/framediff/README.md) |

@@ -72,6 +72,24 @@ class T(unittest.TestCase):
         self.assertEqual(hook("refuse-heavy-while-timing.py", "nice -n 19 make -j8", cfg)[0], 2)
         self.flag("held", False)
 
+    def test_example_config_and_default(self):
+        """The shipped example, and no key at all, ask a command that exists: free = allowed, held = blocked."""
+        with open(os.path.join(HOOKS, "hooks.example.json")) as f:
+            example = json.load(f)
+        lock = os.path.join(WS, "timing-lock")
+        env = {"PATH": os.path.join(HOOKS, "..", "..", "tools", "runkit", "bin") + os.pathsep + os.environ["PATH"], "MPK_RUNKIT_TIMING_DIR": lock}
+        for cfg in (example, {}):
+            rc, _, err = hook("refuse-heavy-while-timing.py", "cargo build", cfg, env)
+            self.assertEqual(rc, 0, err)
+        holder = subprocess.Popen(["runkit-timing", "hold", "--label", "t", "--", "sh", "-c", "echo up; read x"], env=dict(os.environ, **env),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertIn("up", holder.stdout.readline())
+            for cfg in (example, {}):
+                self.assertEqual(hook("refuse-heavy-while-timing.py", "cargo build", cfg, env)[0], 2)
+        finally:
+            holder.communicate("\n", timeout=30)
+
     def test_batch_hold_home(self):
         cfg = {"timing_check_cmd": self.timing}
         for sub in (".metalportkit/runkit", ".runkit"):     # the home of today, and the old one

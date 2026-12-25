@@ -18,7 +18,7 @@ def main(argv):
         i = argv.index("--")
         argv, cmd = argv[:i], argv[i + 1:]
     p = argparse.ArgumentParser(prog="labfarm", description=__doc__)
-    p.add_argument("--version", action="version", version="labfarm 0.1.0")
+    p.add_argument("--version", action="version", version="labfarm 0.4.0")
     sp = p.add_subparsers(dest="c", required=True)
 
     s = sp.add_parser("hosts", help="the machine inventory")

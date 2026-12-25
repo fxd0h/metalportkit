@@ -73,7 +73,7 @@ test/selftest.sh                       # about a minute on a quiet machine; writ
 State (locks, registries, logs) lives in `$MPK_RUNKIT_HOME`, default `~/.metalportkit/runkit` (`~/.runkit` when only that older one exists). Settings come
 from the file named by `$MPK_RUNKIT_CONFIG` (tables `[heavy]`, `[jobs]`, ...), else from the `[runkit.*]` tables of `metalportkit.toml`: `$MPK_CONFIG`,
 `./metalportkit.toml` or `~/.metalportkit/metalportkit.toml`. `runkit.toml` in the current folder or in the state folder is still read, with a warning. An
-environment variable always wins over the file. Where this page says `runkit.toml`, it means the file of `$MPK_RUNKIT_CONFIG`. Every tool prints its own usage with `-h`, except `runkit-heavy-wait` and `runkit-ssh`, which have none (the head of each file says what it takes).
+environment variable always wins over the file. Where this page says `runkit.toml`, it means the file of `$MPK_RUNKIT_CONFIG`. Every tool prints its own usage with `-h`.
 
 ## The pieces, with the reasoning
 
@@ -469,7 +469,7 @@ Only the pieces that stand alone are included, and the self-test is the evidence
 
 ## Tests
 
-`test/selftest.sh [filter]` (filters: sched, heavy, wait, jobs, slots, idle, queue, cap, lint, config, gate, build, quiet, gpuprof) checks every tool with synthetic data and a
+`test/selftest.sh [filter]` (a filter is the name of a block after `want` in the script, such as heavy, jobs or lint; `sched` is a group) checks every tool with synthetic data and a
 throw-away git repository; every fail-closed path of the gate has a seeded failure that must refuse. The number of checks is the selftest's
 last line (`runkit selftest: N passed, 0 failed`); CI prints it, no document repeats it.
 It waits for real timeouts; a full run starts its blocks side by side (`MPK_RUNKIT_SELFTEST_JOBS` at a time) and takes about a minute on a

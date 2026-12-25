@@ -42,7 +42,15 @@ fn main() {
         Some("demo") => demo(&v),
         Some("demo-typed") => demo_typed(&v),
         Some("typed") => typed(arg(&v, "--events", 50_000u64)),
-        _ => eprintln!("modes: lat | off | ticks | all"),
+        m => {
+            let known = "modes: lat | off | ticks | typed | all | demo --shm NAME | demo-typed --shm NAME";
+            if matches!(m, Some("-h" | "--help")) {
+                println!("{known}");
+            } else {
+                eprintln!("{known}");
+                std::process::exit(2);
+            }
+        }
     }
 }
 

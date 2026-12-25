@@ -1,6 +1,6 @@
 [project]
 name = "revfacts"
-version = "0.1.0"
+version = "0.4.0"
 description = "A findings database for reverse engineering: one sqlite file per target binary with symbols, facts, negative results (searched X, found nothing) and provenance. Python standard library only."
 readme = "README.md"
 license = { text = "MIT" }

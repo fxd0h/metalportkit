@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""doc-check: does what the documents name still exist in the code?
+
+  doc-check [--root DIR] [--json]
+  doc-check --selftest        puts one fault of each kind into a small tree and must find every one
+
+Reads every Markdown file under version control except CHANGELOG.md and the files of tools/doc-check/skip.txt (dated records, one path a line).
+Checks:
+  link        a relative link or picture whose file is not there
+  path        a repository path in code marks (`tools/...`, `crates/...`, `docs/...`, `agent/...`) that is not there
+  command     a `runkit-NAME` that is not in tools/runkit/bin
+  subcommand  `runkit WORD`, `labfarm WORD`, `framediff WORD`, `revfacts WORD`, `metalportkit WORD` that the source does not know
+  option      an option on a command line of a tool of this repository that the source of that tool does not have
+  setting     an MPK_* or DCAP_* name, or `[table] key`, that no source file has
+  unnamed     a command of tools/runkit/bin or a tool of the MCP server that no document names
+  version     the version in Cargo.toml, the crates' path dependencies, the Python tools and CHANGELOG.md is not the same everywhere
+Output: one line per finding, then `DOC-CHECK verdict=PASS|FAIL findings=N files=M`. Exit: 0 pass, 1 findings, 2 usage, 3 cannot read.
+It cannot tell whether a sentence is true, only whether the names in it exist."""
+import json, os, re, subprocess, sys
+
+FENCE = re.compile(r"^( *)(```+|~~~+)[^\n]*\n(.*?)^\1\2[ \t]*$", re.S | re.M)
+SPAN = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+LINK = re.compile(r"\]\(<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\)|(?:src|href|srcset)=\"([^\"]+)\"")
+OPT = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
+SETTING = re.compile(r"\b(?:MPK|DCAP)_[A-Z0-9]+(?:_[A-Z0-9]+)*(?![A-Z0-9_<*{])")
+TABLE = re.compile(r"\[([a-z]+)\]`? `?([a-z]+_[a-z0-9_]+)\b")
+WORDS = ("runkit", "labfarm", "framediff", "revfacts", "metalportkit")
+CODE_EXT = (".py", ".sh", ".rs", ".c", ".h", ".m", ".swift", ".toml", ".example", ".json", ".tsv", ".yml", ".java", ".metal")
+
+
+def tracked(root):
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files"], capture_output=True, text=True, check=True).stdout
+        return sorted(f for f in out.split("\n") if f and os.path.isfile(os.path.join(root, f)))
+    except (OSError, subprocess.CalledProcessError) as e:
+        sys.stderr.write("doc-check: cannot list the files of %s: %s\n" % (root, e))
+        sys.exit(3)
+
+
+def read(root, f):
+    with open(os.path.join(root, f), encoding="utf-8", errors="replace") as h:
+        return h.read()
+
+
+class Tree:
+    def __init__(self, root):
+        self.root, self.files = root, tracked(root)
+        self.set = set(self.files) | {"/".join(f.split("/")[:i]) for f in self.files for i in range(1, f.count("/") + 1)}
+        skip = "tools/doc-check/skip.txt"
+        old = {l.split("#")[0].strip() for l in read(root, skip).split("\n")} if skip in self.set else set()
+        self.docs = [f for f in self.files if f.endswith(".md") and f != "CHANGELOG.md" and f not in old]
+        own = "tools/doc-check/"
+        self.src = {f: read(root, f) for f in self.files if not f.endswith(".md") and not f.startswith(own)
+                    and (f.endswith(CODE_EXT) or "/bin/" in f or f == "tools/arch-check/arch-check")}
+        self.all = "\n".join(self.src.values())
+        self.names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", self.all))
+        self.words = {f: set(re.findall(r"[A-Za-z_][A-Za-z0-9_-]*", x)) for f, x in self.src.items()}
+        self.sources = {}
+        self.cmd = {}                                   # command -> its source file
+        for f in self.src:
+            m = re.match(r"tools/(\w[\w-]*)/(?:bin/)?([\w.-]+)$", f)
+            if m and ("/bin/" in f or f.endswith(".py") or os.access(os.path.join(root, f), os.X_OK)):
+                self.cmd[m[2]] = f
+            m = re.match(r"crates/([\w-]+)/src/bin/([\w-]+)\.rs$", f)
+            if m:
+                self.cmd[m[2]] = f
+                self.cmd.setdefault("ringtrace-" + m[2], f)
+        for f in ("tools/install.sh", "agent/bin/agents-stale.py", "tools/dcap/dcap-replay.m"):
+            if f in self.src:
+                self.cmd[os.path.basename(f).replace(".m", "")] = f
+        self.opts = {}
+
+    def source_of(self, cmd):
+        """The file of a command and the modules of its own folder that it names, and those that they name."""
+        if cmd in self.sources:
+            return self.sources[cmd]
+        todo, seen = [self.cmd[cmd]], set()
+        comp = "/".join(self.cmd[cmd].split("/")[:2]) + "/"
+        near = {g: os.path.splitext(os.path.basename(g))[0] for g in self.src if g.startswith((comp, "tools/lib/")) and "/test" not in g}
+        while todo:
+            f = todo.pop()
+            if f not in seen:
+                seen.add(f)
+                todo += [g for g, n in near.items() if g not in seen and n in self.words[f]]
+        if cmd == "install.sh":                         # three installers share the name
+            seen |= {f for f in self.src if os.path.basename(f) == cmd}
+        self.sources[cmd] = "\n".join(self.src[f] for f in sorted(seen))
+        return self.sources[cmd]
+
+    def options(self, cmd):
+        if cmd not in self.opts:
+            s = self.source_of(cmd)
+            # argparse options may be put together from words: "--" + k
+            self.opts[cmd] = set(OPT.findall(s)) | {"--help", "--version"} | (
+                {"--" + w for w in re.findall(r"\"([a-z][a-z0-9-]+)\"", s)} if '"--" +' in s else set())
+        return self.opts[cmd]
+
+
+def commands_in(code, known):
+    """(command, its words) of each command line in a piece of code. Words after ` -- ` belong to another program."""
+    code = re.sub(r"\\\n\s*", " ", code)
+    for line in code.split("\n"):
+        line = re.sub(r"(^|\s)#.*", "", line)
+        for part in re.split(r"\|\||&&|[|;()]|\$\(|\s--\s", line):
+            w = part.replace('"', " ").replace("'", " ").replace("`", " ").split()
+            for i, x in enumerate(w):
+                b = os.path.basename(x)
+                if b in known and (i == 0 or all(re.match(r"[\w./-]*(python3|bash|sh|exec|sudo|env|\$|time)$|[A-Z_]+=|-\w$|\$$", y) for y in w[:i])):
+                    yield b, w[i + 1:]
+                    break
+
+
+def check(root):
+    t, out = Tree(root), []
+    add = lambda f, kind, what: out.append((f, kind, what))
+    alldoc = "\n".join(read(root, f) for f in t.docs)
+    for f in t.docs:
+        s = read(root, f)
+        blocks = [m[3] for m in FENCE.finditer(s)]
+        prose = FENCE.sub("", s)
+        spans = SPAN.findall(prose)
+        plain = SPAN.sub("", prose)
+        for a, b in LINK.findall(plain):
+            p = (a or b).split("#")[0]
+            if p and not re.match(r"[a-z]+:", p) and os.path.normpath(os.path.join(os.path.dirname(f), p)) not in t.set | {"."}:
+                add(f, "link", a or b)
+        for x in spans + [w for b in blocks for w in b.split()]:
+            for p in re.findall(r"(?<![\w./~$\"-])(?:tools|crates|docs|agent|examples)/[\w./-]*\w", x):
+                here = os.path.normpath(os.path.join(os.path.dirname(f), p))
+                if p not in t.set and here not in t.set and not re.search(r"/(target|build|scratch)(/|$)", p) and not re.search(re.escape(p) + r"[<*{]", x):
+                    add(f, "path", p)
+        for c in sorted(set(re.findall(r"(?<![\w/.-])runkit-[a-z][a-z-]*[a-z](?![\w.*<{-])", " ".join(spans + blocks)))):
+            if c not in t.cmd and c not in t.all:
+                add(f, "command", c)
+        for code in blocks + spans:
+            for c, w in commands_in(code, t.cmd):
+                if c in WORDS and w and re.match(r"[a-z][a-z-]+$", w[0]) and not re.search(r"[\"'|({, ]%s[\"'|)}, ]" % re.escape(w[0]), t.source_of(c)):
+                    add(f, "subcommand", "%s %s" % (c, w[0]))
+                for o in {o for x in w for o in OPT.findall(x)}:
+                    if o not in t.options(c):
+                        add(f, "option", "%s %s" % (c, o))
+        for n in sorted(set(SETTING.findall("\n".join(spans + blocks)))):
+            key = n.split("_", 1)[1]
+            # a table key may be set from the environment: MPK_RUNKIT_JOBS_MAX_S is [jobs] max_s
+            parts = key.lower().split("_")
+            if n not in t.names and key not in t.names and not any("_".join(parts[i:]) in t.names for i in range(0, min(3, len(parts)))):
+                add(f, "setting", n)
+        for a, b in sorted(set(TABLE.findall(s))):
+            if b not in t.names:
+                add(f, "setting", "[%s] %s" % (a, b))
+    for f in t.src:
+        m = re.match(r"tools/runkit/bin/([\w-]+)$", f)
+        if m and not re.search(r"\b%s\b" % re.escape(m[1]), alldoc):
+            add(f, "unnamed", m[1])
+    mcp = "agent/mcp/metalportkit_mcp.py"
+    if mcp in t.src:
+        have = set(re.findall(r'^    "([a-z_]+)": \(\1,', t.src[mcp], re.M))
+        page = read(root, "agent/mcp/README.md")
+        for n in sorted(have):
+            if "`%s`" % n not in page:
+                add(mcp, "unnamed", n)
+    out += versions(t)
+    return t, sorted(set(out))
+
+
+def versions(t):
+    out = []
+    m = re.search(r'\[workspace\.package\][^\[]*?^version = "([^"]+)"', t.src.get("Cargo.toml", ""), re.S | re.M)
+    if not m:
+        return [("Cargo.toml", "version", "no [workspace.package] version")]
+    v = m[1]
+    for f, s in t.src.items():
+        found = []
+        if f.startswith("crates/") and f.endswith("Cargo.toml"):
+            found = re.findall(r'path = "[^"]+", version = "([^"]+)"', s)
+        elif f.endswith("pyproject.toml"):
+            found = re.findall(r'^version = "([^"]+)"', s, re.M)
+        elif f.startswith(("tools/", "agent/")) and "/test" not in f:
+            found = re.findall(r'^(?:VERSION|__version__) = "(\d+\.\d+\.\d+)"|^SERVER = .*"version": "([^"]+)"|\bversion="[\w-]+ (\d+\.\d+\.\d+)"', s, re.M)
+            found = ["".join(x) for x in found] or (["none"] if f in ("tools/metalportkit/bin/metalportkit", "agent/mcp/metalportkit_mcp.py") else [])
+        out += [(f, "version", "%s, Cargo.toml says %s" % (x, v)) for x in found if x != v]
+    if "Cargo.lock" in t.files:
+        for n, x in re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"\n(?!source)', read(t.root, "Cargo.lock")):
+            if x != v:
+                out.append(("Cargo.lock", "version", "%s %s, Cargo.toml says %s" % (n, x, v)))
+    log = re.findall(r"^## (\d+\.\d+\.\d+)", read(t.root, "CHANGELOG.md"), re.M) if "CHANGELOG.md" in t.files else []
+    if log[:1] != [v]:
+        out.append(("CHANGELOG.md", "version", "first section %s, Cargo.toml says %s" % (log[:1] or "none", v)))
+    return out
+
+
+def selftest():
+    import shutil
+    here = os.path.dirname(os.path.realpath(__file__))
+    d = os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.join(here, "..", "..", "target", "mpk-test"), "doc-check-%d" % os.getpid())
+    good = {"Cargo.toml": '[workspace.package]\nversion = "1.2.3"\n', "CHANGELOG.md": "# Changelog\n\n## Unreleased\n\n## 1.2.3\n",
+            "tools/runkit/bin/runkit": 'import runkit_x\nif cmd == "start": pass\n', "tools/runkit/lib/runkit_x.py": 'o = "--class"; e = "MPK_RUNKIT_HOME"; k = "max_s"\n',
+            "tools/runkit/bin/runkit-a": 'o = "--one"\n', "tools/metalportkit/bin/metalportkit": 'VERSION = "1.2.3"\n',
+            "README.md": "[a](docs/a.md) `tools/runkit/bin` `runkit-a --one` `MPK_RUNKIT_HOME` `[jobs] max_s`\n```sh\nrunkit start --class x -- foo --bar   # not --ours\n```\n",
+            "docs/a.md": "ok\n"}
+    faults = {"link": "[b](docs/none.md)", "path": "`tools/runkit/none.py`", "command": "`runkit-none`", "subcommand": "`runkit nothing`",
+              "option": "`runkit-a --class`", "setting": "`MPK_RUNKIT_NONE_SUCH` `[jobs] none_s`"}
+    bad = 0
+
+    def run(change):
+        shutil.rmtree(d, ignore_errors=True)
+        for f, s in {**good, **change}.items():
+            os.makedirs(os.path.dirname(os.path.join(d, f)) or d, exist_ok=True)
+            with open(os.path.join(d, f), "w") as h:
+                h.write(s)
+        subprocess.run(["git", "init", "-q", d], check=True)
+        subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+        return [k for _, k, _ in check(d)[1]]
+    try:
+        cases = [("clean", {}, [])] + [(k, {"README.md": good["README.md"] + "\n" + s + "\n"}, [k] * (1 + (k == "setting"))) for k, s in faults.items()]
+        cases += [("version", {"tools/metalportkit/bin/metalportkit": 'VERSION = "1.2.2"\n'}, ["version"]), ("changelog", {"CHANGELOG.md": "## 1.2.2\n"}, ["version"]),
+                  ("unnamed", {"tools/runkit/bin/runkit-b": "x\n"}, ["unnamed"])]
+        for name, change, want in cases:
+            got = run(change)
+            if got != want:
+                bad += 1
+                print("FAIL %s: want %s, got %s" % (name, want, got))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("doc-check selftest: %s" % ("FAILED" if bad else "ok, %d cases" % len(cases)))
+    return 1 if bad else 0
+
+
+def main(a):
+    if a[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if a == ["--selftest"]:
+        return selftest()
+    root = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..")
+    js = "--json" in a
+    a = [x for x in a if x != "--json"]
+    if a[:1] == ["--root"] and len(a) == 2:
+        root = a[1]
+    elif a:
+        sys.stderr.write("doc-check: unknown argument %s (try --help)\n" % a[0])
+        return 2
+    t, out = check(os.path.realpath(root))
+    if js:
+        print(json.dumps({"format": "mpk.doc-check", "version": 1, "files": len(t.docs), "findings": [dict(zip(("file", "kind", "what"), x)) for x in out]}))
+    else:
+        for x in out:
+            print("%s: %s: %s" % x)
+        print("DOC-CHECK verdict=%s findings=%d files=%d" % ("FAIL" if out else "PASS", len(out), len(t.docs)))
+    return 1 if out else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

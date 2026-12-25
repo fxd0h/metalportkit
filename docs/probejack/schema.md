@@ -1,6 +1,7 @@
 # Record schema
 
-probejack writes ordinary ringtrace records (32 bytes: `ts, id, ring, weight, a, b`). `probejack::schema::decode_record(id, a, b)` decodes them.
+probejack writes ordinary ringtrace records (32 bytes: `ts, id, ring, weight, a, b`). `probejack::schema::decode_record(id, a, b)` decodes the ids 0x0002 and 0x0200-0x0205 and
+passes application events (`>= 0x1000`) through; for the rest it returns `None`: names go to `schema::NameAsm`, hazard events to `runkit-hazards probejack`.
 
 | id | name | a | b |
 |---|---|---|---|

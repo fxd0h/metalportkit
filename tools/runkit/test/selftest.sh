@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=635
+  DECLARED=638
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -51,6 +51,7 @@ suite() { # suite NAME COMMAND...: another suite as one check; when it fails, it
 
 # ---------------------------------------------------------------- one home for all commands, with nothing set (an empty HOME)
 if want heavyhome; then
+  for t in runkit-ssh runkit-heavy-wait runkit-sharedbuild; do "$ROOT/bin/$t" --help 2>/dev/null | grep -q "^$t"; ok "help: $t --help prints its text" $?; done
   bare() { env -u MPK_RUNKIT_HOME -u MPK_RUNKIT_HOME_AUTO -u MPK_HOME -u MPK_RUNKIT_CONFIG -u MPK_CONFIG HOME="$1" MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_HEAVY_WAIT_MAX=2 "${@:2}"; }
   hold() { python3 -c 'import fcntl, sys, time
 f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[1] + ".up", "w"); time.sleep(20)' "$1" & holder=$!
@@ -182,13 +183,13 @@ if want config; then
   done
   printf '[heavy]\nlock = "/x/explicit"\n' > "$T/cfg/rk.toml"
   v=$(env -u MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_CONFIG=$T/cfg/rk.toml MPK_CONFIG=$T/cfg/metalportkit.toml python3 "$ROOT/lib/runkit_config.py" heavy lock dflt); eq "config: MPK_RUNKIT_CONFIG is the one file when set" "$v" "/x/explicit"
-  printf '[runkit.heavy]\nlock = {a = 1}\n' > "$T/cfg/bad.toml"
+  printf '[runkit.heavy]\nlock = """x"""\n' > "$T/cfg/bad.toml"
   # the subset parser (used on Python < 3.11 without tomli) names the construct it cannot read: checked directly, so the count is the same on every machine
   python3 -c "import sys; sys.path.insert(0, '$ROOT/../lib'); import mpk_config as c
 try:
     c.parse_toml_subset(open('$T/cfg/bad.toml').read()); sys.exit(1)
 except c.TomlSubsetError as e:
-    sys.exit(0 if 'inline tables need Python >= 3.11' in str(e) else 1)"; ok "config: the subset parser names the construct it cannot read (Python < 3.11 path)" $?
+    sys.exit(0 if 'multi-line strings need Python >= 3.11' in str(e) else 1)"; ok "config: the subset parser names the construct it cannot read (Python < 3.11 path)" $?
 fi
 
 # ---------------------------------------------------------------- budget gate (PASS / FAIL / VOID)

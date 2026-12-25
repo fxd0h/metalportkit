@@ -21,6 +21,9 @@ else
   skip "ringtrace-read check" "numpy not installed (pip install numpy)"
 fi
 python3 "$here/framediff/bin/framediff" --help >/dev/null || { echo "FAIL framediff --help (must work without numpy)"; exit 1; }
+suite "doc-check selftest" "$here/doc-check/doc-check" --selftest
+# names in the documents (commands, options, settings, paths, links) and the version, against the source
+[ ! -d "$here/../.git" ] && [ ! -f "$here/../.git" ] || suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
 python3 "$here/revfacts/bin/revfacts" --help >/dev/null || { echo "FAIL revfacts --help"; exit 1; }
 python3 -c "import sys; sys.path.insert(0, '$here/lib'); import mpk_config, mpk_digest, mpk_exit; assert mpk_digest.digest128(b'abc') == '3393659aa7a09c205fb9cc9b7cc3f805'" || { echo "FAIL shared python modules"; exit 1; }
 suite "framediff tests without numpy" python3 "$here/framediff/tests/test_nonumpy.py"

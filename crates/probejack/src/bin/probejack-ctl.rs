@@ -1,6 +1,6 @@
 //! probejack-ctl: attach to a running program's control block and read or change its level, no relink.
 //!   probejack-ctl NAME status
-//!   probejack-ctl NAME set all|off|events,frames,digests,counters
+//!   probejack-ctl NAME set all|off|events,frames,digests,counters,hazards
 use probejack::{parse_level, Ctl, CtlWord};
 
 fn main() {
@@ -10,11 +10,11 @@ fn main() {
         return;
     }
     if a.first().is_some_and(|x| x == "-h" || x == "--help") {
-        println!("usage: probejack-ctl NAME status | NAME set all|off|events,frames,digests,counters");
+        println!("usage: probejack-ctl NAME status | NAME set all|off|events,frames,digests,counters,hazards");
         return;
     }
     if a.len() < 2 || !matches!(a[1].as_str(), "status" | "set") || (a[1] == "set" && a.len() != 3) {
-        eprintln!("usage: probejack-ctl NAME status | NAME set all|off|events,frames,digests,counters");
+        eprintln!("usage: probejack-ctl NAME status | NAME set all|off|events,frames,digests,counters,hazards");
         std::process::exit(2);
     }
     let c = match Ctl::open(&a[0], false) {

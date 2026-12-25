@@ -19,14 +19,14 @@ dependencies = [
 
 [[package]]
 name = "cachekey"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "mpk-base",
 ]
 
 [[package]]
 name = "cachekey-tools"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "cachekey",
  "mpk-base",
@@ -68,7 +68,7 @@ checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "framediff"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "mpk-base",
  "probejack",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "framediff-metal"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "block2",
  "framediff",
@@ -99,11 +99,11 @@ dependencies = [
 
 [[package]]
 name = "inputtape"
-version = "0.1.0"
+version = "0.4.0"
 
 [[package]]
 name = "inputtape-macos"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "inputtape",
  "objc2",
@@ -129,7 +129,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "metalbits"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "block2",
  "libc",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "mpk-base"
-version = "0.1.0"
+version = "0.4.0"
 
 [[package]]
 name = "objc2"
@@ -229,7 +229,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "probejack"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "mpk-base",
@@ -244,11 +244,11 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rdna2-decode"
-version = "0.1.0"
+version = "0.4.0"
 
 [[package]]
 name = "rdna2-oracle"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "mpk-base",
  "rdna2-decode",
@@ -256,14 +256,14 @@ dependencies = [
 
 [[package]]
 name = "ringtrace"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ringtrace-tools"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "ringtrace",
@@ -278,7 +278,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "siltune"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
