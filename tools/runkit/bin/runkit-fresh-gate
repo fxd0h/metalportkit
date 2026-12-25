@@ -29,6 +29,14 @@ Checks, each logged as one line; any refusal exits 78 and prints why; stdout end
              PATH may hold {K} too. A changed tracked file in DIR is refused (the commit does not describe it) unless --commit is given.
   MEDIA      With --media PATH (repeatable), and then also for --bin and --cache (always with [gate] media = true): a file on a disk that can go away is reported (warning);
              --media-refuse makes it a refusal. A volume that is not mounted is always refused.
+  MADE       With --made FILE (repeatable) and --since TIME|STAMPFILE (epoch seconds, or a file whose mtime is the start of the
+             run): every FILE must be there, hold something and have an mtime that is not before the start. No --since = refused.
+             It reads the file's time, not who wrote it: a copy that keeps the old time is refused, a copy made after the start passes.
+  INSIDE     With --inside DIR --not-from OLDDIR (repeatable): DIR was copied from OLDDIR and must not point back. Refused: a symbolic
+             link in DIR that leads into OLDDIR, a text file in DIR that holds OLDDIR's absolute path (named with its line; /a/b1 does
+             not match /a/b15). Files over --inside-max BYTES (default 65536) and files with a NUL byte are not read; --inside-skip GLOB
+             (repeatable; path inside DIR or name, folders too) leaves out logs or env files. Links are never followed. Also refused:
+             no --not-from, DIR inside OLDDIR, a file or folder that cannot be read, nothing read at all.
   EXTRA      [gate] extra_check = "COMMAND": run with the binaries as arguments and NAME=VALUE lines in $FRESH_VARS;
              a non-zero exit (or a command that cannot start) refuses; its first stdout line is the message.
 
@@ -36,11 +44,14 @@ Checks, each logged as one line; any refusal exits 78 and prints why; stdout end
   runkit-fresh-gate --bin B [--bin B2] [--cache D] [--env "K=V .."] [--config F] [--section S] [--probe] [--probe-ok A,B]
                     [--manifest M]
   runkit-fresh-gate --artefacts FILE --tree DIR [--commit C] [--set K=V]... [--media PATH]...
+  runkit-fresh-gate --made FILE [--made FILE2]... --since TIME|STAMPFILE
+  runkit-fresh-gate --inside DIR --not-from OLDDIR [--not-from OLD2]... [--inside-skip GLOB]... [--inside-max BYTES]
   runkit-fresh-gate --identity FILE [--cache D] [--probe] [--probe-ok A,B]
   runkit-fresh-gate --register BIN COMMIT                 record which commit a binary was built from
   runkit-fresh-gate --queue-file F [--dry] ...            one gate run per row of a TSV table (columns: [gate] queue_cols)
   runkit-fresh-gate --grant CHECK --job GLOB --reason TEXT [--bin-glob G] [--ttl S] [--uses N]
-                    write a ONE-TIME override token (CHECK = BINARY|LIST|CACHE|VARIABLES|WRAP|MANIFEST|ARTEFACTS|MEDIA|EXTRA|ALL) to
+                    write a ONE-TIME override token (CHECK = BINARY|LIST|CACHE|VARIABLES|WRAP|MANIFEST|ARTEFACTS|MEDIA|MADE|INSIDE|
+                    EXTRA|ALL) to
                     $MPK_RUNKIT_HOME/overrides/. The first gate run with a matching refusal spends it (moved to used/,
                     logged as OVERRIDE with id and reason). This is the ONLY way to lift a refusal.
   --dry       REPORT ONLY: prints what would be refused (WOULD-REFUSE), spends no token, exits 0. Never a launch decision.
@@ -55,7 +66,7 @@ path; a `runkit.switches 2` registry also refuses CONFLICT and FORBIDDEN rows), 
 play), off_values, measure_ok, queue_cols ("job,section,bin,env" column numbers, default 0,1,5,6), extra_check,
 manifest_required, behind_n (info line when the binary is more than N commits behind head_ref, default 20);
 [cache] see runkit-cache."""
-import fnmatch, hashlib, os, re, shlex, subprocess, sys, time
+import fnmatch, hashlib, os, re, shlex, stat, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
@@ -85,7 +96,7 @@ MEASURE_OK = {x for x in str(cfg.get("gate", "measure_ok", "")).replace(" ", "")
 EXTRA = cfg.get("gate", "extra_check", "")
 MANIFEST_REQUIRED = str(cfg.get("gate", "manifest_required", "false")).lower() in ("1", "true", "yes", "on")
 HEX = re.compile(r"(?:^|[-_/.])([0-9a-f]{7,40})(?=[-_/.]|$)")
-CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "ARTEFACTS", "MEDIA", "EXTRA", "ALL")
+CHECKS = ("BINARY", "LIST", "CACHE", "VARIABLES", "WRAP", "MANIFEST", "ARTEFACTS", "MEDIA", "MADE", "INSIDE", "EXTRA", "ALL")
 
 def git(*a):
     return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
@@ -425,6 +436,107 @@ def check_media(g, paths, refuse):
         else:
             g.log("MEDIA", "WARN", "%s is on %s, %s: when the disk goes away the run dies and looks like a crash" % (p, m["volume"] or "?", m["why"] or m["state"]))
 
+def when(t):
+    return "%s.%03d (%.3f)" % (time.strftime("%F %T", time.localtime(t)), int(t * 1000) % 1000, t)
+
+def check_made(g, files, since):
+    if not files:
+        g.refuse("MADE", "--since but no --made FILE: nothing was checked"); return
+    if not since:
+        g.refuse("MADE", "no --since: nothing to prove that this run made %s" % ", ".join(files)); return
+    try:
+        start = float(since) if re.fullmatch(r"\d+(\.\d+)?", since) else os.stat(since).st_mtime
+    except OSError as e:
+        g.refuse("MADE", "--since %s is no time in epoch seconds and no stamp file (%s)" % (since, e.strerror or e)); return
+    for f in files:
+        try:
+            st = os.stat(f)
+        except OSError as e:
+            g.refuse("MADE", "NOT MADE: %s is missing (%s); the run started %s" % (f, e.strerror or e, when(start))); continue
+        if not stat.S_ISREG(st.st_mode):
+            g.refuse("MADE", "NOT MADE: %s is not a file" % f)
+        elif not st.st_size:
+            g.refuse("MADE", "NOT MADE: %s is empty; it is from %s, the run started %s" % (f, when(st.st_mtime), when(start)))
+        elif st.st_mtime < start:
+            g.refuse("MADE", "NOT MADE by this run: %s is from %s, the run started %s" % (f, when(st.st_mtime), when(start)))
+        else:
+            g.log("MADE", "ok", "%s is from %s, the run started %s" % (f, when(st.st_mtime), when(start)))
+
+def path_refs(data, folder):
+    """-> (start, end) of every place where `data` names `folder` or something below it, not a longer name (/a/b1 is not in /a/b15)."""
+    i = data.find(folder)
+    while i >= 0:
+        end = i + len(folder)
+        nxt, after = data[end:end + 1], data[end + 1:end + 2]
+        longer = nxt.isalnum() or (nxt != b"" and (nxt in b"_-~+@%#" or nxt[0] >= 128))
+        if nxt == b".":      # "/a/b1.old" is another folder, the full stop of "... from /a/b1." is not part of a name
+            longer = after != b"" and not after.isspace() and after not in b"\"')"
+        if not longer:
+            yield i, end
+        i = data.find(folder, i + 1)
+
+def check_inside(g, top, olds, skips, limit):
+    if not top:
+        g.refuse("INSIDE", "%s but no --inside DIR: nothing was checked" % ("--not-from" if olds else "--inside-skip/--inside-max")); return
+    if not olds or not all(olds):
+        g.refuse("INSIDE", "no --not-from OLDDIR: nothing says which folder %s must not point to" % top); return
+    if not os.path.isdir(top):
+        g.refuse("INSIDE", "%s is not a folder" % top); return
+    spellings = lambda d: {os.path.abspath(d), os.path.realpath(d)}
+    within = lambda p, d: p == d or p.startswith(d.rstrip(os.sep) + os.sep)
+    mine = spellings(top)
+    theirs = sorted(set().union(*[spellings(o) for o in olds]))
+    for o in theirs:
+        if any(within(m, o) for m in mine):
+            g.refuse("INSIDE", "%s is inside %s: its own paths cannot be told from the old ones" % (top, o)); return
+    n = dict.fromkeys(("links", "text", "binary", "big", "skipped"), 0)
+    bad = []
+    def unreadable(path, e):
+        bad.append("cannot read %s (%s): it cannot be checked" % (path, e.strerror or e))
+    skipped = lambda p: any(fnmatch.fnmatch(os.path.relpath(p, top), s) or fnmatch.fnmatch(os.path.basename(p), s) for s in skips)
+    for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: unreadable(e.filename, e)):
+        dirs.sort()
+        links = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        dirs[:] = [d for d in dirs if d not in links and not skipped(os.path.join(root, d))]
+        for name in sorted(files + links):
+            p = os.path.join(root, name)
+            if skipped(p):
+                n["skipped"] += 1; continue
+            try:
+                st = os.lstat(p)
+                if stat.S_ISLNK(st.st_mode):
+                    n["links"] += 1
+                    to = os.readlink(p)
+                    ends = (os.path.normpath(os.path.join(os.path.realpath(root), to)), os.path.realpath(p))
+                    hit = [o for o in theirs if any(within(e, o) for e in ends)]
+                    if hit:
+                        bad.append("%s is a link into %s (-> %s)" % (p, hit[0], to))
+                elif not stat.S_ISREG(st.st_mode):
+                    continue
+                elif st.st_size > limit:
+                    n["big"] += 1
+                else:
+                    with open(p, "rb") as f:
+                        data = f.read()
+                    if b"\0" in data:
+                        n["binary"] += 1; continue
+                    n["text"] += 1
+                    own = [r for m in mine for r in path_refs(data, os.fsencode(m))]   # "/a/b1 copy" begins like "/a/b1"
+                    hits = [(i, o) for o in theirs for i, end in path_refs(data, os.fsencode(o))
+                            if not any(a <= i and end <= b for a, b in own)]
+                    if hits:
+                        i, o = min(hits)
+                        bad.append("%s line %d holds %s" % (p, data.count(b"\n", 0, i) + 1, o))
+            except OSError as e:
+                unreadable(p, e)
+    for b in bad:
+        g.refuse("INSIDE", "STILL POINTS AT THE OLD FOLDER: %s" % b if not b.startswith("cannot read") else b)
+    seen = "%d links, %d text files; not read: %d binary, %d over %d bytes, %d skipped" % (n["links"], n["text"], n["binary"], n["big"], limit, n["skipped"])
+    if not n["links"] + n["text"] and not bad:
+        g.refuse("INSIDE", "nothing in %s was checked (%s)" % (top, seen))
+    elif not bad:
+        g.log("INSIDE", "ok", "%s does not point at %s: %s" % (top, ", ".join(olds), seen))
+
 def extra_check(g, bins, pairs):
     if not EXTRA:
         return
@@ -494,6 +606,7 @@ def main(argv):
     idents, logs, qfiles, manifests = [], [], [], []
     dry = no_cache = no_env = wrap = inner_noenv = media_refuse = False
     lists, tree, commit, sets, media = [], None, None, {}, []
+    made, since, inside, olds, skips, limit = [], None, None, [], [], None
     kind = os.environ.get("MPK_RUNKIT_JOB_KIND", "")
     cmd = []
     i = 0
@@ -519,6 +632,12 @@ def main(argv):
         elif a == "--set" and "=" in nxt: sets.update([nxt.split("=", 1)]); i += 1
         elif a == "--media": media.append(nxt); i += 1
         elif a == "--media-refuse": media_refuse = True
+        elif a == "--made": made.append(nxt); i += 1
+        elif a == "--since": since = nxt; i += 1
+        elif a == "--inside": inside = nxt; i += 1
+        elif a == "--not-from": olds.append(nxt); i += 1
+        elif a == "--inside-skip": skips.append(nxt); i += 1
+        elif a == "--inside-max" and re.fullmatch(r"[1-9]\d*", nxt): limit = int(nxt); i += 1
         elif a == "--measure-ok": probe_ok |= MEASURE_OK
         elif a == "--probe-ok": probe_ok |= {x for x in nxt.split(",") if x}; i += 1
         elif a == "--probe": probe = True
@@ -533,12 +652,17 @@ def main(argv):
     if kind not in ("", "run", "tool"):
         print("runkit-fresh-gate: --kind run|tool", file=sys.stderr); return 2
     g = Gate(job, dry, logs)
+    want_made = bool(made) or since is not None
+    want_inside = inside is not None or bool(olds or skips) or limit is not None
     if dry:
         g.log("ALL", "info", "DRY: report only; nothing is decided, no token is spent")
     for var in ("MPK_RUNKIT_FRESH_GATE", "MPK_RUNKIT_ALLOW_STALE"):
         if os.environ.get(var):
             g.log("ALL", "IGNORED", "%s=%s is retired: overrides are one-time tokens (runkit-fresh-gate --grant)" % (var, os.environ[var]))
     if qfiles:
+        for check, wanted in (("MADE", want_made), ("INSIDE", want_inside)):
+            if wanted:
+                g.refuse(check, "not checked with --queue-file: run it in a gate run of its own")
         cols = [int(x) for x in str(cfg.get("gate", "queue_cols", "0,1,5,6")).split(",")]
         rc_all, rows_seen = 0, 0
         for qf in qfiles:
@@ -613,6 +737,10 @@ def main(argv):
         check_artefacts(g, f, tree, commit, sets)
     if media or media_refuse or cfg.get("gate", "media", None):
         check_media(g, list(dict.fromkeys(media + bins + ([cache] if cache else []))), media_refuse)
+    if want_made:
+        check_made(g, made, since)
+    if want_inside:
+        check_inside(g, inside, olds, skips, limit or 65536)
     names = []
     if not no_env:
         for e in envs:
@@ -629,7 +757,7 @@ def main(argv):
             check_vars(g, names, probe, probe_ok)
     if names or bins:
         extra_check(g, bins, names)
-    if not (lists or media or bins or idents or names or wrap or envs or confs):
+    if not (want_made or want_inside or lists or media or bins or idents or names or wrap or envs or confs):
         g.refuse("ALL", "nothing to check (no --bin, --identity, --env, --config or --wrap): a gate that checked nothing proves nothing")
     return summary(g)
 
