@@ -339,7 +339,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="framediff", description="Compare GPU output between runs.",
                                  epilog="exit codes: 0 same / within tolerance, 1 different, 2 usage, 3 unreadable run or unknown "
                                         "framediff.json version, 4 missing optional dependency (numpy) or runkit tool")
-    ap.add_argument("--version", action="version", version="framediff 0.1.0")
+    ap.add_argument("--version", action="version", version="framediff 0.4.0")
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = lambda p: p.add_argument("--grid", type=grid_arg, default=(8, 8), help="signature grid ROWSxCOLS (default 8x8)")
 

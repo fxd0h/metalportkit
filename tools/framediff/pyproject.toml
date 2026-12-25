@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "framediff"
-version = "0.1.0"
+version = "0.4.0"
 description = "Compare GPU output between runs: render targets, buffer range digests, per-pass GPU times and shader-oracle verdicts, read from an open on-disk format. Heatmaps, picture sanity checks, scene matching, a content-addressed store."
 readme = "../../crates/framediff/README.md"
 requires-python = ">=3.9"

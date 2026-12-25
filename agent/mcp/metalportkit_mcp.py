@@ -15,7 +15,7 @@ Environment:
 Nothing here names a project; project-specific names live in the config files of the commands it calls."""
 import json, os, re, shlex, subprocess, sys, time
 
-SERVER = {"name": "metalportkit", "version": "0.2.0"}
+SERVER = {"name": "metalportkit", "version": "0.4.0"}
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")   # `initialize` revisions
 MODERN = "2026-07-28"                                              # per-request metadata, `server/discover`
 MAX_DATA = 7000          # characters of `data`; the rest goes to a file and the result says where
