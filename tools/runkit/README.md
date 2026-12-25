@@ -20,7 +20,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 | `runkit-budget-gate` | Is every scene inside a frame-time budget: PASS, FAIL or VOID per scene. |
 | `runkit-sharedbuild` | Several agents build from one base commit with shared build state: the sources are synced inside the lock, so only what differs is rebuilt. macOS (`lockf`). `--selftest`. |
 | `runkit-heavy-wait` | Block until no heavy job holds the lock. Call it before a measured run. |
-| `runkit-fresh-gate` | Refuse to run when the binary lacks a required fix, a built file is not what its source says (`--artefacts`), the cache belongs to another key, or an environment variable is unknown or dead. Exit 78. |
+| `runkit-fresh-gate` | Refuse to run when the binary lacks a required fix, a built file is not what its source says (`--artefacts`), an output is older than the run (`--made`), a copied folder points at its original (`--inside`), the cache belongs to another key, or an environment variable is unknown or dead. Exit 78. |
 | `runkit-parity` | Compare the effective-config line of two builds; allowlist with reasons; logged waiver. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-gpusane` | Runaway command-buffer list and indirect-dispatch argument sanity. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-stackcheck` | Check that host-to-guest calls start below live guest frames. See [lessons](../../docs/runkit/lessons.md). |
@@ -113,6 +113,8 @@ Fail closed: what the gate cannot prove is refused (exit 78), and every check is
   re-hash equal here (see `labfarm build --artefact`).
 - Artefacts and media: `--artefacts FILE --tree DIR` checks that every built file is the version its source names, `--media PATH` warns of a
   disk that can go away. Both are in [guards](docs/guards.md).
+- Outputs and copies: `--made FILE --since START` refuses a file that the run did not make, `--inside DIR --not-from OLDDIR` a copy that still
+  points at the folder it came from ([guards](docs/guards.md)).
 - Extra: `extra_check` refuses on a non-zero exit, and when it cannot start.
 
 Overrides: only a one-time token file. `runkit-fresh-gate --grant CHECK --job GLOB --reason TEXT [--bin-glob G]

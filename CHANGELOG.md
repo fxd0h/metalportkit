@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-fresh-gate --made FILE --since TIME|STAMPFILE`: an output that is missing, empty or older than the start of the run is refused.
+- `runkit-fresh-gate --inside DIR --not-from OLDDIR`: a copied folder with a link into, or a text file naming, the folder it was copied from is refused.
+
 ## 0.4.0 (unreleased)
 
 Everything since 0.3.0 (18 Dec 2026). First what may break, then what is new, then what was mended.

@@ -50,6 +50,23 @@ host	{out}/app	text:commit=([0-9a-f]{7})	{commit7}	a binary of another commit
 Each row: name, file, how its version is read, what the source says it must be, what goes wrong otherwise. A difference, a missing file,
 an empty list and a source with changed files are refused (exit 78).
 
+## The output is the one this run made, and a copy stands on its own
+
+```sh
+touch run.start; ./run.sh
+runkit-fresh-gate --made out/result.tsv --since run.start                 # before anyone reads or hashes the result
+runkit-fresh-gate --inside new-copy --not-from old-copy --inside-skip '*.log'   # before the copy is used
+```
+
+An installation folder was copied to make a new one. A one-line pointer file in the copy still held the absolute path of the old one, so the
+run wrote its outputs there and ended with exit code 0. A stale file of the expected name lay in the new folder, was judged, and gave a wrong
+verdict. `--artefacts` does not see this: it reads what a file says.
+
+- `--made` wants the file there, not empty and not older than `--since` (epoch seconds, or a stamp file written at the start). Without
+  `--since` it refuses. It reads the modification time, not who wrote the file.
+- `--inside` wants no symbolic link into the old folder and no small text file that holds its absolute path as written (`~`, `$HOME` and
+  URL escapes are not expanded). Links are not followed. Files over `--inside-max` (65536 bytes) and binary files are not read.
+
 ## Reservations that are not used
 
 A declared or guessed reservation is what other jobs wait behind. `runkit jobs` says `HOLDS n MB IT HAS NOT USED`. After `[sched] give_back_s`

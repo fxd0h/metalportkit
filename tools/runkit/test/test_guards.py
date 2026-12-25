@@ -214,6 +214,161 @@ class Artefacts(unittest.TestCase):
         self.assertEqual(self.gate(5, None, "--commit", self.commit)[0], 0)
 
 
+class Made(unittest.TestCase):
+    """An output file the named run did not make: an old one of the same name lies where it was expected."""
+    START = 1700000000
+
+    def made(self, name, content="7\n", at=START + 5):
+        p = write("made %s/%s" % (self._testMethodName, name), content)       # a space in the name
+        os.utime(p, (at, at))
+        return p
+
+    def gate(self, *args):
+        rc, out, err = sh([PY, B("runkit-fresh-gate")] + list(args), home("made"))
+        return rc, out + err
+
+    def refused(self, rx, *args):
+        rc, out = self.gate(*args)
+        self.assertEqual(rc, 78, out)
+        self.assertRegex(out, rx)
+
+    def test_old_file(self):
+        self.refused(r"check=MADE REFUSE NOT MADE by this run: .*old\.txt is from 2023-.* \(1699999999\.000\).*started 2023-.* \(1700000000\.000\)",
+                     "--made", self.made("old.txt", at=self.START - 1), "--since", str(self.START))
+
+    def test_missing_empty_folder(self):
+        self.refused(r"MADE REFUSE .*missing", "--made", path("made-nowhere", "r.txt"), "--since", str(self.START))
+        self.refused(r"MADE REFUSE .*empty", "--made", self.made("e.txt", ""), "--since", str(self.START))
+        self.refused(r"MADE REFUSE .*not a file", "--made", os.path.dirname(self.made("d.txt")), "--since", str(self.START))
+
+    def test_nothing_to_prove_it_with(self):
+        f = self.made("r.txt")
+        self.refused(r"MADE REFUSE .*no --since", "--made", f)
+        self.refused(r"MADE REFUSE .*--since", "--made", f, "--since", path("no-such-stamp"))
+        self.refused(r"MADE REFUSE .*no --made", "--since", str(self.START), "--env", "X=1")
+
+    def test_one_of_two(self):
+        self.refused(r"refusals=1 ", "--made", self.made("new.txt"), "--made", self.made("old.txt", at=self.START - 9), "--since", str(self.START))
+
+    def test_clean(self):
+        stamp = self.made("start stamp", "", at=self.START)
+        for since in (str(self.START), stamp):
+            rc, out = self.gate("--made", self.made("a b.txt"), "--made", self.made("same.txt", at=self.START), "--since", since)
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("REFUSE", out)
+        self.refused(r"NOT MADE", "--made", self.made("old.txt", at=self.START - 1), "--since", stamp)
+
+
+class Inside(unittest.TestCase):
+    """A copied folder that still points at the folder it was copied from."""
+
+    def setUp(self):
+        base = path("in-%s" % self._testMethodName)
+        self.old, self.new = os.path.join(base, "b1"), os.path.join(base, "new install")
+        for d in (self.old, self.new):
+            os.makedirs(d, exist_ok=True)
+        self.put("run me.sh", "cd %s/data\n" % self.new)
+
+    def put(self, name, content, root=None):
+        p = os.path.join(root or self.new, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(content.encode() if isinstance(content, str) else content)
+        return p
+
+    def gate(self, *more, **kw):
+        args = ["--inside", kw.get("new", self.new), "--not-from", kw.get("old", self.old)]
+        rc, out, err = sh([PY, B("runkit-fresh-gate")] + args + list(more), home("inside"))
+        return rc, out + err
+
+    def refused(self, rx, *more, **kw):
+        rc, out = self.gate(*more, **kw)
+        self.assertEqual(rc, 78, out)
+        self.assertRegex(out, rx)
+
+    def clean(self, *more, **kw):
+        rc, out = self.gate(*more, **kw)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("REFUSE", out)
+        return out
+
+    def test_pointer_file(self):
+        p = self.put("sub dir/out.path", "# where\n%s/results\n" % self.old)
+        self.refused(r"check=INSIDE REFUSE .*sub dir/out\.path line 2 .*b1")
+        os.replace(p, p + ".log")
+        self.refused(r"out\.path\.log line 2")
+        self.clean("--inside-skip", "*.log")
+        self.clean("--inside-skip", "sub dir")
+
+    def test_ends_of_a_path(self):
+        for k, after in enumerate(("", "/x", "\n", '"', ":/bin", ". Then", " --fast")):
+            p = self.put("p%d" % k, "from " + self.old + after)
+            self.refused(r"p%d line 1" % k)
+            os.replace(p, path("moved-%d" % k))
+
+    def test_prefix_is_another_folder(self):
+        self.put("p", "".join("%s%s\n" % (self.old, x) for x in ("5", "5/data", "-2", "_x", ".bak/y")))
+        self.clean()
+
+    def test_own_path_begins_like_the_old_one(self):
+        old, new = self.old, self.old + " copy"
+        os.makedirs(new, exist_ok=True)
+        p = self.put("p", new + "/data\n", root=new)
+        self.clean(old=old, new=new)
+        with open(p, "a") as f:
+            f.write(old + "/data\n")
+        self.refused(r"p line 2", old=old, new=new)
+
+    def test_links(self):
+        target = self.put("f", "x", root=self.old)
+        for k, to in enumerate((target, os.path.relpath(target, self.new), self.old, os.path.join(self.old, "gone"))):
+            link = os.path.join(self.new, "a link %d" % k)
+            os.symlink(to, link)
+            self.refused(r"INSIDE REFUSE .*a link %d is a link into" % k)
+            os.replace(link, path("moved-link-%d" % k))
+        self.clean()
+
+    def test_links_are_not_followed(self):
+        away = path("away-%s" % self._testMethodName)
+        self.put("p", self.old + "\n", root=away)
+        os.symlink(away, os.path.join(self.new, "away"))
+        os.symlink(self.new, os.path.join(self.new, "self"))
+        os.symlink("run me.sh", os.path.join(self.new, "near"))
+        self.clean()
+
+    def test_binary_and_big(self):
+        self.put("bin", b"\0\1" + self.old.encode())
+        self.put("big", self.old + "\n" + "x" * 70000)
+        self.clean()
+        self.refused(r"big line 1", "--inside-max", "100000")
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root reads everything")
+    def test_unreadable(self):
+        p = self.put("locked", "x")
+        os.chmod(p, 0)
+        try:
+            self.refused(r"INSIDE REFUSE .*cannot read .*locked")
+        finally:
+            os.chmod(p, 0o600)
+
+    def test_closed(self):
+        rc, out, _ = sh([PY, B("runkit-fresh-gate"), "--inside", self.new], home("inside"))
+        self.assertEqual(rc, 78, out)
+        self.assertIn("no --not-from", out)
+        rc, out, _ = sh([PY, B("runkit-fresh-gate"), "--not-from", self.old], home("inside"))
+        self.assertEqual(rc, 78, out)
+        self.assertIn("no --inside", out)
+        self.refused(r"not a folder", new=path("no-such-folder"))
+        self.refused(r"is inside", old=os.path.dirname(self.new))
+        self.refused(r"is inside", old=self.new)
+        empty = path("empty-%s" % self._testMethodName)
+        os.makedirs(empty, exist_ok=True)
+        self.refused(r"nothing", new=empty)
+
+    def test_clean(self):
+        self.assertRegex(self.clean(), r"check=INSIDE ok .*1 text files")
+
+
 class Compare(unittest.TestCase):
     """5 and 4."""
 
