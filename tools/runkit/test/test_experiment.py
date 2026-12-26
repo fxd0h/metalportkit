@@ -1288,6 +1288,20 @@ class Series(unittest.TestCase):
         self.assertFalse(E.guard_effects(reg, [("APP_JOBS", "log:jobs=([0-9]+)")], tail, 8.0, 20.0)[0]["ok"])
         self.assertFalse(E.guard_effects(reg, [("APP_X", "log:never ([0-9]+)")], tail, 8.0, 20.0)[0]["ok"])
 
+    def test_old_logs_are_asked_which_switches_never_acted(self):
+        """The fault this is made from: a switch was on by default in 151 logs and never acted, and was believed to be in play."""
+        d = os.path.join(TEST, "series-acted")
+        p = adapter(d)
+        log = lambda n, hits: write(os.path.join(d, n), "".join("stats t=%.2f frame_ms=40 tris=4000000 world=%d turbo_hits=%d inert_hits=0 draws=1000\n" % (i * 0.1, i > 2, hits * i) for i in range(30)))
+        dead, live = log("dead.log", 0), log("live.log", 1)
+        run = lambda *x: subprocess.run([sys.executable, SWB, "acted", "--adapter", p] + list(x), capture_output=True, text=True, timeout=60)
+        r = run("APP_TURBO=1", dead, dead)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NEVER-ACTED APP_TURBO: on, and its counter stood at 0 in all 2 logs", r.stdout)
+        r = run("APP_TURBO=1", dead, live)          # once is enough: it acts
+        self.assertNotIn("NEVER-ACTED APP_TURBO", r.stdout)
+        self.assertEqual(run("APP_TURBO=1", write(os.path.join(d, "empty.log"), "nothing\n")).returncode, 3, "a log that cannot be read proves nothing")
+
     def test_a_run_beside_busy_programs_does_not_count(self):
         d = os.path.join(TEST, "series-crowded")
         rep = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {}, "gpu_users": [{"role": "other", "gpu_pct_of_window": 4.0}],
