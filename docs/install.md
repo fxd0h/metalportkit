@@ -122,7 +122,7 @@ private Python, zstd and Rust, and a source copy it fetched itself. When an agen
 |---|---|
 | `curl \| sh` from a release on a clean Mac: empty `HOME`, no git, C compiler, Python, Homebrew or Rust in reach (`tools/test-clean-machine.sh`, in CI) | ok: install, doctor, selftests, agents, second run, uninstall; a changed archive is refused |
 | macOS arm64, command line tools there, no Rust, no zstd, system Python 3.9, `--build` | ok: private Rust and zstd, commands built |
-| Linux x86_64, from the release files (`tools/test-clean-machine.sh`, in the release workflow) | see the last run of the release workflow |
+| Linux x86_64, from the release files, with its own Python (`tools/test-clean-machine.sh`, in CI) | ok |
 | uninstall | leaves only `~/.metalportkit`; the agents' files have their old bytes back |
 
 ## Making a release

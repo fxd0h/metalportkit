@@ -60,7 +60,12 @@ jobs:
         run: grep -h -E '^(runkit|labfarm|tools) selftest:' target/selftest-*.log | tee -a "$GITHUB_STEP_SUMMARY"
   clean-machine:
     # The one command as a new Mac meets it: a release made of this commit, `curl | sh`, empty HOME, no git, cc, python3, Homebrew or Rust in reach.
-    runs-on: macos-latest
+    # On Linux the machine's own Python and zstd are used; the rest is the same.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable   # only to make the release files
