@@ -658,7 +658,7 @@ def crowded(spec, m):
             continue
         v = m.get(key)
         if v is None:
-            out.append("the load of other programs is not known (%s)" % m.get("unknown", "no recording"))
+            out.append("the load of other programs is not known (%s)" % (m.get("unknown") or (key == "others_cpu_pct" and m.get("cpu_unknown")) or "no recording"))
         elif v > float(spec[k]):
             out.append("other programs used %g %s, at most %g is allowed%s" % (v, what, float(spec[k]), "".join(": " + l for l in m.get("lines", []) if ("of a core" if key == "others_cpu_pct" else "of the GPU") in l)[:200]))
     return out

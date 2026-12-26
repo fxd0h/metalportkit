@@ -120,6 +120,12 @@ def false_count(r, cores):
             "counts what was not done in this window" % (named, got)]
 
 
+def machine_cores():
+    """The logical cores of the machine that was recorded. MPK_RUNKIT_CORES: that number instead (a report made elsewhere, a test)."""
+    given = os.environ.get("MPK_RUNKIT_CORES", "")
+    return int(given) if given.isdigit() and int(given) else os.cpu_count() or 1
+
+
 def summary(path, start=None, end=None, own=(), cores=None):
     """What a verdict keeps of a recording between two times (seconds since 1970): the lines, the main means, the share of others."""
     args = [BIN, "report", path, "--json"]
@@ -135,9 +141,11 @@ def summary(path, start=None, end=None, own=(), cores=None):
     if not r:
         return {"unknown": (p.stderr.strip() or "no report")[:200]}
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
-    n = cores or os.cpu_count() or 1
+    n = cores or machine_cores()
+    cpu = others_cpu(r, n)
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
-            "others_cpu_pct": others_cpu(r, n), "gpu_others": others,
+            "others_cpu_pct": cpu, "gpu_others": others,
+            **({} if cpu is not None else {"cpu_unknown": "the rows name more cores than the machine's %d, and its busy share was not recorded" % n}),
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
             "power_mode": r["words"].get("power.mode"),
             "lines": false_count(r, n) + [l for l in r["lines"] if not l.startswith("the run itself")]}

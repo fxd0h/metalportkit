@@ -1740,14 +1740,15 @@ class Series(unittest.TestCase):
                "lines": ["Compiler used 413 % of a core for 9 of 9 s"]}
         b = write(os.path.join(d, "recorder"), "#!/bin/bash\nif [ $1 = sample ]; then echo '{\"format\": \"runkit.machine-sample\", \"gpu_users\": []}'; exit; fi\nif [ $1 = report ]; then echo '%s'; exit; fi\ntrap 'exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % json.dumps(rep))
         os.chmod(b, 0o755)
-        for limit, want in ((300, "VOID"), (600, "PASS")):
-            x = os.path.join(d, str(limit))
+        # the answer hangs on the cores of the recorded machine, so the test says which: a big one, and a small one that cannot have run 413 %
+        for cores, limit, want, why in ((18, 300, "VOID", "other programs used 500 % of a core, at most 300 is allowed: Compiler used 413"),
+                                        (18, 600, "PASS", ""), (3, 600, "VOID", "is not known (the rows name more cores than the machine's 3")):
+            x = os.path.join(d, "%d-%d" % (cores, limit))
             adapter(x, machine={"max_others_cpu_pct": limit, "max_others_gpu_pct": 15}, decision={"min_n": 1})
             arms(x, [("base", "-"), ("fast", "APP_FAST=1")])
-            r, v = experiment(x, ("--mode", "abab", "--repeats", "1"), env={"MPK_RUNKIT_MACHINE_BIN": b})
+            r, v = experiment(x, ("--mode", "abab", "--repeats", "1"), env={"MPK_RUNKIT_MACHINE_BIN": b, "MPK_RUNKIT_CORES": str(cores)})
             self.assertEqual(v["runs"][0]["verdict"], want, r.stdout + r.stderr)
-            if want == "VOID":
-                self.assertIn("other programs used 500 % of a core, at most 300 is allowed: Compiler used 413", r.stdout)
+            self.assertIn(why, r.stdout)
         # a row of more cores than the machine has is a fault of the accounting: the machine's busy share less the run's own is taken, or it is not known
         import runkit_machine as K
         row = lambda role, pct: {"role": role, "cpu_pct": pct, "cpu_pct_of_window": pct}

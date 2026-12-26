@@ -291,7 +291,7 @@ Verdict guards (off unless the adapter sets them):
   count at any share, others above `max_pct` (in the recording: for 10 s or more). Turn it off, or list the tool in `ok`, when the tool is part of what you measure.
 - `"machine": {"max_others_cpu_pct": 300, "max_others_gpu_pct": 15}` (100 = one core): a run beside which other programs took more than that in the
   metric window is dropped, with the busiest ones named. Without a recording the load is not known, and the run does not count either.
-  Others' CPU is at most what the machine was busy with besides the run (100 of slack): rows that add up to more are not believed, and the run says so.
+  The cores are those of this Mac (`MPK_RUNKIT_CORES`: another number, for a report made elsewhere). Others' CPU is at most what the machine was busy with besides the run (100 of slack): rows that add up to more are not believed, and the run says so.
 - `"held_back": {"gpu_busy_pct": 60, "power_under_pct": 70, "clock_under_pct": 95, "usual": {"system_w": N, "gpu_mhz": N}, "min_earlier": 3}` (on with
   `"machine"`, `false` = off): a run with the GPU busy, in the fast power mode, without thermal pressure, whose watts and clock are both far under the usual
   is VOID, "the machine was held back". The usual is the adapter's, else the median of the earlier runs of the same adapter (`power-usual.jsonl` in the state
