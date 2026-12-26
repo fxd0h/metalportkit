@@ -430,13 +430,13 @@ class EndToEnd(unittest.TestCase):
                 with open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")) as f:
                     self.assertEqual([l.split("\t")[-1].strip() for l in f.read().splitlines()[2:4]], ["42", "42"])
 
-    def test_inrun_a_shared_switch_that_never_acts_is_void(self):
+    def test_inrun_a_shared_switch_that_never_acts_is_a_warning(self):
         d = os.path.join(TEST, "e2e-inrun-shared")
         adapter(d, inrun={"pairs": 3})
         arms(d, [("base", "APP_INERT=1"), ("fast", "APP_INERT=1 APP_FAST=1")])
         r, v = experiment(d)
-        self.assertEqual(v["comparisons"][0]["decision"], "VOID", r.stdout + r.stderr)
-        self.assertIn("APP_INERT", json.dumps(v["runs"][0]["reasons"]))
+        self.assertEqual(v["comparisons"][0]["decision"], "FASTER", r.stdout + r.stderr)
+        self.assertIn("the same in every arm: APP_INERT", v["runs"][0]["warnings"][0])
 
     def test_inrun_a_line_said_as_the_flip_is_made_counts_for_its_arm(self):
         d = os.path.join(TEST, "e2e-inrun-once")
