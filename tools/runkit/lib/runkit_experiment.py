@@ -1257,7 +1257,6 @@ class Engine:
         res["before"] = CK.before(self.ran)
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
-        L.now_running(self.out, p.pid, expand(a["stop"]["argv"], ctx) if a.get("stop") else None, run_dir)
         tail, world, t_wall0 = None, None, time.time()
         rec, rec_why, t_world = None, "", None
         if a.get("machine") is not None:
@@ -1268,6 +1267,7 @@ class Engine:
         seen, ready_wall, looked_at = {}, None, 0.0
         sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
         try:
+            L.now_running(self.out, p.pid, expand(a["stop"]["argv"], ctx) if a.get("stop") else None, run_dir)
             while True:
                 time.sleep(float(a["poll_s"]))
                 now = time.time()
