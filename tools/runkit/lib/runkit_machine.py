@@ -65,7 +65,19 @@ def stop(p):
 KEEP = ("run.instructions_g_s", "run.cycles_g_s", "run.ipc", "gpu.active_cycles_g_s", "gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
 
 
-def summary(path, start=None, end=None, own=()):
+def others_cpu(r, cores):
+    """Other programs' part of the CPU, 100 = one core. A row that names more than the machine has is a fault of the accounting (what a program
+    did in all its life, counted when it ended): then the whole machine's busy share less the run's own stands for the sum."""
+    users = r.get("cpu_users", [])
+    if any(u.get("cpu_pct", u["cpu_pct_of_window"]) > 100.0 * cores for u in users if u["role"] == "other"):
+        busy = (r.get("values", {}).get("cpu.busy_pct") or {}).get("mean")
+        if busy is None:
+            return None
+        return round(max(0.0, busy * cores - sum(u["cpu_pct_of_window"] for u in users if u["role"] == "run")), 1)
+    return round(sum(u["cpu_pct_of_window"] for u in users if u["role"] == "other"), 1)
+
+
+def summary(path, start=None, end=None, own=(), cores=None):
     """What a verdict keeps of a recording between two times (seconds since 1970): the lines, the main means, the share of others."""
     args = [BIN, "report", path, "--json"]
     for k, v in (("--from", start), ("--to", end)):
@@ -81,6 +93,6 @@ def summary(path, start=None, end=None, own=()):
         return {"unknown": (p.stderr.strip() or "no report")[:200]}
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
-            "others_cpu_pct": round(sum(u["cpu_pct_of_window"] for u in r.get("cpu_users", []) if u["role"] == "other"), 1),
+            "others_cpu_pct": others_cpu(r, cores or os.cpu_count() or 1),
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
             "lines": [l for l in r["lines"] if not l.startswith("the run itself")]}

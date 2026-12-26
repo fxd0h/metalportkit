@@ -1230,6 +1230,13 @@ class Series(unittest.TestCase):
             self.assertEqual(v["runs"][0]["verdict"], want, r.stdout + r.stderr)
             if want == "VOID":
                 self.assertIn("other programs used 500 % of a core, at most 300 is allowed: Compiler used 413", r.stdout)
+        # a row of more cores than the machine has is a fault of the accounting: the machine's busy share less the run's own is taken, or it is not known
+        import runkit_machine as K
+        row = lambda role, pct: {"role": role, "cpu_pct": pct, "cpu_pct_of_window": pct}
+        bad = {"cpu_users": [row("other", 17345.0), row("other", 40.0), row("run", 700.0)], "values": {"cpu.busy_pct": {"mean": 50.0}}}
+        self.assertEqual(K.others_cpu(bad, 18), 200.0)
+        self.assertIsNone(K.others_cpu(dict(bad, values={}), 18))
+        self.assertEqual(K.others_cpu({"cpu_users": [row("other", 413.0), row("run", 700.0)], "values": {}}, 18), 413.0)
         # a limit without a recording is not met: not known is not quiet
         self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"unknown": "not built"}), ["the load of other programs is not known (not built)"])
         self.assertEqual(E.crowded({}, {"unknown": "not built"}), [])
