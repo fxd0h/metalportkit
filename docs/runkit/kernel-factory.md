@@ -9,6 +9,7 @@ Seven stages. Each one is refused (exit 78) until the one before stands, and a f
 | 3 goal | `goal H --init`, then `goal H --by WHO` | a page tells a method, holds a constant of the original, a section is empty, a limit is above the noise without a reason |
 | 4 plain | `plain H --open`, then `plain H --kernel F --by WHO --session S --result R...` | by the author of the pages, the writer left the room, a recording missing, over the Normal limits |
 | 5 write | `write H --budget today.json...`, `--room N --idea T`, `--room N --form F --kernel K --session S` | the budget is not today's form on the recordings, two rooms with one idea, a path opened outside the room, a form neither handed in nor explained (`--no-form F --why T`) |
+| 6 judge, itself first | `judge H --self --result R...`: today's program against itself, frame to frame (`frames` 2 or more, `kernel_sha` `today`) | no writer's room opens until it passes every form's limits on every recording; new goal pages or recordings ask for it again |
 | 6 judge | `judge H --room N --form F --result R...` | the kernel changed after the hand-in, a second letter for the same file |
 | 7 play | `play H --kernel normal=F --kernel fast=F --kernel high=F --verdict verdict.json` | not the judged files, not an in-run verdict with PASS, arms that do not differ in the level key, pictures unchecked, Fast or Normal not faster |
 
