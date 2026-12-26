@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+# runkit-hush: holds the busy processes of your own session still while a run is measured (see lib/runkit_hush.py)
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_hush
+sys.exit(runkit_hush.main(sys.argv[1:]))

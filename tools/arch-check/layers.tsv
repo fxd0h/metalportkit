@@ -2,6 +2,7 @@
 crate	comp	layer	role	externals
 mpk-base	mpk	0	lib
 ringtrace	ringtrace	0	lib	libc
+ringctl	ringctl	2	lib	libc
 probejack	probejack	1	lib	libc
 framediff	framediff	2	lib
 framediff-metal	framediff	2	lib	objc2,objc2-foundation,objc2-metal,block2

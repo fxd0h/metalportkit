@@ -255,6 +255,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ringctl"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "ringtrace",
+]
+
+[[package]]
 name = "ringtrace"
 version = "0.4.0"
 dependencies = [

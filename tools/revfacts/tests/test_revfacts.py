@@ -264,5 +264,30 @@ class SyncRea(Base):
         self.assertEqual(cmd[-3:], ["game_", "1", ""]); self.assertIn("RfSync.java", cmd)
         self.assertEqual(sync.headless_command(plan, files, "/p", "proj", "x.exe", "/g", False)[-2], "0")
 
+    def test_a_withdrawn_claim_is_never_shown_alone(self):
+        cli = lambda *a: subprocess.run([sys.executable, str(ROOT / "bin" / "revfacts"), "--db", str(self.path)] + list(a), capture_output=True, text=True)
+        old = cli("add", "fact", "the blur pass costs 4 ms", "--scope", "blur").stdout.strip()
+        mid = cli("add", "fact", "the blur pass costs 3 ms", "--scope", "blur").stdout.strip()
+        new = cli("add", "fact", "the blur pass costs 1.2 ms, the rest was a build beside it", "--scope", "blur").stdout.strip()
+        self.assertEqual(cli("withdraw", old, "--why", "another program ran", "--by", mid).returncode, 0)
+        self.assertEqual(cli("withdraw", mid, "--why", "a build ran", "--by", new).returncode, 0)
+        self.assertNotEqual(cli("withdraw", new, "--why", "x", "--by", old).returncode, 0, "a ring hides the valid one")
+        out = cli("q", "4 ms").stdout
+        self.assertIn("WITHDRAWN " + old, out)
+        self.assertIn("NOW: " + new, out)
+        j = json.loads(cli("q", "--json", "--words", "costs 4 ms").stdout)
+        self.assertIn("1.2 ms", [f for f in j["facts"] if f["id"] == old][0]["withdrawn"]["now"]["statement"])
+
+    def test_tried_reads_the_last_word_of_a_note(self):
+        d = Path(self.tmp.name) / "notes"; d.mkdir()
+        (d / "a.md").write_text("half size shadows: gain 3 ms\nother\n- half size shadows: WRONG, the gain was 0.1 ms; closed\n")
+        cli = lambda *a: subprocess.run([sys.executable, str(ROOT / "bin" / "revfacts"), "tried", "--notes", str(d), "--json"] + list(a), capture_output=True, text=True, env=dict(os.environ, MPK_REVFACTS_DB=str(self.path)))
+        r = cli("shadows", "half", "size")
+        j = json.loads(r.stdout)
+        self.assertEqual((r.returncode, j["notes"][0]["line"], j["notes"][0]["earlier"]), (0, 3, [1]))
+        self.assertIn("WRONG", j["notes"][0]["last"])
+        r = cli("quarter", "shadows")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["tried"]), (1, False))
+
 if __name__ == "__main__":
     unittest.main()

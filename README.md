@@ -135,6 +135,7 @@ Everything is off until an environment variable says otherwise.
 |---|---|
 | [probejack](crates/probejack/README.md) | one API, Rust and C, for events, frames, passes, GPU times, digests and counters |
 | [ringtrace](crates/ringtrace/README.md) | the event rings in shared memory below it; also usable alone |
+| [ringctl](crates/ringctl/README.md) | the way in: commands to a running program through shared memory, answered with the frame they act from |
 | [framediff](crates/framediff/README.md), [framediff-metal](crates/framediff-metal/README.md) | writes what a run drew; reads textures back from Metal |
 | [metalbits](crates/metalbits/README.md) | which passes must wait for which, when a resource may be freed, which encoder calls change nothing |
 | [inputtape](crates/inputtape/README.md), [inputtape-macos](crates/inputtape-macos/README.md) | records and replays input; controllers, their glyphs, keyboard as a pad |
@@ -171,29 +172,31 @@ What was tested where is in [docs/status.md](docs/status.md).
 
 ## Install
 
-You can run most tools from the clone, as above. To put them all on your `PATH`:
+You can run most tools from the clone, as above. To have all of them on your `PATH` and in your coding agents:
 
 ```sh
-git clone https://github.com/fxd0h/metalportkit.git && cd metalportkit && ./install.sh
-# or, without a clone:
 curl -fsSL https://raw.githubusercontent.com/fxd0h/metalportkit/main/install.sh | sh
 ```
 
-It needs no sudo and writes to `~/.local` and `~/.metalportkit`. When Rust is missing it offers to install it. It ends with `metalportkit doctor`, which says
-what is missing and how to get it. `--dry-run` shows the steps, `--uninstall` takes it out again. More in [docs/install.md](docs/install.md).
+It needs nothing but `curl`: no Homebrew, no Rust, no git. What is missing (Python, `zstd`, Rust if no prebuilt commands fit) it fetches as private copies, after
+asking you, at pinned versions with a checked SHA-256. It needs no sudo and writes to `~/.local`, `~/.metalportkit` and the settings of your agents. It ends with
+`metalportkit doctor` and the selftests. `sh -s -- --yes` asks nothing, `--dry-run` shows the steps, `--uninstall` takes everything out again. From a clone:
+`./install.sh`. More in [docs/install.md](docs/install.md).
 
 ## With coding agents
 
 An agent makes the same mistakes as a tired person: it measures an old binary, or calls noise a result. The [agent kit](agent/README.md) has eight skills with the
-method, an MCP server with one tool for each question (`is_machine_quiet`, `did_speed_change`, `read_trace`), and hooks that block deletes and
-unchecked runs. From the clone:
+method, an MCP server with one tool for each question (`is_machine_quiet`, `did_speed_change`, `read_trace`), and hooks: a short notice when a session starts, and
+guards you can turn on that block deletes and unchecked runs. The installer connects them to Claude Code, Codex, Antigravity and OpenCode. By itself:
 
 ```sh
-agent/install.sh skills                                                                    # links them into ~/.claude/skills
-claude mcp add metalportkit -- python3 "$PWD/agent/mcp/metalportkit_mcp.py"                # other clients: agent/mcp/mcp.example.json
+metalportkit setup                        # every agent it finds, asking before each change
+metalportkit setup --client codex --yes   # this one, without asking
+metalportkit doctor --client codex        # is it ready
+metalportkit setup --remove               # exactly what it put in, out again
 ```
 
-The server starts no job until you set `MPK_ALLOW_QUEUE=1`. The hooks are set up [by hand](agent/hooks/README.md).
+The server starts no job until you allow it: `metalportkit setup --allow-jobs`.
 
 ## Build and test
 

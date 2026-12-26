@@ -22,6 +22,8 @@ File: first line `# runkit.switches 2`, then a header line, then one row per swi
   overrides    ';;' list 'TARGET' or 'TARGET if COND': when this switch is on (and COND), TARGET does nothing
   consequences ';;' list 'COND => PATH': the code path the condition turns on (silent path changes made explicit)
   forbid       ';;' list 'CONTEXT: COND # reason': a combination refused in CONTEXT (play, measure, any)
+  values       what a value may be, checked before a run: bool | int | num | size (N or NxN) | list (a,b,c) | path | re:REGEX |
+               word|word|word. The off values and 'unset' always pass. Empty: only a number with a path glued to it is refused
   reader       the code location that reads the switch (file:line or file:function): where an effect counter goes
   status, source, note   free text (source = where the fact was read or measured)
 
@@ -38,9 +40,15 @@ MAGIC = "# runkit.switches 2"
 DEFAULT_OFF = ("0", "off", "false", "no", "")
 SEP = ";;"
 COLUMNS = ("name", "default", "off", "cache_class", "live", "effects", "depends", "conflicts", "overrides",
-           "consequences", "forbid", "status", "source", "reader", "note")
+           "consequences", "forbid", "status", "source", "reader", "note", "values")
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _TERM = re.compile(r"^(!)?(path:[A-Za-z0-9_.\-]+|" + _NAME + r")(?:(=|!=|>=|<=|>|<)(.*))?$")
+
+
+_NUM = r"-?(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?)"
+_VALUES = {"bool": "0|1|on|off|true|false|yes|no", "int": r"-?(?:0x[0-9A-Fa-f]+|\d+)", "num": _NUM, "size": r"\d+(?:x\d+)?",
+           "list": r"[^,\s]+(?:,[^,\s]+)*", "path": r"\S+"}
+_GLUED = re.compile(r"^" + _NUM + r"/[A-Za-z_.~]")
 
 
 class RegistryError(Exception):
@@ -93,6 +101,25 @@ class Switch:
         self.source = row.get("source", "").strip()
         self.note = row.get("note", "").strip()
         self.reader = (row.get("reader") or "").strip()
+        self.values = (row.get("values") or "").strip()
+        if self.values == "-":
+            self.values = ""
+
+    def refused(self, v):
+        """Why the program cannot mean anything by the value v, or ''. A program reads a value it does not know as unset or 0
+        without a word, and the arm then runs as something else."""
+        if v in self.off or v == "unset":
+            return ""
+        t = self.values
+        if not t:
+            return "a path is glued to a number" if _GLUED.match(v) else ""
+        if t.startswith("re:"):
+            ok = re.fullmatch(t[3:], v) is not None
+        elif t in _VALUES:
+            ok = re.fullmatch(_VALUES[t], v) is not None
+        else:
+            ok = v in [x.strip() for x in t.split("|")]
+        return "" if ok else "the row allows %s" % t
 
     def value(self, env):
         v = env.get(self.name)
@@ -182,6 +209,11 @@ class Registry:
         for n in touched:
             if n not in self.by_name:
                 out.append(("UNKNOWN", n, "not in the switch registry: its effect cannot be checked"))
+        for n in touched:
+            s = self.by_name.get(n)
+            why = s.refused(env[n]) if s is not None and n in env else ""
+            if why:
+                out.append(("VALUE", n, "%r is not a value of this switch: %s" % (env[n], why)))
         paths = self.paths(env)
         for s in self.by_name.values():
             v1 = self.version == 1           # v1 pair rules hold whatever the switch's own value
@@ -234,6 +266,13 @@ class Registry:
             for ctx, _, _ in s.forbid:
                 if not re.match(r"^[a-z][a-z0-9_-]*$", ctx):
                     out.append("%s: bad forbid context %r" % (s.name, ctx))
+            if s.values.startswith("re:"):
+                try:
+                    re.compile(s.values[3:])
+                except re.error as x:
+                    out.append("%s: bad values regex: %s" % (s.name, x))
+            elif s.values and s.values not in _VALUES and "|" not in s.values:
+                out.append("%s: bad values %r" % (s.name, s.values))
             for e in s.effects:
                 try:
                     parse_effect(e)
@@ -266,6 +305,12 @@ def dedupe(xs):
             seen.add(x)
             out.append(x)
     return out
+
+
+def arrived_only(name, spec):
+    """Does this effect only read the setting back ("... NAME=1")? Then it proves that the value arrived, never that the switch acted."""
+    kind, _, rest = spec.partition(":")
+    return kind == "log" and re.search(r"(?<![A-Za-z0-9_])%s\\?=" % re.escape(name), rest) is not None
 
 
 def parse_effect(spec):

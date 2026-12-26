@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""runkit-kernel: rewrite a GPU kernel from a goal, in stages. A stage is refused without the proof of the one before.
+
+  runkit-kernel [--config FILE] CMD ...        FILE: runkit.kernel-config (else setting [kernel] config)
+
+  status [PROGRAM] [--json]                    every kernel and the stage it stands at
+  next [PROGRAM]                               the one thing to do
+  price PROGRAM --from price.json              1: hash, full name, ms as played in the deciding scene, and a run without it
+  record PROGRAM --set N --scene S --dir D [--replay R.json] [--told TEXT] [--made-up]
+                                               2: recorded inputs; today's form replayed on them must give the recorded output
+  goal PROGRAM --init | --by WHO [--given C.json]
+                                               3: the contract pages from a template; the lint refuses method and the original's constants
+  plain PROGRAM --open | --kernel F --by WHO --session S.jsonl --result R.json...
+                                               4: a slow kernel by another hand from the pages alone agrees on every recording
+  write PROGRAM --budget today.json...         5: today's form timed on the recordings is the budget
+  judge PROGRAM --self --result R.json...      before a room: today's program against itself, frame to frame ("frames": 2 or more, kernel_sha
+                                               "today"), must pass every form's limits
+  write PROGRAM --room NAME --idea TEXT        a closed room, its pages and brief
+  write PROGRAM --room NAME --form fast|normal|high --kernel F --session S.jsonl
+                                               the hand-in; a path opened outside the room voids it
+  write PROGRAM --room NAME --no-form fast|high --why TEXT
+                                               why this pass has no such form (Normal cannot be left out)
+  judge PROGRAM --room NAME --form F --result R.json...
+                                               6: picture and cost in one table, limits per form, one letter a round
+  judge PROGRAM --no-form fast|high --why TEXT  give a form up that no kernel passed
+  play PROGRAM --kernel normal=F [--kernel fast=F] [--kernel high=F] --verdict verdict.json [--saved-ms X]
+                                               7: all forms switched live in one run by the player's level key; the entry closes
+  adopt PROGRAM --from history.json            record a kernel closed before the tool (opens no gate)
+
+Exit: 0 done, 2 usage, 78 refused (the lines say why).  Report formats: docs/runkit/kernel-factory.md."""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_config as cfg
+import runkit_kernel as K
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise K.Usage(message)
+
+
+def parser():
+    ap = Parser(prog="runkit-kernel", add_help=False, allow_abbrev=False)
+    ap.add_argument("cmd", choices="status next price record goal plain write judge play adopt".split())
+    ap.add_argument("program", nargs="?")
+    for o in ("--config", "--from", "--set", "--scene", "--dir", "--replay", "--told", "--by", "--given", "--session", "--form", "--no-form", "--why", "--room", "--idea", "--verdict"):
+        ap.add_argument(o)
+    for o in ("--made-up", "--init", "--open", "--json", "--self"):
+        ap.add_argument(o, action="store_true")
+    for o in ("--result", "--budget"):
+        ap.add_argument(o, nargs="+", action="extend")
+    ap.add_argument("--saved-ms", type=float)
+    ap.add_argument("--kernel", action="append")
+    return ap
+
+
+def need(a, *names):
+    lack = ["--" + n.replace("_", "-") for n in names if not getattr(a, "from" if n == "from_" else n)]
+    if lack:
+        raise K.Usage("%s needs %s" % (a.cmd, " ".join(x.rstrip("-") for x in lack)))
+    return [getattr(a, "from" if n == "from_" else n) for n in names]
+
+
+def status(p, a):
+    names = [a.program] if a.program else p.kernels()
+    for n in names:
+        if n not in p.kernels():
+            raise K.Refused("no kernel %s: begin with `runkit-kernel price %s --from price.json`" % (n, n))
+    rows = [K.summary(K.Kernel(p, n)) for n in names]
+    share, closed = K.ratio_to_play(p)
+    if a.json:
+        print(json.dumps({"format": "runkit.kernel-status", "version": 1, "floor_ms": p.d["floor_ms"], "scene": p.d["scene"],
+                          "bench_to_play": share, "closed_measured": closed, "kernels": rows}))
+        return
+    if a.cmd == "next":
+        live = [r for r in rows if not r["closed"] and not r.get("refused")]
+        live.sort(key=lambda r: (-len(r["stands"]), -(r["price_ms"] or 0)))
+        r = rows[0] if a.program else live[0] if live else None
+        print("%s: %s" % (r["program"], r["next"]) if r else "no open kernel: price the next program")
+        return
+    for r in rows:
+        state = "closed (adopted)" if r["adopted"] else "closed" if r["closed"] else "REFUSED at price" if r.get("refused") else "at %s" % r["stage"]
+        print("%s  %-16s %s  %s" % (r["program"], state, "%.2f ms" % r["price_ms"] if r["price_ms"] is not None else "-", r["name"] or ""))
+        for f, x in r["forms"].items():
+            print("    %-6s %s" % (f, "none: " + x["none"] if "none" in x else "%.3f of today%s%s, picture %s" % (
+                x["of_today"], ", %.2f ms as played" % x["ms_as_played"] if x.get("ms_as_played") is not None else "",
+                ", saves %.2f ms in play" % x["saved_ms"] if x.get("saved_ms") is not None else "",
+                " ".join("%s=%g" % kv for kv in sorted(x["picture"].items())) if x["picture"] else "not recorded")))
+        for w in r["why"][:6] if a.program else r["why"][:1]:
+            print("    %s" % w)
+    print("%d kernel(s); play reaches %.2f of the bench's promise (%s)" % (len(rows), share, "%d closed" % closed if closed else "first value"))
+
+
+def run(a):
+    path = a.config or cfg.expand(cfg.get("kernel", "config"))
+    if not path:
+        raise K.Usage("no config: --config FILE (see tools/runkit/kernel-factory.example.json)")
+    p = K.Project(path)
+    if a.cmd in ("status", "next"):
+        return status(p, a)
+    if not a.program:
+        raise K.Usage("%s needs a PROGRAM" % a.cmd)
+    k = K.Kernel(p, a.program)
+    k.lock()
+    c = a.cmd
+    if c == "price":
+        out = K.price(k, *need(a, "from_"))
+    elif c == "record":
+        need(a, "set", "scene", "dir")
+        out = K.record(k, a.set, a.scene, a.dir, a.replay, a.made_up, a.told)
+    elif c == "goal":
+        out = K.template(k) if a.init else K.goal(k, *need(a, "by"), given_path=a.given)
+    elif c == "plain":
+        if a.open:
+            out = K.rooms_init(k)
+        else:
+            need(a, "kernel", "by", "session", "result")
+            out = K.plain(k, a.kernel[0], a.by, a.result, a.session)
+    elif c == "write":
+        if a.budget:
+            out = K.budget(k, a.budget)
+        elif a.no_form:
+            need(a, "room", "why")
+            out = K.hand_in(k, a.room, None, None, None, a.no_form, a.why)
+        elif a.kernel or a.session:
+            need(a, "room", "form", "kernel", "session")
+            out = K.hand_in(k, a.room, a.form, a.kernel[0], a.session)
+        else:
+            out = K.room(k, *need(a, "room", "idea"))
+    elif c == "judge":
+        if a.self:
+            need(a, "result")
+            out = K.self_judge(k, a.result)
+        elif a.no_form:
+            out = K.waive(k, a.no_form, a.why)
+        else:
+            need(a, "room", "result")
+            out = K.judge(k, a.room, a.form or "normal", a.result)
+    elif c == "play":
+        need(a, "kernel", "verdict")
+        out = K.play(k, a.kernel, a.verdict, a.saved_ms)
+    else:
+        out = K.adopt(k, *need(a, "from_"))
+    print("\n".join(out))
+
+
+def main(argv):
+    if not argv or set(argv) & {"-h", "--help"}:
+        print(__doc__)
+        return 0 if argv else 2
+    try:
+        run(parser().parse_args(argv))
+        return 0
+    except K.Usage as e:
+        sys.stderr.write("runkit-kernel: %s (see -h)\n" % e)
+        return 2
+    except K.Refused as e:
+        print("REFUSED: " + e.why[0])
+        for w in e.why[1:]:
+            print("  " + w)
+        return 78
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

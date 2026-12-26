@@ -161,3 +161,38 @@ fn the_collector_gives_up_on_a_dead_creator_and_answers_a_signal() {
     assert_eq!(waiting.wait().unwrap().code(), Some(130));
     assert!(began.elapsed().as_secs() < 10);
 }
+
+/// A start-up helper with the same environment opens the ring first, writes a little and ends; the program meant comes after it.
+/// With --next-secs both are in the file; without it only the helper is (the fault this option mends).
+#[test]
+fn the_next_producer_is_recorded_too() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let field = |s: &str, k: &str| -> u64 { s.split_whitespace().find_map(|w| w.strip_prefix(&format!("{k}="))).unwrap().parse().unwrap() };
+    for (name, next) in [("next", "3"), ("only", "0")] {
+        let out = dir.join(format!("e2e-{name}-{}.rtr.zst", std::process::id()));
+        let shm = format!("rt-e2e-{name}-{}", std::process::id());
+        let collect = Command::new(env!("CARGO_BIN_EXE_ringtrace-collect"))
+            .args(["--shm", &shm, "--out", out.to_str().unwrap(), "--wait-secs", "20", "--layout", "cols", "--next-secs", next])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for frames in ["1", "30"] {
+            let demo = Command::new(env!("CARGO_BIN_EXE_ringtrace-bench"))
+                .args(["demo", "--shm", &shm, "--frames", frames, "--per-frame", "100", "--threads", "1"])
+                .output()
+                .unwrap();
+            assert!(demo.status.success());
+            assert!(String::from_utf8_lossy(&demo.stdout).contains("drops=0"));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        let line = String::from_utf8_lossy(&collect.wait_with_output().unwrap().stdout).to_string();
+        let want = if next == "3" { 101 + 30 * 101 } else { 101 };
+        assert_eq!(field(&line, "events"), want, "{name}: {line}");
+        let reader = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/ringtrace/ringtrace-read.py");
+        if have("zstd", &["-V"]) && have("python3", &["-c", "import numpy"]) {
+            let stats = Command::new("python3").args(["-I", reader, out.to_str().unwrap(), "--stats"]).output().unwrap();
+            let s = String::from_utf8_lossy(&stats.stdout).to_string();
+            assert!(s.contains(&format!("records={want}")), "{name}: {s}");
+        }
+    }
+}

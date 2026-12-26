@@ -21,6 +21,8 @@ Rules (suppress one line with a trailing `# runkit-lint: ok`):
   RK007 error  lsof with neither -p nor a time limit in front of it (`timeout N lsof ...`)
   RK008 error  a wrapper (nice, env, nohup, timeout, lockf, runkit run --) in front of $* or $@ in an ssh command: the
                remote shell splits the text again, so only its first simple command runs under the wrapper
+  RK010 warn   a bare `pgrep NAME` (no -f) as a guard (it refuses, signals or waits on the answer): it asks for a program's name, not for what it does, so a guard
+               made of it fires for every use of that program (a build, a version query). `runkit running --name NAME --args RE`
   RK009 error  `CHECK | tail; echo $?`: the code is that of tail (head, tee, cat, sed, awk, ...), not of CHECK. Also `if CHECK | tail`;
                `CHECK | tail && NEXT` is a warning. Not after `set -o pipefail`, nor with PIPESTATUS. Use `runkit run --tail N -- CHECK`
 """
@@ -44,6 +46,25 @@ LSOF = re.compile(COMMAND + r"lsof\b(?P<args>[^;|&)`]*)")
 # RK004: a pgrep -f used as a yes/no "is it running" test (if / ! / && / || / >/dev/null), not a pid listing piped on.
 LIVENESS = re.compile(r"(\bif\s+!?\s*|\bwhile\s+!?\s*|\buntil\s+!?\s*|!\s*|&&\s*|\|\|\s*|\{\s*)$")
 LIVENESS_AFTER = re.compile(r"^[^|]*?(&&|\|\||;\s*then|\}\s*)")
+
+
+# RK010: the same question by name alone. Asking for children, a session or a pid file (-P, -g, -s, -F) is another question.
+BARE = re.compile(r"(?<![\w-])pgrep\b(?P<args>[^;&|)\n]*)")
+
+
+HOLDS = re.compile(r"\b(?:exit|return|kill|pkill|killall)\b|^\s*(?:while|until)\b")      # what makes a test a guard: it refuses, holds or waits
+
+
+def by_name_only(l, lb, after):
+    for m in BARE.finditer(l):
+        args = m.group("args")
+        if lb[m.start():m.start() + 5] != "pgrep" or re.search(r"(^|\s)(-[A-Za-z]*[fPgsF][A-Za-z0-9]*|--full)(\s|=|$)", args):
+            continue
+        asks = LIVENESS.search(l[:m.start()]) or LIVENESS_AFTER.match(l[m.end():]) or re.search(r">\s*/dev/null|(^|\s)-[A-Za-z]*q\b", args)
+        # `if ...; then` alone on its line: what it does stands in the next ones
+        if asks and (HOLDS.search(l) or (re.search(r"\bthen\s*$", l) and any(HOLDS.search(x) for x in after))):
+            return True
+    return False
 
 
 # RK008: `ssh HOST "... nice $*"` hands the remote shell plain text: what follows the first `;` or `&&` of $* runs outside
@@ -327,6 +348,9 @@ def lint_text(text):
                 found.append((n, "error", "RK004", "pgrep -f as an 'is it running' test: it matches ANY process whose command line "
                               "contains the text, including an agent's or a user's shell that only mentions it, so the test says "
                               "'running' when nothing runs. Use `runkit running --name N [--args RE]` (the name of its file)."))
+        if by_name_only(l, lb, [strip_comment(x) for x in text.splitlines()[n:n + 2]]):
+            found.append((n, "warn", "RK010", "`pgrep NAME` as a guard asks for a program's name, not for what it does, so it fires for every use "
+                          "of that program. Say what it must be doing: `runkit running --name NAME --args RE`."))
         inner = INLINE.search(l)
         finds = [m for m in FINDROOT.finditer(l) if lb[l.index("find", m.start()):][:4] == "find"]     # not quoted text
         if finds or (inner and FINDROOT.search(inner.group("body"))):

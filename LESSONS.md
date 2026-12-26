@@ -40,6 +40,10 @@ What porting work taught us, as tools and rules (generic; details in [docs/runki
 | 39 | A test on a counter must also show that the real program feeds it | doc (section 39) | n/a |
 | 40 | A scene that does not show the fault proves nothing for the mend: measure the fault without it first | doc (section 40) | n/a |
 | 41 | A file cache the system gives back at once is not memory in use: admission that counts it as taken makes jobs wait on a free machine | `runkit start` (section 41) | `test_sched.py plan` |
+| 42 | A series whose every run fails for one fault of the adapter costs all its runs: rehearse one, and end the series at the second void | `runkit-experiment rehearse`, `stop_after_void` (section 42) | `test_experiment.py` Rehearse, Series |
+| 43 | A second measurement can be the first one read again: equal to the last digit means one measurement | `runkit-gpucap profile --repeat` (section 43) | `test_repeats_are_sessions_and_equal_ones_are_one` |
+| 44 | A comparison that compared nothing must not pass | `framediff sanity --base` (section 44) | `test_the_command_compares_by_name_and_says_when_it_did_not` |
+| 45 | A guard that was never seen to refuse, or to let through, is not a guard | `runkit-experiment prove`, adapter key `proofs` (section 45) | `test_experiment.py` Proofs |
 
 Run all tests: `python3 tools/runkit/test/test_lessons.py`. New lessons: append to the table and to the doc, with a test.
 Sections 19 to 23 are below.

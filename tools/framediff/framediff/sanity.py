@@ -87,13 +87,35 @@ def tile_diff(a, b, t=DEFAULTS):
     return tiles, sum(1 for s, _, _ in tiles if s >= t["tile_mad"]) / float(len(tiles))
 
 
+def tiles_beyond(a, bases, t=DEFAULTS):
+    """Like tile_diff against several pictures of the unchanged program: a tile counts by its distance to the nearest of them, and
+    only when that is more than they differ there among themselves."""
+    if len(bases) == 1:
+        return tile_diff(a, bases[0], t)
+    near, noise = {}, {}
+    for b in bases:
+        for s, i, j in tile_diff(a, b, t)[0]:
+            near[(i, j)] = min(s, near.get((i, j), s))
+    for n, b in enumerate(bases):
+        for c in bases[n + 1:]:
+            for s, i, j in tile_diff(b, c, t)[0]:
+                noise[(i, j)] = max(s, noise.get((i, j), s))
+    tiles = sorted(((s if s > noise[k] else 0.0, k[0], k[1]) for k, s in near.items()), reverse=True)
+    return tiles, sum(1 for s, _, _ in tiles if s >= t["tile_mad"]) / float(len(tiles))
+
+
 def check_image(a, base=None, t=DEFAULTS, sheet=None):
-    """Returns (verdict string, stats dict). `sheet`: path for a contact sheet when it differs from the base."""
+    """Returns (verdict string, stats dict). `base`: one picture, or a list of pictures of the unchanged program. `sheet`: path for a contact
+    sheet when it differs from the base. With a base the stats hold `mad`, the mean absolute RGB difference to the nearest one."""
     s = stats(a, t)
     v = shot_verdict(s, t)
     if base is not None:
+        bases = base if isinstance(base, list) else [base]
+        x = analysis(a, t)
+        s["mad"], n = min((float(np.abs(x - analysis(b, t)).mean()), i) for i, b in enumerate(bases))
+        base = bases[n]
         if v == "OK":
-            tiles, share = tile_diff(a, base, t)
+            tiles, share = tiles_beyond(a, bases, t)
             bad = [x for x in tiles if x[0] >= t["tile_mad"]]
             if len(bad) >= t["tiles_min"]:
                 v = "DIFFERS-FROM-BASE(misaligned? %d%% tiles)" % int(share * 100) if share > t["misaligned"] else "DIFFERS-FROM-BASE(%s)" % ";".join("%d,%d" % (i, j) for _, i, j in bad[:6])

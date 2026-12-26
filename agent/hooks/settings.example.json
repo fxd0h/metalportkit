@@ -7,7 +7,15 @@
           { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/block-rm.py" },
           { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/fresh-gate-before-run.py" },
           { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/refuse-heavy-while-timing.py" },
-          { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/warn-machine-role.py" }
+          { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/warn-machine-role.py" },
+          { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/refuse-waiting-loops.py" },
+          { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/refuse-wide-search.py" }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "python3 /ABSOLUTE/PATH/TO/metalportkit/agent/hooks/refuse-untried-brief.py" }
         ]
       }
     ]

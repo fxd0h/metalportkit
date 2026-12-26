@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""runkit-prs: the pull requests of a GitHub repository, and what their checks really say. Needs the `gh` command, logged in.
+
+  runkit-prs [OWNER/NAME] [--pr N] [--json]      every open request (or N). Default repository: the one of this folder
+  runkit-prs again [OWNER/NAME] --pr N           start again only the jobs that never got a machine
+  runkit-prs merge [OWNER/NAME] --pr N --tested SHA [--method merge|squash|rebase]
+                                                 merge, only when the head is SHA and every check of SHA is green; then remove its branch
+One word for each request, from the jobs of its newest commit:
+  GREEN      every job passed          RED        a step of a job failed: the job, the step and its last lines
+  NO-RUNNER  a job ended without running one step, and no job failed: there was no machine for it, it says nothing of the change
+  RUNNING    not finished              NO-CHECKS  nothing ran for this commit; that is not green
+  CONFLICT   it cannot be merged as it is
+Notes that a green check hides are listed: warnings of the runs (an action or an image that will stop working). So are branches whose
+request was merged and that are still there.
+Exit: 0 all GREEN, or done | 1 not | 2 usage | 4 gh is missing, not logged in, or the network failed | 78 merge refused."""
+import argparse, json, os, re, subprocess, sys
+
+GH = os.environ.get("MPK_GH", "gh")
+
+
+class Gh(Exception):
+    pass
+
+
+def gh(*a, **kw):
+    try:
+        r = subprocess.run([GH] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, errors="replace", timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as x:
+        raise Gh("gh did not answer: %s" % x)
+    if r.returncode and not kw.get("may_fail"):
+        raise Gh("gh %s: %s" % (" ".join(a[:3]), r.stderr.strip()[-300:]))
+    if kw.get("text"):
+        return r.stdout
+    try:
+        return json.loads(r.stdout) if r.stdout.strip() and not r.returncode else None
+    except ValueError:
+        raise Gh("gh %s: no JSON in the answer" % " ".join(a[:3]))
+
+
+def job_word(j):
+    """passed | running | no runner | failed | skipped"""
+    if j.get("status") != "completed":
+        return "running"
+    c = j.get("conclusion")
+    if c in ("success", "neutral"):
+        return "passed"
+    if c == "skipped":
+        return "skipped"
+    ran = [s for s in j.get("steps") or [] if s.get("conclusion") not in (None, "", "skipped", "cancelled")]
+    if c in ("failure", "cancelled", "startup_failure") and not ran:
+        return "no runner"
+    return "failed"
+
+
+def checks(repo, sha, details=True):
+    """What the newest run of each workflow says of one commit."""
+    runs = gh("run", "list", "-R", repo, "--commit", sha, "--json", "databaseId,workflowName,event,status,conclusion", "-L", "30") or []
+    newest = {}
+    for r in runs:
+        k = (r["workflowName"], r["event"])
+        if k not in newest or r["databaseId"] > newest[k]["databaseId"]:
+            newest[k] = r
+    jobs, notes = [], []
+    for r in newest.values():
+        for j in (gh("run", "view", str(r["databaseId"]), "-R", repo, "--json", "jobs") or {}).get("jobs", []):
+            w = job_word(j)
+            row = {"job": j["name"], "workflow": r["workflowName"], "is": w, "run": r["databaseId"], "id": j["databaseId"]}
+            if w == "failed":
+                row["step"] = next((s["name"] for s in j.get("steps") or [] if s.get("conclusion") in ("failure", "timed_out", "cancelled")), None)
+                if details:
+                    text = gh("run", "view", "-R", repo, "--job", str(j["databaseId"]), "--log-failed", text=True, may_fail=True)
+                    if not text.strip():             # gh shows no log while another job of the run goes on; the job's own log is there
+                        way = ["api", "repos/%s/actions/jobs/%s/logs" % (repo, j["databaseId"])]
+                        text = gh(*(way + ["--allow-escape-sequences"]), text=True, may_fail=True) or gh(*way, text=True, may_fail=True)     # an older gh does not know the flag
+                    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+                    lines = [re.sub(r"^\d{4}-\S+Z ", "", l.split("\t", 2)[-1]).strip() for l in text.splitlines()]
+                    bad = [l for l in lines if re.search(r"\bFAIL(ED)?\b|^error|error:|##\[error\]|panicked at|Traceback|AssertionError", l) and not l.startswith("ok ")]
+                    row["says"] = [l[:240] for l in (bad or [l for l in lines if l])[-6:]]
+            if details and w != "running":
+                for n in gh("api", "repos/%s/check-runs/%s/annotations" % (repo, j["databaseId"]), may_fail=True) or []:
+                    if n.get("annotation_level") == "warning" or w == "no runner":
+                        notes.append("%s: %s" % (j["name"], " ".join(str(n.get("message", "")).split())[:300]))
+            jobs.append(row)
+    return jobs, sorted(set(notes))
+
+
+def word(pr, jobs):
+    if pr.get("mergeable") == "CONFLICTING":
+        return "CONFLICT"
+    kinds = {j["is"] for j in jobs}
+    for k, w in (("failed", "RED"), ("running", "RUNNING"), ("no runner", "NO-RUNNER")):
+        if k in kinds:
+            return w
+    return "GREEN" if "passed" in kinds else "NO-CHECKS"
+
+
+FIELDS = "number,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,createdAt,url,state"
+
+
+def look(repo, n=None):
+    prs = [gh("pr", "view", str(n), "-R", repo, "--json", FIELDS)] if n else gh("pr", "list", "-R", repo, "--json", FIELDS, "-L", "50") or []
+    out = []
+    for p in prs:
+        jobs, notes = checks(repo, p["headRefOid"])
+        out.append({"pr": p["number"], "title": p["title"], "is": word(p, jobs), "state": p["state"], "draft": p["isDraft"], "branch": p["headRefName"], "base": p["baseRefName"], "head": p["headRefOid"],
+                    "url": p["url"], "jobs": jobs, "notes": notes})
+    left = []
+    if not n:
+        there = set(gh("api", "repos/%s/branches?per_page=100" % repo, "--jq", ".[].name", text=True).split())
+        openb = {p["branch"] for p in out}
+        for p in gh("pr", "list", "-R", repo, "--state", "merged", "--json", "number,headRefName,isCrossRepository", "-L", "60") or []:
+            if p["headRefName"] in there and p["headRefName"] not in openb and not p["isCrossRepository"]:
+                left.append({"branch": p["headRefName"], "pr": p["number"]})
+    return {"format": "runkit.prs", "version": 1, "repo": repo, "requests": out, "merged_branches_left": left}
+
+
+def merge(repo, n, sha, method):
+    p = gh("pr", "view", str(n), "-R", repo, "--json", FIELDS)
+    if len(sha) < 7 or not p["headRefOid"].startswith(sha):
+        raise SystemExit(refuse("the head of %d is %s, not the tested %s: test it again" % (n, p["headRefOid"][:10], sha[:10])))
+    if p["state"] != "OPEN" or p["isDraft"]:
+        raise SystemExit(refuse("%d is %s" % (n, "a draft" if p["isDraft"] else p["state"].lower())))
+    jobs, _ = checks(repo, p["headRefOid"], details=False)
+    w = word(p, jobs)
+    if w != "GREEN":
+        raise SystemExit(refuse("%d is %s: %s" % (n, w, ", ".join("%s %s" % (j["job"], j["is"]) for j in jobs if j["is"] != "passed") or "no check ran")))
+    gh("pr", "merge", str(n), "-R", repo, "--" + method, "--match-head-commit", p["headRefOid"], "--delete-branch", text=True)
+    now = gh("pr", "view", str(n), "-R", repo, "--json", "state,mergeCommit")
+    there = p["headRefName"] in gh("api", "repos/%s/branches?per_page=100" % repo, "--jq", ".[].name", text=True).split()
+    print("PRS merged=%s pr=%d commit=%s branch=%s" % ("yes" if now["state"] == "MERGED" else "no", n, ((now.get("mergeCommit") or {}).get("oid") or "-")[:10], "still_there" if there else "gone"))
+    return 0 if now["state"] == "MERGED" and not there else 1
+
+
+def refuse(text):
+    print("runkit-prs: refused: " + text, file=sys.stderr)
+    return 78
+
+
+def main():
+    a = sys.argv[1:]
+    cmd = a.pop(0) if a and a[0] in ("again", "merge") else "look"
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("repo", nargs="?")
+    p.add_argument("--pr", type=int), p.add_argument("--json", action="store_true")
+    p.add_argument("--tested", default=""), p.add_argument("--method", default="merge", choices=("merge", "squash", "rebase"))
+    o = p.parse_args(a)
+    if cmd != "look" and not o.pr:
+        p.error("%s needs --pr N" % cmd)
+    repo = o.repo or gh("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+    if cmd == "merge":
+        return merge(repo, o.pr, o.tested, o.method)
+    if cmd == "again":
+        jobs, _ = checks(repo, gh("pr", "view", str(o.pr), "-R", repo, "--json", "headRefOid")["headRefOid"], details=False)
+        todo = [j for j in jobs if j["is"] == "no runner"]
+        for j in todo:
+            gh("run", "rerun", "-R", repo, "--job", str(j["id"]), text=True)
+            print("AGAIN %s" % j["job"])
+        print("PRS again=%d failed_for_a_real_reason=%d" % (len(todo), sum(j["is"] == "failed" for j in jobs)))
+        return 0
+    r = look(repo, o.pr)
+    if o.json:
+        print(json.dumps(r))
+    else:
+        for x in r["requests"]:
+            print("%-9s %4d %s  (%s, %s)" % (x["is"], x["pr"], x["title"][:90], x["branch"], x["head"][:10]))
+            for j in x["jobs"]:
+                if j["is"] not in ("passed", "skipped"):
+                    print("          %s: %s%s" % (j["job"], j["is"], " at step '%s'" % j["step"] if j.get("step") else ""))
+                    for l in j.get("says") or []:
+                        print("            | " + l)
+            for n in x["notes"]:
+                print("          NOTE " + n)
+        for b in r["merged_branches_left"]:
+            print("BRANCH LEFT %s (request %d was merged)" % (b["branch"], b["pr"]))
+        print("PRS open=%d %s branches_left=%d" % (len(r["requests"]), " ".join("%s=%d" % (w, sum(x["is"] == w for x in r["requests"])) for w in sorted({x["is"] for x in r["requests"]})), len(r["merged_branches_left"])))
+    return 0 if all(x["is"] == "GREEN" for x in r["requests"]) else 1
+
+
+try:
+    sys.exit(main())
+except Gh as x:
+    print("runkit-prs: %s" % x, file=sys.stderr)
+    sys.exit(4)

@@ -39,7 +39,7 @@ def images_of(path):
                     yield "f%d/%s/%s" % (fr.number, k, t.name), t.pixels()
     else:
         for f in sanity_mod.image_files(path):
-            yield f, load_image(f)
+            yield os.path.relpath(f, path) if os.path.isdir(path) else f, load_image(f)
 
 
 def cmd_info(a):
@@ -212,11 +212,14 @@ def cmd_sanity(a):
     from . import sanity as sanity_mod
 
     t = _parse_set(a.set, sanity_mod.DEFAULTS)
-    base = dict(images_of(a.base)) if a.base else {}
-    verdicts, out = [], []
+    bases = [dict(images_of(b)) for b in a.base or []]
+    single = [next(iter(b.values())) if os.path.isfile(p) and b else None for p, b in zip(a.base or [], bases)]   # one picture: the base of every picture
+    verdicts, out, without = [], [], []
     for path in a.paths:
         for name, img in images_of(path):
-            b = base.get(name) if base else None
+            b = [x for x in (o if o is not None else m.get(name) for o, m in zip(single, bases)) if x is not None] or None
+            if bases and b is None:
+                without.append(name)
             sheet = os.path.join(a.sheets, "diff-%s.png" % name.replace("/", "_").replace(os.sep, "_")) if a.sheets else None
             v, s = sanity_mod.check_image(img, b, t, sheet)
             verdicts.append(v)
@@ -224,9 +227,17 @@ def cmd_sanity(a):
             if not a.json:
                 print("%s %s luma=%.1f/%.0f blk=%.0f%% wht=%.0f%% mag=%.2f%% flat=%.0f%%" % (name, v, s["mean"], s["med"], s["blk"] * 100, s["wht"] * 100, s["mag"] * 100, s["flat"] * 100))
     rv = sanity_mod.run_verdict(verdicts)
+    if not verdicts:
+        print("framediff: no picture in %s" % ", ".join(a.paths), file=sys.stderr)
+        return 3
+    if bases and len(without) == len(verdicts):          # a comparison that compared nothing must not pass
+        print("framediff: no picture has a base of the same name (%s ...; the base has %s ...)" % (without[0], next(iter(bases[0]), "none")), file=sys.stderr)
+        return 3
     if a.json:
-        print(json.dumps(dict(run=rv, images=out), indent=1))
+        print(json.dumps(dict(run=rv, images=out, without_base=without), indent=1))
     else:
+        for n in without:
+            print("%s NO-BASE: checked by itself only" % n)
         print("RUN %s" % rv)
     return 0 if rv.startswith("OK") else 1
 
@@ -353,7 +364,8 @@ def main(argv=None):
     p.add_argument("--target"); p.add_argument("--gain", type=float, default=4.0); p.set_defaults(f=cmd_heat)
     p = sub.add_parser("ranges", help="buffer range digests: differing, missing and new kept apart"); p.add_argument("ref"); p.add_argument("run"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_ranges)
     p = sub.add_parser("sanity", help="is this picture obviously broken (black, white, magenta, untextured, differs from base)")
-    p.add_argument("paths", nargs="+"); p.add_argument("--base"); p.add_argument("--sheets"); p.add_argument("--json", action="store_true")
+    p.add_argument("paths", nargs="+"); p.add_argument("--sheets"); p.add_argument("--json", action="store_true")
+    p.add_argument("--base", action="append", help="a run, folder or picture of the unchanged program; several: a place counts only when it differs more than they do among themselves")
     p.add_argument("--set", action="append", metavar="NAME=VALUE", help="override a threshold (see sanity.py)"); p.set_defaults(f=cmd_sanity)
     p = sub.add_parser("match", help="which labelled reference does this image look like")
     p.add_argument("paths", nargs="*"); p.add_argument("--refs", required=True); p.add_argument("--threshold", type=float, default=MATCH_THRESH)

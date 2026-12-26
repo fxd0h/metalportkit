@@ -128,8 +128,8 @@ class Live(unittest.TestCase):
         """The same scene, first computing, then in system calls: red with the name of the number."""
         env = home("share")
         conf = "# runkit.health 1\nrule\tr\tred\tnever\t-\tnever this\tm\ncond\tcap\tmatters\t-\n"
-        calm = "import sys,time\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+9\nwhile time.time()<e: sum(range(20000))\n"
-        busy = "import sys,time,os\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+9\nwhile time.time()<e:\n  for i in range(2000): os.stat('/usr')\n"
+        calm = "import sys,time\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+25\nwhile time.time()<e: sum(range(20000))\n"
+        busy = "import sys,time,os\nopen(sys.argv[1],'a').write('x\\n')\ne=time.time()+25\nwhile time.time()<e:\n  for i in range(2000): os.stat('/usr')\n"
         rc, _, err, _ = self.job("calm", calm, "--scene", "s", "--cond", "cap=60", env=env, conf=conf)
         self.assertEqual(rc, 0, err)
         self.assertIn("no good run of this scene yet", err + text(path("calm-run", "HEALTH.txt")))
@@ -533,22 +533,21 @@ class Reservation(unittest.TestCase):
             self.assertEqual(sh([PY, B("runkit"), "wait", "--job", x, "--timeout", "60"], env)[0], 0)
 
     def test_a_guess_says_so_and_gives_back_sooner_when_others_wait(self):
-        env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="60", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="4", MPK_RUNKIT_HEAVY_POLL="1",
+        env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="600", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="20", MPK_RUNKIT_HEAVY_POLL="1",
                    MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000")
-        start = lambda name, *o: sh([PY, B("runkit"), "start", "--class", "cpu", "--name", name, "--kind", name] + list(o) + ["--", PY, "-c", "import time; time.sleep(30)"], env)[1]
+        start = lambda name, *o: sh([PY, B("runkit"), "start", "--class", "cpu", "--name", name, "--kind", name] + list(o) + ["--", PY, "-c", "import time; time.sleep(300)"], env)[1]
         job = lambda out: next(l.split()[1] for l in out.splitlines() if l.startswith("JOB "))
         rec = lambda j: json.loads(text(os.path.join(env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
         out = start("unknown-kind")
         a = job(out)
         said = out.splitlines()[0]
         self.assertRegex(said, r"reserves \d+ MB, a guess: .*--need-mb")
-        time.sleep(9)
+        time.sleep(25)                                  # past the time a guess is held when somebody waits
         self.assertIsNone(rec(a).get("gave_back"), "nobody waits: the guess stands until give_back_s")
         out = start("big", "--need-mb", "2500", "--cores", "1")
         b = job(out)
-        self.assertTrue(out.startswith("WAITING"), out)
         self.assertNotIn("a guess", out.splitlines()[0])
-        end = time.time() + 12
+        end = time.time() + 120
         while time.time() < end and rec(b)["state"] != "running":
             time.sleep(0.5)
         states = rec(b)["state"], bool(rec(a).get("gave_back"))

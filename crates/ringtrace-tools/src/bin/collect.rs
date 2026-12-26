@@ -39,6 +39,7 @@ struct Args {
     qos: String,
     hold: bool,
     idle_secs: u64,
+    next_secs: u64,
     refuse_internal: bool,
     wait_secs: u64,
     layout: String,
@@ -51,10 +52,10 @@ struct Args {
 const USAGE: &str = "usage: ringtrace-collect --shm NAME --out FILE.rtr.zst [--level 1] [--threads 1] [--interval-ms 2]
        [--layout planes|cols|rows] [--block-recs 32768] [--max-bytes 34359738368] [--wait-secs 600] [--wait-dir]
        [--flush-ms 1000] (write to the file at least this often, so a live reader sees data) [--stale-secs 60]
-       [--qos background|utility|default] (macOS) [--refuse-internal] (macOS: refuse to write to the boot disk) [--hold] [--idle-secs N] (end after N s with no record; 30 when the producer pid is not on this host)";
+       [--qos background|utility|default] (macOS) [--refuse-internal] (macOS: refuse to write to the boot disk) [--hold] [--next-secs N] (when the producer ends, wait N s for the next one under this name and go on with it) [--idle-secs N] (end after N s with no record; 30 when the producer pid is not on this host)";
 
 fn parse() -> Args {
-    let mut a = Args { shm: String::new(), out: String::new(), level: 1, threads: 1, interval_ms: 2, block_recs: 32768, qos: "default".into(), hold: false, idle_secs: 0, flush_ms: 1000, stale_secs: 60, refuse_internal: false, wait_secs: 600, layout: "planes".into(), wait_dir: false, max_bytes: 32 << 30 };
+    let mut a = Args { shm: String::new(), out: String::new(), level: 1, threads: 1, interval_ms: 2, block_recs: 32768, qos: "default".into(), hold: false, idle_secs: 0, next_secs: 0, flush_ms: 1000, stale_secs: 60, refuse_internal: false, wait_secs: 600, layout: "planes".into(), wait_dir: false, max_bytes: 32 << 30 };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -69,7 +70,8 @@ fn parse() -> Args {
             "--block-recs" => a.block_recs = nxt.parse().unwrap_or(32768),
             "--qos" => a.qos = nxt,
             "--hold" => a.hold = true,
-            "--idle-secs" => a.idle_secs = nxt.parse().unwrap_or(0),
+                "--idle-secs" => a.idle_secs = nxt.parse().unwrap_or(0),
+            "--next-secs" => a.next_secs = nxt.parse().unwrap_or(0),
             "--refuse-internal" => a.refuse_internal = true,
             "--wait-secs" => a.wait_secs = nxt.parse().unwrap_or(600),
             "--layout" => a.layout = nxt,
@@ -321,6 +323,24 @@ fn cpu_s() -> f64 {
     t(r.ru_utime) + t(r.ru_stime)
 }
 
+/// The footer of one producer: (text, records, drops).
+fn footer(map: &rt::Map, counted: &[u64]) -> (String, u64, u64) {
+    use std::sync::atomic::Ordering::*;
+    let mut ft = String::new();
+    let (mut total, mut drops) = (0u64, 0u64);
+    for (r, n) in counted.iter().enumerate().take(map.rings()) {
+        let c = map.ctl(r);
+        let d = c.drops.load(Relaxed);
+        ft += &format!("ring={r} os_tid={} events={n} drops={d}\n", c.os_tid.load(Relaxed));
+        total += n;
+        drops += d;
+    }
+    let (lost, reused) = (map.header().lost_no_ring.load(Relaxed), map.header().reused.load(Relaxed));
+    drops += lost; // an event whose thread got no ring is a drop too
+    ft += &format!("ring_reuses={reused}\nlost_no_ring={lost}\ntotal_events={total}\ntotal_drops={drops}\n");
+    (ft, total, drops)
+}
+
 fn main() {
     use std::sync::atomic::Ordering::*;
     let a = parse();
@@ -402,6 +422,7 @@ fn main() {
 
     let mut pend: Vec<Vec<u8>> = (0..rt::MAX_RINGS).map(|_| Vec::new()).collect();
     let mut counted = vec![0u64; rt::MAX_RINGS];
+    let mut before = (0u64, 0u64); // records and drops of the producers before this one (--next-secs)
     let blk_bytes = a.block_recs * rt::REC;
     let cpu0 = cpu_s();
     let mut t_first: Option<Instant> = None;
@@ -503,6 +524,43 @@ fn main() {
             last_write = Instant::now();
         }
         if was_closed && !any {
+            // --next-secs: this producer has ended; the program meant may be the next one that opens a ring under this name
+            // (a start-up helper with the same environment comes first). Its records follow in the same file, behind a header
+            // of its own. Without the option the first producer that wrote is the only one.
+            if a.next_secs > 0 && !STOP.load(Relaxed) {
+                let was = (map.header().pid, map.header().start_ticks);
+                let t = Instant::now();
+                let next = loop {
+                    match rt::attach(&a.shm) {
+                        Ok(m) if m.header().pid != was.0 || m.header().start_ticks != was.1 => break Some(m),
+                        Ok(m) => m.unmap(),
+                        Err(_) => {}
+                    }
+                    if STOP.load(Relaxed) || t.elapsed().as_secs() >= a.next_secs {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                if let Some(m) = next {
+                    for (r, p) in pend.iter_mut().enumerate() {
+                        emit_block(r, p, &tx, &mut fresh);
+                    }
+                    let (foot, n, d) = footer(&map, &counted);
+                    before = (before.0 + n, before.1 + d);
+                    eprintln!("ringtrace-collect: producer pid {} ended after {n} records, pid {} is the next one", was.0, m.header().pid);
+                    tx.send((2, 0, foot.into_bytes())).unwrap();
+                    tx.send((3, 0, map.meta().into_bytes())).unwrap();
+                    std::mem::replace(&mut map, m).unmap();
+                    pid_usable = !pid_gone(map.header().pid);
+                    stale_since = None;
+                    hdr_sent = false;
+                    counted.fill(0);
+                    still.fill((0, Instant::now()));
+                    max_gap = Duration::ZERO;
+                    last_pass = Instant::now();
+                    continue;
+                }
+            }
             break;
         }
         if !any {
@@ -516,19 +574,8 @@ fn main() {
         emit_block(r, &mut pend[r], &tx, &mut fresh);
     }
     let active = t_first.map(|t| t_last.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-    let nrings = map.rings();
-    let mut ft = String::new();
-    let (mut total, mut drops) = (0u64, 0u64);
-    for r in 0..nrings {
-        let c = map.ctl(r);
-        let d = c.drops.load(Relaxed);
-        ft += &format!("ring={r} os_tid={} events={} drops={d}\n", c.os_tid.load(Relaxed), counted[r]);
-        total += counted[r];
-        drops += d;
-    }
-    let (lost, reused) = (map.header().lost_no_ring.load(Relaxed), map.header().reused.load(Relaxed));
-    drops += lost; // an event whose thread got no ring is a drop too
-    ft += &format!("ring_reuses={reused}\nlost_no_ring={lost}\ntotal_events={total}\ntotal_drops={drops}\n");
+    let (ft, last, last_drops) = footer(&map, &counted);
+    let (total, drops) = (before.0 + last, before.1 + last_drops);
     tx.send((2, 0, ft.into_bytes())).unwrap();
     // The meta text again: the producer may have added lines after we attached.
     tx.send((3, 0, map.meta().into_bytes())).unwrap();

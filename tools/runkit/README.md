@@ -29,7 +29,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 | `runkit-trigger` | Capture frame = scene event + N, per log. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-verdict` | `work BEFORE AFTER`: what a fix is worth from counted work, before any timing (two files, or two folders for a set). Black check over all planes; frame limiter label. See [lessons](../../docs/runkit/lessons.md). |
 | `runkit-fingerprint` | Cache key over cache-affecting inputs only (also `lockkey LOCKFILE`: external crates only), each with evidence. `source PATH...`: a key over source files that a changed comment or blank line does not move. See [lessons](../../docs/runkit/lessons.md). |
-| `runkit-passtimes` | Render pass time by program, from the rows a pass timer logs (whole-pass times and the pipelines drawn in each; patterns configurable): time of passes a program has to itself, and time it shares with others, never divided. `--selftest`. |
+| `runkit-passtimes` | Render pass time by program, from the rows a pass timer logs (whole-pass times and the pipelines drawn in each; patterns configurable): time of passes a program has to itself, and time it shares with others, never divided. `compare --a LOG... --b LOG...`: two builds or programs side by side with counts and spread. `table LOG`: a timer's own tables (rows, pairs, chains). Both refuse (exit 4) a log whose account does not close: lost rows, or a rest over 3 %. `--selftest`. |
 | `runkit-ab-read` | Read an in-run A/B: a flips TSV (epoch, key, value) plus a log of periodic metric lines (configurable regex); per-segment and per-arm n/mean/median, windows that straddle a flip (plus settle seconds) dropped, ABBA pairing. `--selftest`. |
 | `runkit-thermal` | `wait` until macOS thermal pressure is Nominal (timeout), `snap` pressure + cluster frequencies + CPU/GPU power into a TSV per run, `compare` two arms and say THERMAL-CONFOUNDED when pressure or the P-cluster frequency differ beyond a threshold. Needs passwordless `sudo powermetrics`. `--selftest`. |
 | `runkit-critpath` | From an xctrace System Trace, why a thread's frame takes as long as it does. Default: the wait-for chain of a named thread per frame window, recursively (who wakes it, ms per frame each link waits or runs; timeouts, interrupts and wait-for-all loops are not charged to the wrong thread). `waste`: an exact partition of a root thread's wall time (code classes from a config file, wake latency, preemption, sleeps, unassigned), with wait sites, locks, clusters and cores, functions and CPU counters. `export`: the tables it reads. `options`: recording options for one CPU Counters mode. `threads`: instructions, cycles, IPC, GHz and W per thread without a trace. Config: [example](../../docs/runkit/critpath-waste.example.toml). `--selftest`. `wakes DIR` counts who wakes whom per frame, and how many wakes ran under 20 us. `threads`: per thread from the kernel's counts, with `--config`, `--split` and `--out` per thread role and per frame, the cycles split into classes by Time Profiler. Never split with macOS `sample`: it stops the program at each look, and on a test program with a known answer it gave one class 9 to 43 points too much. `profwin`: the counts of a window of a run, from two copies of its live LLVM profile (`%c` in `LLVM_PROFILE_FILE`, built with `-fprofile-update=atomic`; plain counters lose counts between threads). `stretches`: when few threads of a pool run, and why not more (no core, waking, no work). |
@@ -43,10 +43,17 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 | `runkit-contention` | Sample the machine while a command runs and say CLEAN or CONTENDED, naming the neighbour. |
 | `runkit-switches` | The switch registry (`runkit.switches 2`: off values, cache class, live flag, effect counters, depends, conflicts, overrides, consequences, forbidden combinations) and its checks (`lint`, `arm`, `gate`, `paths`); the version-1 ledger with conflict rules (`check`); a scan of the source for names used but not listed, or listed but never read (`inventory`). |
 | `runkit-app` | Is the application running (`running`: by process name and pid file, never by command-line text, so a waiter whose command line holds the run command is not the application), and `lock -- COMMAND`: one application at a time, first come first served, never beside a copy started outside the lock, optional quiet-machine wait. The quiet wait (also the one of `runkit-experiment`, which keeps it in `run.json`) reports the power source and mode and the processes stuck exiting (state `?E`) on a `MACHINE` line; it reports them and refuses nothing. The same check is used by the experiment lock and runner, `runkit-heavy` (`busy_exe`) and `runkit-timing` (`busy_exe`). |
-| `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. |
-| `runkit-compare` | Compare N >= 2 runs of the unchanged program and one of the changed one; only differences larger than the run-to-run noise count. `runs A B` compares two runs with their conditions and refuses a verdict when one that is not under test differs ([guards](docs/guards.md)). `logs A B`: the lines only one log has and the values that differ; `logs --runs`: what goes with the bad runs ([lessons](../../docs/runkit/lessons.md), 34). |
+| `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. `rehearse`: one short run, or a finished log, through the whole adapter, and what is missing. `left DIR`: what a stopped series left behind. `stop DIR`: ends it by the launcher's own way and puts the `put_back` files back. |
+| `runkit-compare` | Compare N >= 2 runs of the unchanged program and one of the changed one; only differences larger than the run-to-run noise count. `runs A B` compares two runs with their conditions and refuses a verdict when one that is not under test differs ([guards](docs/guards.md)). `logs A B`: the lines only one log has and the values that differ; `fields`: medians, spread and conditions of named numbers over many logs, by group. `logs --runs`: what goes with the bad runs ([lessons](../../docs/runkit/lessons.md), 34). |
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. Rules add phases (anchor events: frames count from the anchor, so runs that load at different paces line up), per-frame alignment with a frame slack, counts compared as rates with a tolerance (per bucket or per phase, per key, and for objects made by counted events), and normalised values (fence values as steps). `--phase P` names only one phase's divergences. `--selftest`. |
-| `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). |
+| `runkit-kernel` | Rewriting a GPU kernel from a goal, in seven stages with gates: price, recordings, goal pages, a plain kernel by another hand, writers in closed rooms, judge (Fast / Normal / High), live twin. A stage is refused without the proof of the one before. [Docs](../../docs/runkit/kernel-factory.md). |
+| `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). `profile`: executed instructions, time, limits and every hardware counter for each encoder, by replaying the capture with gpudebug, refused when the replay does not draw the program's picture (`--live`). `compare`: two profiles. |
+| `runkit cancel` | Withdraw your own queued or running jobs: the supervisor ends the whole process tree, gives the reservation back and writes who and why into the record. A job is yours by its owner (`runkit start --owner`, `MPK_RUNKIT_OWNER`), else by the repository it was started from; another's is refused (78). `runkit jobs` says when jobs that run alone keep three or more others waiting for two minutes: whose, how long, and the choice. |
+| `runkit outside` | Runs a program of somebody else in a new empty folder outside every repository; refuses arguments that are paths in a repository or hold a private word (`[outside] words`), and leaves secrets out of its environment. No sandbox. |
+| `runkit-hush` | Holds the busy processes of a session of your own while a run is measured, and lets them go on afterwards (`runkit-hush -h`). |
+| `runkit-gpubusy` | From an Instruments recording (Metal System Trace): what ran at once on the GPU, how long nothing ran and between what, the longest intervals with their names, and what ran alone (a chain in which each waits for the one before). |
+| `runkit-loose` | Finished work that is in no build: branches whose changes no build branch has (by patch identity, so a cherry-picked commit counts as in), with age, and worktrees with changes nobody committed. With `[loose] repo = "...", into = "..."` it runs by itself once a day and at builds, and `runkit jobs` shows the result. |
+| `runkit-prs` | Pull requests and what their checks really say: a job that failed apart from one that never got a machine, warnings behind a green check, merged branches that are still there. `again`: only the jobs without a machine. `merge --tested SHA`: only that commit, only green, and its branch goes. |
 | `runkit-speed-gate` | Compare per-pass timings of a candidate against a reference; a pass regresses only if it moves past a floor in ms, a floor in percent and the reference's own spread. |
 | `runkit memwatch` | One watcher per machine (macOS), for jobs nobody started through a guard: wired and available memory every 250 ms against the `[memguard]` floors; at the floor it stops the biggest process that is yours (executable or working directory under `[memwatch] roots`; no roots: alerts only), SIGTERM then SIGKILL, and logs floor-to-stop time. Never any other process: it names it in an alert. Above the floor, a high mark publishes `level: high` in `$MPK_RUNKIT_HOME/memwatch/state.json`, and while it does new runkit jobs wait. `start`, `stop`, `status [--json]`; `runkit doctor` warns when wired-heavy work has no watcher. |
 | `runkit-memfit` | Pre-flight for a job that will wire memory (GPU no-copy buffers, residency sets): does N MB more fit under the system's and the GPU's limits with a safety floor? Exit 75 when not. `runkit-guard --wired-guard` is the runtime half: samples wired/available memory every 250 ms and stops the job (exit 76) before the kernel watchdog panics the machine. Why: wired memory cannot be paged out, swap and compressor do not help (a 24 GB Mac panicked at 22.5 GB wired with 900 free pages). Settings `MPK_RUNKIT_MEMGUARD_*`, see `lib/runkit_mem.py`. |
@@ -215,7 +222,9 @@ language are documented in `lib/runkit_switchreg.py`; an example is `switches-v2
 `default`, `off` (values meaning off; `unset` in the list = unset is off), `cache_class` (yes/no; unknown is treated as
 yes), `live` (flippable in a running program), `effects` (`stat:F>N`, `delta:F>N`, `log:REGEX`), `depends`,
 `conflicts`, `overrides` (`TARGET [if COND]`), `consequences` (`COND => path`), `forbid` (`CONTEXT: COND # reason`).
-List cells are separated by `;;`. `runkit-switches arm` gives VOID (exit 3) for UNKNOWN, CONFLICT, DEPENDS (inert),
+List cells are separated by `;;`. The optional column `values` says what a value may be (`bool`, `int`, `num`, `size`, `list`, `path`,
+`re:REGEX`, `a|b|c`): any other value is VOID before a run, and so is, without the column, a number with a path glued to it
+(a program reads what it does not know as 0 without a word). A key given twice in one arm, or to `check`, is refused. `runkit-switches arm` gives VOID (exit 3) for UNKNOWN, CONFLICT, DEPENDS (inert),
 OVERRIDDEN and FORBIDDEN; `runkit-switches gate --context play` refuses (exit 78) on CONFLICT and FORBIDDEN;
 `runkit-fresh-gate` applies the same refusal when its ledger is a v2 registry (`[gate] context`, default `play`).
 `runkit-switches sync` builds the registry from v2 parts, the ledger of each branch named in a queue file (through a
@@ -224,6 +233,10 @@ row. `runkit-experiment check/run` with adapter `binary_names.prefixes` refuses 
 registry, a prefixed name in the launch environment missing from it, and an arm that sets an `UNDOCUMENTED` switch,
 and prints `HINT <adapter registry_hint>` naming what to edit; a touched switch with no effect counter gives a WARN line
 naming the code location that reads it (registry column `reader`, else `source`) and the registry file to update.
+
+A job that ends well after its test summaries said that 0 cases ran is **red** (`--cases REGEX` names the count line of
+your own runner; `cases=N` is in the result file). A job that has used under half of a booking of memory after 60 s
+(`[jobs] name_unused_s`), while others wait, says so once in its output.
 
 ### runkit-experiment
 
@@ -240,7 +253,9 @@ process names, `pid_files`: the experiment refuses to start a run beside a runni
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
 run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
-`equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
+`equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`). An in-run run finds for itself how long each arm took after a
+change to stay inside the noise of its block's end (bins of 1 s, median over the arm's blocks; a block under 4 s is too short to tell), says it
+(`SETTLING`, `settling`) and is VOID when `settle_s` is below it. The noise is at least `inrun.settle_tol_pct` (left out: `decision.equiv_pct`).
 
 Verdict guards (off unless the adapter sets them):
 
@@ -256,10 +271,75 @@ Verdict guards (off unless the adapter sets them):
 - `"require": [{"name": TEXT, "log": REGEX, "absent": false}, ...]`: conditions both sides must run under, read back from the
   log of every run (`"absent": true`: no line may match). A run that does not show one is dropped (VOID) and says which. Use
   it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
-  proof that the program followed it.
+  proof that the program followed it. A line that breaks an `absent` condition ends the run there.
+  `"same": true` (the regex has a group): every run of the series must give the same captured value as the first good run, else it is VOID (a place, a
+  seed, a level the program reports; two places are not one scene).
+
+- `--criteria FILE` and the arms column `expect`: the criteria of one experiment (`runkit-experiment -h`). An `alike` guard that an arm is meant to change is asked of
+  the base only, which must come back to where it stood. `"criteria_may": {"equiv_pct": {"max": 3}, "settle_s": {"min": 2}}` says how much wider than the adapter a file may go.
+
+- `"picture": {"shots": "{app_run_dir}/shots", "against_base": true, "differs": "warn", "set": [NAME=VALUE...]}`: `framediff sanity` on the
+  pictures of every run: black, white, magenta, without textures. A run with a broken picture, or with none, is dropped: a speed without a sound
+  picture is no result. With `against_base` a candidate is also compared with the good runs of the base before it (same file names; a place
+  counts only when it differs more than those runs do among themselves); `"differs": "void"` drops it for that, else it is a warning.
+- `"alike": [{"name": "cores", "log": "cores ([0-9]+) of", "max_diff_pct": 0}]` (or `"field": NAME` of the samples): the state of the machine or program in the
+  metric window. A run in which it left the median of the base's runs by more than `max_diff_pct`, for any part of the window, or did not say it, is dropped.
+  With `"steady_pct": N` a run also stands by itself: when the number moved more than that inside its own window (the scene changed on the way), it is
+  dropped, a run of the base too. `"per": FIELD` reads a running count of the log (`draws=([0-9]+)` so far) as growth per unit of a sample's field (frames).
+- `"gpu_alone": {"max_pct": 5, "ok": ["WindowServer"], "tools": ["GPUToolsReplayService", "gpudebug", "gpucapture"]}` (these are the defaults; on with `"machine"`,
+  `false` = off): no launch while another program uses the GPU (waits `quiet.max_wait_s`, then 75), and a run that had one between launch and end is VOID. The `tools`
+  count at any share, others above `max_pct` (in the recording: for 10 s or more). Turn it off, or list the tool in `ok`, when the tool is part of what you measure.
+- `"machine": {"max_others_cpu_pct": 300, "max_others_gpu_pct": 15}` (100 = one core): a run beside which other programs took more than that in the
+  metric window is dropped, with the busiest ones named. Without a recording the load is not known, and the run does not count either.
+  The cores are those of this Mac (`MPK_RUNKIT_CORES`: another number, for a report made elsewhere). Others' CPU is at most what the machine was busy with besides the run (100 of slack): rows that add up to more are not believed, and the run says so.
+- `"held_back": {"gpu_busy_pct": 60, "power_under_pct": 70, "clock_under_pct": 95, "usual": {"system_w": N, "gpu_mhz": N}, "min_earlier": 3}` (on with
+  `"machine"`, `false` = off): a run with the GPU busy, in the fast power mode, without thermal pressure, whose watts and clock are both far under the usual
+  is VOID, "the machine was held back". The usual is the adapter's, else the median of the earlier runs of the same adapter (`power-usual.jsonl` in the state
+  directory; with fewer than `min_earlier` nothing is judged). `run.json` and `verdict.json` hold `power`: the watts of each supply, system and GPU watts, clock.
+- `"screen": "on"` or `"any"` (left out = `any`): every run records at its start, its end and when it changes between (a look every 10 s; a shorter change can be
+  missed) whether the session is locked, whether the displays are on, how many there are and their size and refresh rate: `run.json` `screen` and the `STATE run`
+  line. `on`: no start with a locked session, a dark display or one of the two not read, and a run in which that happens or anything changes is VOID. `any`: the run
+  counts, and the verdict warns that absolute speeds hold for a dark screen only. Runs with different screens get a loud line, in a series and in
+  `runkit-compare runs`. Nothing wakes or unlocks the machine. `MPK_RUNKIT_SCREEN`: a JSON file with the two answers instead (the tests).
+- `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
+  must leave as it was. The content of the paths and the output of the commands are written down before the first run
+  (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.
+- Where a condition holds: `"where": "log"` (default: anywhere in the log), `"started"` (after the ready event) or `"window"` (in the metric window). A program
+  may print what its last start did; only the place tells the two apart.
+
+**GPU time and its clock.** `"metric": {"field": "gpu_ms", "unit": "ms", "by": "cycles", "clock": {"log": "gpu ([0-9]+) MHz"}}` judges in millions of cycles, with ms and MHz beside it.
+`"clock": "machine"` (default) takes the clock from the recording (adapter key `machine`). Without `by`, arms whose GPU clock differed by more than `clock_max_diff_pct` (3, null = no check) are
+refused. `judge` with such an adapter reads finished runs again.
+
+**A guard must be proven before it judges.** Every entry of `require`, `gpu_errors`, and every effect counter of a switch that an arm sets needs logs of real
+runs whose answer is known: at least one that it must let through and one that it must refuse. The adapter key `"proofs": "proofs/proofs.tsv"` names them
+(`# runkit.proofs 1`, columns `guard kind log sha256 note`; the logs lie beside it). `run` judges them first, with the functions that judge a run. A guard
+without both kinds, one that is wrong about a log, or a proof log that changed: nothing starts, exit 78, and it says which guard, which log and why. `check` says the same.
+A new guard is proven in one step from a finished run: `runkit-experiment prove RUN_DIR|LOG --good|--bad NAME --adapter A` (`--good all`: for every guard of that run's arm).
+
+**A good run refused by a wrong guard** is not lost: mend the guard, prove it, then `runkit-experiment judge --again --adapter A DIR` judges the series from its logs.
+`verdict.json` then holds the new verdict and, for each run, what it was and what it is; the first one stays as `verdict-1.json`. A run that is void for another
+reason than a guard (it ended early, no samples) stays void.
 
 Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
 `judge` on a directory recorded without `work` cannot check it and says so.
+
+**Rehearse before a series.** `runkit-experiment rehearse --adapter A --arms T --out DIR [--binary B] [--env-file E]` makes one
+short run of the base (`--arm LABEL`: of that arm, `--all`: of each) with the engine's own code and says of every step whether it works:
+preparation, launch, run folder, log, samples, each field the adapter names, world-ready, conditions, effects, stop, and what
+was not put back. A step is `OK`, `MISSING` (with the nearest line of the log and what to correct), `WARN` or `NOT CHECKED`; the last is
+never counted as good (a short run does not show that the program lives to the end of the window). Exit 0 when nothing is
+missing, 1 when something is; `DIR/rehearsal.json`. `rehearse --adapter A --from LOG|RUN_DIR [VAR=VAL...]` asks the same of a finished run and starts nothing.
+
+**A series ends early** when `stop_after_void` runs (default 2, 0 = never) are void for one same reason (numbers and paths in the
+reason do not count). When only one arm fails so and another arm has passed, that arm is left out and the others go on. The verdict says so in `ended_early`.
+
+**A cache that holds one setting at a time** needs nothing special: the preflight runs again just before each run, and when it fails the
+`prebake` hook prepares that arm again. An arm that cannot be made ready is a void run without a launch.
+
+**After a stop.** `run` and `rehearse` end their program, wait for its processes and give the lock back when they get TERM, INT or HUP.
+`runkit-experiment left DIR` then says what stayed, also after a kill: processes of the runs that still live, watched settings that are
+not as before, the lock, the power state. It changes nothing.
 
 One source of truth for the env: `runkit-experiment env --adapter A --arms T [--env-file E] [--binary B] <arm>|--all
 --out DIR` writes `DIR/<arm>.env`, byte for byte the file that arm launches with (the engine's own writer is used by
@@ -276,17 +356,22 @@ overlay: dicts merge key by key, lists and scalars of the overlay replace; `{ada
 that defines `launch`; chains work, loops are refused. A fix of the shared adapter reaches every overlay.
 
 Order of work: static check of every arm (a finding = VOID, nothing runs); mode: in-run when every differing switch is
-`live` and `cache_class=no` and the adapter has a control channel, else ABAB (order base,cand,cand,base,...); one lock
+`live` and `cache_class=no` and the adapter has a control channel (several candidates in one start: base, a, base, b, ..., backwards every
+other round; each is judged against the base blocks at its own two sides, `beside_base` in `verdict.json`; one that the program refuses or whose
+switch does not act is VOID alone), else ABAB (order base,cand,cand,base,...); one lock
 for the whole experiment; per run: disk budget (78), quiet gate (75), launch, world-ready (none = VOID), effect counters
-of the arm's switches by `effect_deadline_s` (0 = VOID and the run is stopped), window metric with coverage (below
+of the arm's switches by `effect_deadline_s` (0 = VOID and the run is stopped for a switch the arms differ in; for one that is
+the same in every arm it is a warning in `verdict.json`: the scene may give it nothing to do), a ready line with not one line that
+`samples.regex` matches for `samples_grace_s` (60) ends the run and says so, window metric with coverage (below
 `min_coverage` = VOID), fingerprint label; in-run: flips confirmed by `ok_regex`, one unit per block, the label at the
 end must equal the label at the start (a scene fork during the A/B = VOID). Decision (`lib/runkit_decide.py`):
 median per arm, bootstrap CI of the difference, FASTER / SLOWER / SAME / INCONCLUSIVE, judged per label; a candidate
 with no label holding `min_n` runs on both sides is VOID ("cross-label comparison refused"). Every number in
 `verdict.json` carries binary sha, env hash, label, n, coverage and its source. Bundle per run in `DIR/runs/NN-label/`:
+`compilers` in `run.json` and `verdict.json` names every compiler that ran beside a run and the processes that started it.
 `run.json`, `samples.tsv`, `flips.tsv`, `launch.json`, `arm.env`, `reproduce.sh`, `launcher.out`. Also `check`
 (no run), `env`, `judge DIR` (recompute the verdict from the bundles), `fingerprint LOG` and `effects LOG VAR=VAL`
-(label or effect-check a finished log offline). Tests: `test/test_experiment.py` (fake program `test/fake-app.py`).
+(label or effect-check a finished log offline). `judge` with an adapter that names another metric field reads that field from the logs, in the same windows. Tests: `test/test_experiment.py` (fake program `test/fake-app.py`).
 
 ### runkit-pending, runkit-stall-watch, runkit-cache
 
@@ -294,6 +379,13 @@ with no label holding `min_n` runs on both sides is VOID ("cross-label compariso
 matching `requeue_glob`) for the marker. `runkit-stall-watch --match ERE --dir-regex=ERE --stall 600` is meant to run in
 the background or from cron (`--once`). `runkit-cache for BIN` prints the one directory that holds the cache for that
 binary's keys, with exit 3 when none is registered yet and 4 when the registered directory has gone.
+
+### The quiet slot of short timing jobs
+
+A `--class timing` job known to run for at most `[jobs] short_s` seconds (180; from its earlier runs, else from `--timeout`) goes into a slot with the others that ask before it begins. `runkit jobs`
+shows the place and the time. The slot begins when nothing else runs, and is due `[jobs] gather_s` (240) after the first one asked. Until then another job starts only when it is known to end in
+time: give `--timeout`, or it waits. Nothing that runs already is stopped, so a long job started earlier can make the slot later. Jobs that ask after it has begun belong to the next one.
+`gather_s = 0` is the old way (`--drain-max`), which longer timing jobs still use.
 
 ### Job classes: build slots and exclusive measured jobs
 

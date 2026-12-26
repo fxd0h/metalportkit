@@ -30,6 +30,10 @@ conflicts, overrides, consequences, forbidden combinations):
   runkit-switches gate --context C [--env-file F] VAR=VAL ...
                                            launch gate: exit 78 on CONFLICT or FORBIDDEN in context C (one GATE line
                                            each), WARN lines for DEPENDS/OVERRIDDEN; summary `SWITCH-GATE verdict=...`
+  runkit-switches acted --adapter A.json [--env-file F] [VAR=VAL ...] LOG...
+                                           over finished logs: which switches that are on (by these settings, or by default)
+                                           never showed their effect. One NEVER-ACTED line each (its counter stood at 0 in
+                                           every log), BLIND for those nothing could show; exit 1 when one never acted
   runkit-switches paths [--env-file F] VAR=VAL ...   the code paths the consequences turn on
   runkit-switches sync --out FILE [--part FILE]... [--git-repo DIR --refs-file FILE [--git-path P]] [--ref REF]...
                        [--convert 'ARGV with {in} {out} {ref} {repo}'] [--rules FILE] [--binary BIN --prefixes A_,B_]
@@ -127,6 +131,9 @@ def inventory(srcs, rows):
         out.append("%-9s %s readers=%d mentions=%d first=%s" % (tag, name, len(readers.get(name, [])), len(mentions.get(name, [])), first))
     return out
 
+LEDGER_GIVEN = None      # --registry on the command line; else `acted` takes the adapter's
+
+
 def _envargs(a):
     """[--context C] [--env-file F] VAR=VAL ... -> (context, env, touched names given on the command line)."""
     ctx, env, touched, i = "any", {}, [], 0
@@ -136,11 +143,57 @@ def _envargs(a):
         if a[i] == "--env-file":
             env.update(reg.env_file(a[i + 1])); i += 2; continue
         if "=" in a[i]:
-            k, v = a[i].split("=", 1); env[k] = v; touched.append(k)
+            k, v = a[i].split("=", 1)
+            if k in touched:
+                raise SystemExit("runkit-switches: %s is given twice (%r, then %r): only one would count; keep one" % (k, env[k], v))
+            env[k] = v; touched.append(k)
         else:
             raise SystemExit("runkit-switches: unexpected argument %r" % a[i])
         i += 1
     return ctx, env, touched
+
+
+def acted_main(a):
+    """The sweep over old logs: what an experiment says of its own runs, asked of logs that are already there."""
+    import runkit_experiment as E
+    if "--adapter" not in a:
+        print("runkit-switches: acted needs --adapter (it says how the log is read)", file=sys.stderr); return 3
+    i = a.index("--adapter"); adapter_path, a = a[i + 1], a[:i] + a[i + 2:]
+    env, logs, i = {}, [], 0
+    while i < len(a):
+        if a[i] == "--env-file":
+            env.update(reg.env_file(a[i + 1])); i += 2; continue
+        if "=" in a[i] and not os.path.exists(a[i]):
+            k, v = a[i].split("=", 1); env[k] = v
+        else:
+            logs.append(a[i])
+        i += 1
+    try:
+        adapter = E.load_adapter(adapter_path)
+        r = reg.load(LEDGER_GIVEN or adapter["registry"])
+    except (E.EngineError, reg.RegistryError, OSError) as x:
+        print("runkit-switches: %s" % x, file=sys.stderr); return 3
+    seen, read = {}, 0
+    for path in logs:
+        if not os.path.isfile(path):
+            print("runkit-switches: no log %s" % path, file=sys.stderr); return 3
+        t = E.parse_log_file(path, adapter)
+        world = E.world_t(t, adapter.get("world_ready")) if t.samples else None
+        if world is None:
+            print("NOT READ %s: %s" % (path, "no sample matches the adapter" if not t.samples else "the scene never started"))
+            continue
+        read += 1
+        for k, names in E.switches_on(r, env, t, world).items():
+            for n in names:
+                seen.setdefault(n, {}).setdefault(k, []).append(path)
+    never = sorted(n for n, k in seen.items() if set(k) == {"zero"})
+    blind = sorted(n for n, k in seen.items() if set(k) == {"blind"})
+    for n in never:
+        print("NEVER-ACTED %s: on, and its counter stood at 0 in all %d logs" % (n, len(seen[n]["zero"])))
+    for n in blind:
+        print("BLIND %s: on, and nothing in the registry could show that it acts" % n)
+    print("SWITCH-ACTED verdict=%s logs=%d/%d on=%d never=%d blind=%d" % ("VOID" if not read else "FAIL" if never else "PASS", read, len(logs), len(seen), len(never), len(blind)))
+    return 3 if not read else 1 if never else 0
 
 
 def registry_main(a):
@@ -164,7 +217,7 @@ def registry_main(a):
         return 3 if f else 0
     # gate: every registry name present in the environment counts
     f = r.check_arm(env, ctx)
-    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN")]
+    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN", "VALUE")]
     for k, n, m in f:
         print("%s %s %s: %s" % ("GATE" if (k, n, m) in bad else "WARN", k, n, m))
     print("SWITCH-GATE verdict=%s n=%d context=%s" % ("REFUSED" if bad else "PASS", len(bad), ctx))
@@ -301,14 +354,16 @@ def explain(a):
 
 
 def main(a):
-    global LEDGER, EXT
+    global LEDGER, EXT, LEDGER_GIVEN
     if "--registry" in a:
-        i = a.index("--registry"); LEDGER = a[i + 1]; a = a[:i] + a[i + 2:]
+        i = a.index("--registry"); LEDGER = LEDGER_GIVEN = a[i + 1]; a = a[:i] + a[i + 2:]
     if not a or a[0] in ("-h", "--help"):
         print(__doc__); return 2
     if a[0] == "forks":
         import runkit_forks
         return runkit_forks.main(a[1:], PREFIX, EXT)
+    if a[0] == "acted":
+        return acted_main(a[1:])
     if a[0] == "sync":
         return sync_main(a)
     if a[0] == "explain":

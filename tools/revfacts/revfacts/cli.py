@@ -28,7 +28,10 @@ def _show(res: dict, db: Db):
         print(f"symbol  {format_addr(r['address'])}  {r['kind']:<6} {r['name']}  {r['status']}" + (f"  ({r['role']})" if r["role"] else ""))
     for r in res.get("facts", []):
         n = len(db.provenance_of_fact(r["id"]))
-        print(f"fact    {r['id']}  {r['status']}  [{r['scope']}] {r['statement']}{_rng(r)}  evidence:{n}")
+        w = db.withdrawn(r["id"])
+        print(("WITHDRAWN " if w else "fact    ") + f"{r['id']}  {r['status']}  [{r['scope']}] {r['statement']}{_rng(r)}  evidence:{n}")
+        if w:
+            print(f"        {w['date'][:10]}: {w['why']}. " + (f"NOW: {w['now']['id']} {w['now']['status']} {w['now']['statement']}" if w["now"] else "Nothing takes its place"))
     for r in res.get("negatives", []):
         print(f"NEGATIVE searched {r['searched']!r} in {r['scope']}{_rng(r)}: nothing found" + (f"  (limit: {r['coverage']})" if r["coverage"] else ""))
     for r in res.get("questions", []):
@@ -61,6 +64,10 @@ def main(argv=None):
     p = sub.add_parser("q", help="search names, facts, negatives and questions for text; --at ADDR for an address"); p.add_argument("text", nargs="?"); p.add_argument("--at")
     p.add_argument("--json", action="store_true", help="one JSON object (symbols, facts, negatives, questions); with no text, everything")
     p.add_argument("--words", action="store_true", help="with --json: rows that hold every word of the text, else those that hold most (`match`: all, some, none)")
+    p = sub.add_parser("withdraw", help="a fact no longer holds: say why, and what holds instead"); p.add_argument("fact"); p.add_argument("--why", required=True); p.add_argument("--by", help="id of the fact that takes its place")
+    p = sub.add_parser("tried", help="was this tried before? facts, negatives, and the lines of notes that hold every word, the last word of each file first")
+    p.add_argument("words", nargs="+"); p.add_argument("--notes", action="append", default=[], help="a text file or a folder of .md, .tsv and .txt (also MPK_REVFACTS_NOTES, separated by ':')")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("why", help="show the provenance of a fact"); p.add_argument("fact")
     sub.add_parser("stats")
 
@@ -89,6 +96,55 @@ def main(argv=None):
         sys.exit(f"revfacts: {e}")
 
 
+def _notes(paths, words):
+    """[{file, last, line, earlier}]: per file the LAST line that holds every word, and how many earlier ones there are. A note grows at its
+    end, so a correction stands below what it corrects: the last line is the one to read, and the others are never shown as the answer."""
+    import datetime
+    import re
+    files = []
+    for p in paths:
+        p = Path(p).expanduser()
+        if p.is_dir():
+            files += [f for f in sorted(p.rglob("*")) if f.suffix in (".md", ".tsv", ".txt") and f.is_file()]
+        elif p.is_file():
+            files.append(p)
+        else:
+            raise FileNotFoundError(f"no such note: {p}")
+    rx, out = [re.compile(re.escape(w), re.I) for w in words], []
+    for f in files:
+        hits = [(n, l.strip()) for n, l in enumerate(f.read_text(errors="replace").splitlines(), 1) if all(r.search(l) for r in rx)]
+        if hits:
+            out.append({"file": str(f), "line": hits[-1][0], "last": hits[-1][1][:600], "earlier": [n for n, _ in hits[:-1]][-20:], "changed": datetime.date.fromtimestamp(f.stat().st_mtime).isoformat()})
+    return sorted(out, key=lambda x: x["changed"], reverse=True), len(files)
+
+
+def _tried(args):
+    words = [w for x in args.words for w in x.split()]
+    paths = args.notes + [p for p in os.environ.get("MPK_REVFACTS_NOTES", "").split(":") if p]
+    try:
+        db = _db(args)
+    except (SystemExit, FileNotFoundError):
+        db = None                                              # notes alone are an answer too
+    if db is None and not paths:
+        raise ValueError("nothing to look in: give --db or --notes")
+    res = db.find_words(" ".join(words))[0:2] if db else ({}, "none")
+    facts = [dict(r) for r in res[0].get("facts", [])] if res[1] == "all" else []
+    for r in facts:
+        r["withdrawn"] = db.withdrawn(r["id"])
+    neg = [dict(r) for r in res[0].get("negatives", [])] if res[1] == "all" else []
+    notes, n = _notes(paths, words)
+    out = {"format": "revfacts.tried", "version": 1, "words": words, "tried": bool(facts or neg or notes), "facts": facts, "negatives": neg, "notes": notes, "files_read": n, "store_read": db is not None}
+    if args.json:
+        print(json.dumps(out))
+    else:
+        if db:
+            _show({"facts": facts, "negatives": neg}, db)
+        for x in notes:
+            print(f"note    {x['file']}:{x['line']} ({x['changed']}): {x['last'][:300]}" + (f"   [{len(x['earlier'])} earlier line(s) on it: {', '.join(map(str, x['earlier'][-6:]))}; the last one counts]" if x["earlier"] else ""))
+        print(f"TRIED {'yes' if out['tried'] else 'no'} words={'+'.join(words)} facts={len(facts)} negatives={len(neg)} notes={len(notes)} of {n} files store={'read' if db else 'none'}")
+    return 0 if out["tried"] else 1
+
+
 def _run(args):
     if args.cmd == "init":
         if args.binary:
@@ -104,8 +160,12 @@ def _run(args):
         d = rea.detect()
         print(json.dumps(d))
         return 0 if d["available"] else 1
+    if args.cmd == "tried":
+        return _tried(args)
     db = _db(args)
     c = args.cmd
+    if c == "withdraw":
+        db.withdraw(args.fact, args.why, args.by); print("withdrawn"); return
     if c == "sync-rea":
         print(_sync(db, args)); return
     if c == "add":
@@ -135,7 +195,12 @@ def _run(args):
                 res, how["match"], how["words_not_found"] = db.find_words(args.text)
             else:
                 res = db.at(args.at) if args.at else db.find(args.text or "")
-            print(json.dumps(dict({k: [dict(r) for r in v] for k, v in res.items()}, **how)))
+            out = {k: [dict(r) for r in v] for k, v in res.items()}
+            for r in out["facts"]:
+                w = db.withdrawn(r["id"])
+                if w:
+                    r["withdrawn"] = w
+            print(json.dumps(dict(out, **how)))
         elif args.at:
             _show(db.at(args.at), db)
         elif args.text:

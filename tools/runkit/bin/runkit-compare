@@ -27,6 +27,8 @@ under-sample noise (items that differ only across more runs): use as many OFF ru
   runkit-compare logs A B   |   runkit-compare logs --runs [--good RE] [--bad RE] [--log GLOB] PATH...
       Why did this start die and that one live: the lines that only one log has and the values that differ; with --runs, the values
       and lines that go with the bad runs. `runkit-compare logs -h` says all of it.
+  runkit-compare fields --field gpu_ms [--group RE] [--adapter A.json] PATH...
+      What do these logs say: medians, spread and conditions of named numbers over many logs, by group. `runkit-compare fields -h`.
 Also accepts directories: DIR is read as DIR/digests.tsv (digest) or DIR/signatures.tsv (sig)."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
@@ -115,6 +117,10 @@ def main(a):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
         import runkit_runs
         return runkit_runs.main(rest)
+    if c == "fields":
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+        import runkit_fields
+        return runkit_fields.main(rest)
     if c == "logs":
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
         import runkit_logs

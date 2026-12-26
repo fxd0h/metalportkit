@@ -6,9 +6,10 @@ that can be fast, slow or fork from fast to slow, switches with effect counters,
   fake-app.py ctl RUN_DIR VAR=VAL..  the control client: hands the assignment to the running program, prints its reply
 
 Environment: FAKE_SCENE fast|slow|fork, FAKE_FORK_S (fork: seconds after world), FAKE_WORLD_S, FAKE_DT, FAKE_RUN_S,
-FAKE_SEED, FAKE_NOISE (ms sd). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
+FAKE_SEED, FAKE_NOISE (ms sd, 0). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
 does nothing when APP_LEGACY=1), APP_INERT (counter inert_hits never moves), APP_LANES (log 'pool: lanes=N'),
-APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
+APP_ONCE (log
+'took: APP_ONCE=N' only as the change is made), APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
 PATH creates it and prints one GPU error line.
 """
 import os
@@ -39,13 +40,14 @@ def run():
     sw = {k: v for k, v in e.items() if k.startswith("APP_")}
     scene = e.get("FAKE_SCENE", "fast")
     world_s, dt = float(e.get("FAKE_WORLD_S", "0.3")), float(e.get("FAKE_DT", "0.05"))
-    run_s, fork_s = float(e.get("FAKE_RUN_S", "60")), float(e.get("FAKE_FORK_S", "1.0"))
+    run_s, fork_s = float(e.get("FAKE_RUN_S", "600")), float(e.get("FAKE_FORK_S", "1.0"))
     rng = random.Random(int(e.get("FAKE_SEED", "1")))
-    noise = float(e.get("FAKE_NOISE", "1.0"))
+    # none unless asked: three blocks a side of a noisy A/A are SLOWER or FASTER by chance, the more often the less a busy machine prints
+    noise = float(e.get("FAKE_NOISE", "0"))
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     t0 = time.time()
     turbo = inert = 0
-    k = 0
+    k, broke = 0, False
     while True:
         t = time.time() - t0
         if t > run_s:
@@ -55,6 +57,10 @@ def run():
             os.remove("ctl.in")
             for x in line:
                 n, v = x.split("=", 1)
+                # APP_ONCE: a switch that says it was taken once, as the change is made, before the answer to the flip
+                if n == "APP_ONCE" and v != "0" and sw.get(n, "0") != v:
+                    print("took: APP_ONCE=%s" % v, flush=True)
+                    time.sleep(dt)
                 sw[n] = v
             with open("ctl.ack.tmp", "w") as f:
                 f.write("ok " + " ".join(line) + "\n")
@@ -77,7 +83,10 @@ def run():
         if world and once and not os.path.exists(once):
             open(once, "w").close()
             print("gpu error: command buffer failed", flush=True)
-        if k % 10 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
+        if "FAKE_BREAK_AT" in e and sw.get("APP_FAST") and t >= float(e["FAKE_BREAK_AT"]) and not broke:     # a line that must not appear, in the arm APP_FAST
+            broke = True
+            print("pool: lanes=0", flush=True)
+        if k % 3 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
             print("pool: lanes=%d" % (0 if sw.get("APP_LEGACY", "0") not in ("0", "") else 4), flush=True)
         k += 1
         time.sleep(dt)

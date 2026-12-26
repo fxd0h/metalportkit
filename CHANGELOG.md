@@ -2,6 +2,92 @@
 
 ## Unreleased
 
+- `runkit-kernel`: rewriting a GPU kernel is now a tool with gates, not a note. A program under the floor gets no contract, a goal page that tells the method is refused, no
+  writer starts before a plain kernel agrees, every kernel comes as Fast / Normal / High with limits each, and the entry closes only after a live twin where the player's
+  level switches the forms. Each refusal was made from work that had been thrown away. Skill `write-a-kernel-from-a-goal`; MCP tool `kernel_status`.
+- Guards, each made from a mistake that cost a measurement or an evening, and each with a test that makes the mistake again:
+  - `runkit start --after ID`, `--after-ok ID`: steps are chained by the id of the job before; with `--after-ok` the next one is refused when that one failed. A name that is no
+    job is an error at once. Hook `refuse-waiting-loops.py` refuses a loop that waits by looking for a process name.
+  - `runkit-experiment`, adapter key `alike`: numbers the log gives of the machine or the program (cores, clock, power). A run unlike the runs of the base is dropped.
+  - `alike` takes `steady_pct` and `per`: a scene that changed inside the window (draws a frame from 1,170 to 6,900) drops the run. `machine` takes `max_others_cpu_pct` and
+    `max_others_gpu_pct`: a run beside busy programs is dropped. Both runs of one comparison had counted as good without them.
+  - `runkit-hush`: holds the busy processes of your own session (agents' shells, builds, searches) still while a run is measured, and lets them go on after it, also
+    when it is killed itself. A run beside 10 busy cores had been thrown away.
+  - A log that says `disturbs=WHAT` was made by a measuring that changes what it measures: `runkit-compare fields` refuses to compare it with a plain run (78).
+  - `revfacts withdraw ID --why TEXT --by ID`: a claim that no longer holds is shown only with what holds now. `revfacts tried WORDS --notes DIR`: was this tried, from the store and from
+    notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.
+  - `[loose] repo, into`: `runkit-loose` runs by itself once a day and at builds, and `runkit jobs` says what is in no build.
+  - `runkit outside -- CMD`: a program of somebody else runs in an empty folder outside every repository, without secrets or private words.
+- `runkit-experiment` in-run A/B takes several candidates, each against the base blocks beside it. `judge` with another metric field reads it from the log; before, it repeated the first
+  field's numbers. A run whose log is gone is then void.
+- `runkit-experiment`, `metric` with `"by": "cycles"`: GPU ms times the clock (`"clock": "machine"` or `{"log": REGEX}`). A verdict in ms is refused when the GPU's clock differed by more than
+  `clock_max_diff_pct` (3) between the arms. Every run says its power state and what the Mac did in the ten minutes before.
+- `machine`: the other programs' share of the CPU is never more than the machine was busy with besides the run (one core of slack). A row that named 936 % while
+  18 cores were 34 % busy had dropped good runs; the lines of the run now say that the row is false.
+- `require`: a run ends at the first line that breaks an `absent` condition, not at the end of its window (one had gone on for 130 s after it was lost).
+- Hook `refuse-wide-search.py`: refuses `find` over `/`, a home or `/Volumes` as a whole and names your folders. A line in the rules had not been enough.
+- `runkit-experiment`, adapter key `gpu_alone` (on with `machine`): nothing is launched while another program uses the GPU (75), and a run that had one between launch
+  and end is dropped. GPU tools count at any share, other programs above 5 %. Our own tools had held the GPU at two starts of the measured program.
+- `runkit doctor --scripts`: RK010 warns of a guard that asks for a program's name (`pgrep -x NAME`), not for what it does. Such a guard had put every compiler
+  to sleep while shaders were being prepared.
+- `runkit-switches acted --adapter A.json LOG...`: over finished logs, which switches were on and never acted. One had been on in 151 logs.
+- `runkit-experiment --criteria FILE` (and the arms column `expect`): who asks says before the start what an arm is meant to change, what counts and how
+  wide the limits are, each with a reason. Frozen into the plan; wider only as far as the adapter's `criteria_may`; other criteria afterwards give at most LEAD.
+  An arm that was meant to draw more had voided a whole series. A base that changes and stays changed is now told as a finding.
+- `runkit-hush` takes the window the engine writes into its log; a `--max` shorter than the window is refused before the launch.
+- Mended: `judge --again` took an in-run `alike` reason out and did not ask the guard again.
+- Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
+- **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
+  begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and
+  afterwards only what ends before a job that already runs. Before, the first in line stood aside, and each one after it began its patience anew: nine jobs of 20 s waited up to 17 minutes.
+- **May break:** timing jobs have a wall cap of 1800 s (it was 3600): `--timeout S`, or `[caps] timing`.
+- `runkit cancel ID...` withdraws your own queued or running jobs with their whole process tree; the record says who and why. `runkit start --owner`, `MPK_RUNKIT_OWNER`. MCP
+  server: `cancel_job`, for jobs of its own session. `runkit jobs` and `list_jobs` say when jobs that run alone keep three or more others waiting.
+- `runkit-gpucap profile` gives what the GPU really did, for each encoder: executed instructions, time, what limited it, and the mean of 92 hardware counters (M5
+  Max) while it ran; for each pipeline the executed instructions of its calls. New: `--exec`, `--repeat` (each in a session of its own: a second `profile run` in one
+  session repeats the first one's figures), `--live PICTURE` (the replay's picture is compared with the program's, refused with 78 when it differs), exit 79
+  when the GPU restarted during the replay. `runkit-gpucap compare`: two profiles. `test/test_gpuprofile.sh` proves it on a program of known work.
+- `runkit-gpubusy`: what ran at once on the GPU in an Instruments recording, how long nothing ran, what ran longest and what ran alone.
+- `runkit-compare fields`: medians, spread and conditions of named numbers over many logs, by group.
+- `runkit-loose`: work that is in no build, by patch identity, and uncommitted worktrees. `runkit-prs`: what the checks of the pull requests really say.
+- `runkit-experiment`, adapter key `picture`: `framediff sanity` on the pictures of every run; a run with a broken picture, or none, is dropped.
+- `framediff sanity --base` can be given several times: a place counts only when it differs more than the bases do among themselves.
+- Mended: `framediff sanity --base FOLDER` compared nothing and passed, because it looked for the full path of a picture in the base. It compares by name now, a
+  picture without a base is named, and a comparison that compared nothing is exit 3.
+- MCP server: `what_do_logs_say`, `is_picture_sound`, `where_gpu_time_goes`, `what_is_not_merged`, `are_pull_requests_ready`, `are_agents_stuck`. A stopped experiment is read by `read_experiment`: what it left behind.
+- `runkit-experiment rehearse`: before a series, one short run through the whole adapter (or `--from` a finished log, nothing started), and a list of what is
+  missing: preparation, launch, run folder, log, samples, fields, ready event, conditions, effects, stop, settings not put back. In the MCP server: `check_experiment`
+  with `tried_on`, and `read_experiment` on a rehearsal.
+- `runkit-experiment run` ends a series after two runs void for one same reason (adapter `stop_after_void`, 0 = never), and leaves out one arm that fails alone. Twice a
+  series of up to eight runs had failed for one fault of its adapter, every run.
+- `runkit-experiment run` prepares an arm again just before each of its runs (preflight, then the prebake hook when it fails): a cache that holds one setting at a
+  time no longer refuses the arms prepared before the last one. An arm that cannot be made ready is void without a launch.
+- `runkit-experiment`, adapter key `put_back`: files and command outputs a run must leave as they were; a difference ends the series. `runkit-experiment left DIR` says
+  what a stopped or killed series left: processes, settings, lock. `run` ends its program and gives the lock back on TERM, INT and HUP; before, the program stayed.
+- Mended: `^` in `app_run_dir_regex` matched only at the very start of the launcher's output, now at each line.
+- `runkit-passtimes compare --a LOG... --b LOG...`: two programs or two builds, ms a frame by program and by pass size, counts beside each other, the spread of
+  several logs an arm. `runkit-passtimes table LOG`: the tables a timer writes beside its log: what each row costs and waits for, the pairs that run beside each
+  other, the chains of small programs. Both REFUSE (exit 4) a log whose account does not close: lost rows, or more than 3 % of the GPU time in no row. A timer that
+  loses the stamps of a third of its rows still prints a table that looks whole.
+- **May break:** `runkit-experiment run` starts nothing (exit 78) until every guard of the adapter is proven: each `require` entry, `gpu_errors`, and each effect counter
+  of a switch that an arm sets needs a log it must let through and one it must refuse (adapter key `proofs`, `runkit-experiment prove RUN --good|--bad NAME`). A condition had
+  read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
+- The quiet gate of `runkit-experiment` and `runkit-app` says who held a measurement up: `HELD UP for 240 s by cargo in /work/engine: 3.1 cores for 200 s`, by program and
+  the repository it works in. `run.json` keeps it (`quiet.held_up_by`), and the verdict sums it up. This needs `runkit-machine`.
+- `runkit-experiment prove --made LINE --after REGEX`: a stand-in proof for an effect no real run has shown yet, marked MADE UP until a real log replaces it. An effect that comes after
+  the deadline is told from one that is missing. An effect that only reads the setting back counts as "arrived only", in `check` and in the verdict.
+- Every run of `runkit-experiment` says which switches that are on, also by default, acted, only arrived, never acted, or have nothing that could show it.
+- `require`: `"where": "started"` or `"window"` says where in the log a condition must hold.
+- `runkit-experiment judge --again DIR`: a series whose guards were wrong and whose data is sound is judged from its logs with the mended adapter. Both verdicts are kept.
+- **One command installs everything on a clean Mac:** `curl ... install.sh | sh` needs no Homebrew, Rust or git. A release carries prebuilt commands (macOS arm64, Linux x86_64), taken only when
+  they were built from exactly the sources being installed; a missing Python, `zstd` or Rust is fetched as a private copy, pinned and checked. A needed piece that is missing now stops the
+  installer; it no longer goes on with a warning. `--build`, `--client`, `--no-setup` are new. A Rust of yours that is too old is no longer updated: a private one is used.
+- **`metalportkit setup`** connects the skills, the MCP server and the hooks to Claude Code, Codex, Antigravity and OpenCode, and `--remove` takes them out again
+  ([docs/install.md](docs/install.md#coding-agents)). The installer calls it, and `--uninstall` calls `--remove`.
+- `metalportkit doctor` looks at each coding agent: links to nothing, a server that is off or does not answer, hooks that do not run. It names a project where Claude Code has the server in the
+  enabled and in the disabled list. `--client X` makes that agent required. Rust and git are no longer failures when nothing needs them; an installed command that does not start is one.
+- Hooks: one dispatcher for four clients, with a notice at the start of a session. Guards set up by `setup` are off until `hooks.json` configures them. Hooks you wired by hand work as before.
+- `tools/requirements.txt` pins numpy exactly, with hashes.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
   compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
 - `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.
@@ -18,7 +104,7 @@
   program's path and arguments come from the system now, not from the text of `ps`.
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
-- LESSONS.md: 34 to 40.
+- LESSONS.md: 34 to 45.
 - `runkit-machine` (new crate `runkit-tools`): a very light recorder of what a machine does during a run, and which program does it. GPU, CPU, power, clocks,
   fans, temperatures, disks and memory, with GPU time by process, without `sudo` and without starting other processes. `sample`, `record`, `report`, `fields`, `cost`.
   It gives the instructions and cycles of the run, its threads and the other programs, as sum, rate and IPC, and per frame when told how many frames there were.

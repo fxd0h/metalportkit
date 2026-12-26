@@ -172,6 +172,7 @@ impl Table {
 
     /// Differences of the processes, then the families: `read_family` gives the counters of one.
     pub fn end(&mut self, mut read_family: impl FnMut(u64) -> Option<Usage>) {
+        let newest = self.old.iter().map(|p| p.start).max().unwrap_or(0);
         let mut at = 0;
         let mut kept = 0;
         for i in 0..self.now.len() {
@@ -188,8 +189,9 @@ impl Table {
                         p.delta = p.total.since(o.total);
                     }
                 }
-                // started since the last reading (also when its pid was seen before): all it did is new
-                None if !self.first && p.readable => p.delta = p.total,
+                // started since the last reading (also when its pid was seen before): all it did is new. One that began before the
+                // newest process of the last reading was there and was missed: what it did since is not known
+                None if !self.first && p.readable && p.start >= newest => p.delta = p.total,
                 None => {}
             }
             self.now[i] = p;
@@ -244,8 +246,10 @@ impl Table {
                     t.since(o.total)
                 }
                 Some(_) => continue,
-                None if self.first => continue,
-                None => t,
+                // No member was alive at the last reading. The family itself can be hours old and hold all that its ended members
+                // ever did, and nothing tells how much of it is new: this reading is only its start. What its live members did is
+                // in their own rows. (Counted whole, a shell's family once "used" 173 cores of 18.)
+                None => continue,
             };
             f.rest = grown.since(members);
             let idle = grown.cpu_ns < f.dt_ns / 1000 && grown.read + grown.written < f.dt_ns / 100_000;
@@ -334,6 +338,30 @@ mod tests {
         take(&mut t, &[fam(1, u(110, 0)), hidden], &[(5, u(390, 0)), (6, u(75, 0))]);
         assert_eq!((t.fam[0].rest, t.fam[0].unreadable, t.fam[0].lead), (u(80, 0), 0, 1));
         assert_eq!((t.fam[1].rest, t.fam[1].unreadable, t.fam[1].lead), (u(25, 0), 1, 3));
+    }
+
+    #[test]
+    fn a_family_that_comes_back_does_not_bring_its_life_with_it() {
+        let mut t = Table::with_capacity(8);
+        let fam = |pid, start, total| Proc { family: 5, ..p(pid, start, total) };
+        take(&mut t, &[p(1, 1, u(0, 0)), fam(2, 1, u(900, 0))], &[(5, u(1_000_000, 0))]);
+        take(&mut t, &[p(1, 1, u(0, 0))], &[(5, u(1_000_000, 0))]); // its last member has ended, the family lives on
+        take(&mut t, &[p(1, 1, u(0, 0)), fam(3, 9, u(7, 0))], &[(5, u(1_000_007, 0))]);
+        assert_eq!((t.now[1].delta, t.fam[0].rest), (u(7, 0), u(0, 0)));
+        // and from then on it is counted: member 3 did 3, one that came and went 20
+        take(&mut t, &[p(1, 1, u(0, 0)), fam(3, 9, u(10, 0))], &[(5, u(1_000_030, 0))]);
+        assert_eq!((t.now[1].delta, t.fam[0].rest), (u(3, 0), u(20, 0)));
+    }
+
+    #[test]
+    fn a_process_that_one_reading_missed_does_not_bring_its_life_with_it() {
+        let mut t = Table::with_capacity(8);
+        take(&mut t, &[p(1, 5, u(1, 0)), p(2, 3, u(5_000, 0))], &[]);
+        take(&mut t, &[p(1, 5, u(1, 0))], &[]);
+        take(&mut t, &[p(1, 5, u(1, 0)), p(2, 3, u(5_010, 0)), p(3, 6, u(4, 0))], &[]);
+        assert_eq!((t.now[1].delta, t.now[2].delta), (u(0, 0), u(4, 0)));
+        take(&mut t, &[p(1, 5, u(1, 0)), p(2, 3, u(5_012, 0)), p(3, 6, u(4, 0))], &[]);
+        assert_eq!(t.now[1].delta, u(2, 0));
     }
 
     #[test]

@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """runkit-experiment: run an A/B experiment from an arms table and judge it; the verdict is data (verdict.json).
 
-  runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
+  Criteria of one experiment, written before the start (check, run, rehearse): [--criteria FILE] and the column `expect` of the
+arms table ("GUARD: WHY"). JSON {"format": "runkit.experiment-criteria", "version": 1, "reason": TEXT, "expect": {ARM: {GUARD: WHY}},
+"set": {KEY: {"value", "why"}}, "require": [LINE + "why"], "report": [{"name", "log"|"field", "per", "why"}]}. They are frozen into
+plan.json with their hash and shown with the verdict. A limit is widened only as far as the adapter's "criteria_may" allows (78).
+`judge` uses the frozen ones; with other ones (`judge ... --criteria FILE`) it gives at most LEAD. Keys: runkit_criteria.SET.
+
+runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
       nothing runs, nothing is queued: the whole static validation (arms parse, registry, forbid rules, unknown
       variables, binary registry gaps, the cache stamp of every arm through the adapter's preflight with the arm's exact
       env file), every problem printed (ARM-CHECK lines), the mode the engine would use and why in-run A/B is refused.
@@ -10,12 +16,36 @@
   runkit-experiment env --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] --out DIR <arm>|--all
       writes DIR/<arm>.env: the EXACT env file that arm launches with (same code as launch, preflight and prebake).
       Any external tool (prebake, cache check, a hand launch) reads this file; nobody rebuilds an env by hand.
+  runkit-experiment rehearse --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F] [--arm LABEL | --all]
+                             [--seconds N | --full] [--json]
+      BEFORE a series: one short run of the base (or of LABEL, or of every arm) through the whole adapter, under the lock, and
+      what is missing: preparation, launch, run folder, log, samples, their fields, world-ready, conditions, effects, stop,
+      what was not put back. No speed is judged and the machine need not be quiet. DIR/rehearsal.json. Exit 0 nothing missing, 1 something is.
+  runkit-experiment rehearse --adapter A.json --from LOG|RUN_DIR [--env-file F] [--json] [VAR=VAL ...]
+      the same for a finished log or run folder: starts nothing; launch, stop and put back are then NOT CHECKED
+  runkit-experiment stop DIR
+      end what a series in DIR left running (the engine if it lives, else the adapter's stop command, then signals) and put back the files
+      that "put_back" names from the copies taken before the first run. Exit 0 all as before, 1 something is not.
+  runkit-experiment left DIR [--json]
+      after a series that was stopped or killed: processes of its runs that still live, settings of "put_back" that are not as
+      before, a lock still held, the power state. Changes nothing. Exit 0 nothing left, 1 something is
   runkit-experiment run --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F]
                         [--mode auto|inrun|abab] [--repeats N]
       under one lock: disk budget and quiet-machine gate before every run, launch, world-ready anchor, effect counters
       (0 or overridden = VOID), scene fingerprint + label, window metric with coverage, evidence bundle per run
       (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
-      DIR/plan.json, DIR/verdict.json, DIR/engine.log.
+      DIR/plan.json, DIR/verdict.json, DIR/engine.log. Every arm is prepared again just before each of its runs (preflight,
+      then prebake if that fails). The series ends early after two runs void for one same reason (adapter stop_after_void),
+      or when a run did not put back what "put_back" names; one arm that fails alone is left out and the others go on.
+  runkit-experiment prove RUN_DIR|LOG --good|--bad NAME|all --adapter A.json [--note TEXT]
+      take a finished run as a proof of a guard: a log that `require` NAME, the effect of the switch NAME or gpu_errors must let through
+      (--good) or refuse (--bad). Copies the log beside the adapter's "proofs" file, writes the row, judges it. Every guard needs both
+      kinds; without them, or when it judges one wrong, `run` starts nothing (exit 78) and says which log and why. With no RUN: judge all proofs
+  runkit-experiment prove RUN_DIR|LOG --good NAME --made LINE --after REGEX --adapter A.json
+      for an effect nobody has seen in a real run yet: LINE goes into a copy of a real log, behind the first line that matches REGEX. The row says
+      MADE UP; the first run that shows the effect says so, and a real --good log takes its place
+  runkit-experiment judge --again --adapter A.json DIR  a series whose guards were wrong and whose data is sound: judge it from its logs with the
+      mended adapter. The first verdict stays (verdict-N.json), and each run says what it was and what it is
   runkit-experiment judge --adapter A.json DIR          recompute DIR/verdict.json from the run bundles
   runkit-experiment fingerprint --adapter A.json LOG    offline: world-ready time, fingerprint, label and window
       metric of one finished log (no arrival times: an old run can be labelled after the fact)
@@ -35,12 +65,18 @@ Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; ex
 """
 import json
 import os
+import signal
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import mpk_verdict as V  # noqa: E402
+import runkit_app as A  # noqa: E402
+import runkit_criteria as C  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_left as L  # noqa: E402
+import runkit_rehearse as H  # noqa: E402
+import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 
@@ -64,8 +100,77 @@ def opts(a, names, flags=()):
 def summary(v):
     for g in v.get("guards", []):
         print("GUARD " + g)
+    for x in v.get("states", []):
+        print("STATE run %s %s: %s" % (x["run"], x["arm"], x["state"]))
+    for c in v["comparisons"]:
+        k = c.get("clock") or {}
+        if k.get("base_ms") is not None and c.get("delta_pct") is not None:
+            print("CYCLES %s: %.2f to %.2f million (%+.1f %%); in time %.2f ms at %.0f MHz to %.2f ms at %.0f MHz" % (
+                c["cand"], c["median_base"], c["median_cand"], c["delta_pct"], k["base_ms"], k["base_mhz"], k["cand_ms"], k["cand_mhz"]))
     decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
+    for x in v.get("findings", []):
+        print("FINDING run %s: %s" % (x["run"], x["text"]))
+    for name, per in (v.get("report") or {}).items():
+        print("REPORT %s: %s" % (name, ", ".join("%s %g" % kv for kv in per.items())))
+    if v.get("criteria"):
+        print("CRITERIA %s: %s" % (v["criteria"]["sha256"][:12], "; ".join(v["criteria"]["changes"]) or "nothing changed"))
+    if v["verdict"] == "LEAD":                     # not a word of the shared line: something to measure again, never a pass
+        print("EXPERIMENT verdict=LEAD n=%d mode=%s decision=%s" % (v["n"], v["experiment"]["mode"], decs))
+        return 3
     return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
+
+
+def rehearsal(steps, how, o):
+    r = H.report(steps, how)
+    if o.get("out"):
+        with open(os.path.join(o["out"], "rehearsal.json"), "w") as f:
+            json.dump(r, f, indent=1)
+    if o.get("json"):
+        print(json.dumps(r))
+        return V.EXIT[r["verdict"]]
+    for s in steps:
+        print("%-11s %-24s %s%s" % (s["state"], s["step"], s["what"], "\n%-36s -> %s" % ("", s["fix"]) if s.get("fix") else ""))
+    return V.finish("rehearsal", r["verdict"], len(steps), missing=",".join(r["missing"]) or "-", not_checked=len(r["not_checked"]))
+
+
+def left(d, as_json):
+    """What a series left behind, from its state.json and the processes.json of its runs."""
+    sp = os.path.join(d, "state.json")
+    if not os.path.isfile(sp):
+        raise E.EngineError("%s has no state.json: no run of runkit-experiment started there" % d, 3)
+    before, procs, runs = L.read(sp), [], os.path.join(d, "runs")
+    seen = 0
+    for n in sorted(os.listdir(runs)) if os.path.isdir(runs) else []:
+        p = os.path.join(runs, n, "processes.json")
+        if os.path.isfile(p):
+            seen += 1
+            with open(p) as f:
+                procs += L.still(json.load(f))
+    moved = L.moved(before)
+    lock = before.get("lock")
+    held = A.holder(lock) if lock else ""
+    held = held if held.endswith(d) else ""                   # another experiment that holds it now is not a leftover of this one
+    r = {"format": "runkit.experiment-left", "version": 1, "verdict": "FAIL" if procs or moved or held else "PASS", "processes": procs, "not_put_back": moved,
+         "lock": lock, "held_by": held, "power": A.machine_state(), "watched": len(before["paths"]) + len(before["commands"]), "runs_with_processes": seen}
+    if as_json:
+        print(json.dumps(r))
+        return V.EXIT[r["verdict"]]
+    for x in procs:
+        print("PROCESS %d %s (since %s)" % (x["pid"], x["name"], x["start"]))
+    for x in moved:
+        print("NOT PUT BACK " + x)
+    if held:
+        print("LOCK HELD %s by %s" % (lock, held))
+    if not r["watched"]:
+        print("NOTE no path or command was watched (adapter key put_back): moved settings are not known")
+    print("STATE " + A.state_line(r["power"]))
+    return V.finish("left", r["verdict"], len(procs) + len(moved) + bool(held))
+
+
+def stopped(sig, _frame):
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # a second one must not cut the clean-up short
+        signal.signal(s, signal.SIG_IGN)
+    raise E.EngineError("stopped by %s: the program was asked to end and the lock given back; what stayed: runkit-experiment left OUT" % signal.Signals(sig).name, 128 + sig)
 
 
 def main(a):
@@ -73,7 +178,23 @@ def main(a):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all", "--json"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds", "--good", "--bad", "--note", "--made", "--after", "--criteria"), ("--quiet-log", "--all", "--json", "--full", "--again"))
+    if cmd == "left":
+        if len(rest) != 1:
+            raise E.EngineError("left takes the --out directory of an experiment")
+        return left(os.path.abspath(rest[0]), o.get("json"))
+    if cmd == "stop":
+        if len(rest) != 1:
+            raise E.EngineError("stop takes the --out directory of an experiment")
+        try:
+            done, stands = L.stop(os.path.abspath(rest[0]))
+        except (OSError, ValueError) as x:
+            raise E.EngineError("stop: %s" % x)
+        for x in done:
+            print("STOP " + x)
+        for x in stands:
+            print("STILL " + x)
+        return V.finish("stop", "FAIL" if stands else "PASS", len(stands))
     if "adapter" not in o:
         raise E.EngineError("--adapter is required")
     ad = E.load_adapter(o["adapter"])
@@ -89,6 +210,9 @@ def main(a):
                                             ad["metric"]["field"])
         print(json.dumps(out))
         return 0 if w is not None else 3
+    if cmd == "rehearse" and o.get("from"):
+        env = R.env_file(o["env-file"]) if o.get("env-file") else {}
+        return rehearsal(H.offline(ad, os.path.abspath(o["from"]), dict(x.split("=", 1) for x in rest if "=" in x), env), o["from"], o)
     if cmd == "effects":
         if not rest:
             raise E.EngineError("effects takes a log file and VAR=VAL ...")
@@ -110,15 +234,55 @@ def main(a):
             print("EFFECT %s %s value=%s %s (%s)" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"], e["how"]))
         bad += sum(1 for e in eff if not e["ok"])
         return V.finish("effects", "VOID" if bad else "PASS", len(eff), findings=bad, world_t=w)
+    if cmd == "prove":
+        reg = R.load(ad["registry"]) if ad.get("registry") else R.Registry([], 2)
+        kinds = [k for k in ("good", "bad") if o.get(k)]
+        if len(rest) > 1 or len(kinds) != (1 if rest else 0):
+            raise E.EngineError("prove takes one run and --good NAME or --bad NAME; alone it judges all proofs")
+        if rest:
+            log, guards = PR.add(ad, reg, os.path.abspath(rest[0]), kinds[0], o[kinds[0]], o.get("note", ""), o.get("made"), o.get("after"))
+            print("TAKEN %s as a %s log of %s" % (log, kinds[0], ", ".join(guards)))
+        rows = PR.read(ad["proofs"]) if ad.get("proofs") and os.path.isfile(ad["proofs"]) else []
+        got = PR.check(ad, reg, {r["guard"][7:] for r in rows if r["guard"].startswith("effect:")})
+        if rest:
+            got = [p for p in got if p["guard"] in guards]
+        for p in got:
+            print("PROOF %s %s: %d good, %d bad%s" % ("ok " if p["ok"] else "RED", p["guard"], p["good"], p["bad"], ("; " + p["why"] if p["why"] else "") + ("; %d MADE UP: replace it with the first real run" % p["made_up"] if p["made_up"] else "") +
+                                                                 ("; ARRIVED ONLY: it reads the setting back, it does not show that the switch acted" if p["arrived_only"] else "")))
+        return V.finish("proofs", "PASS" if got and all(p["ok"] for p in got) else "FAIL" if got else "VOID", len(got))
     if cmd == "judge":
         if len(rest) != 1:
             raise E.EngineError("judge takes one experiment directory")
+        with open(os.path.join(rest[0], "plan.json")) as f:
+            plan = json.load(f)
+        given = C.load(o["criteria"]) if o.get("criteria") else None
+        after = C.after_data(plan, given)
+        body = given if given is not None else (plan.get("criteria") or {}).get("body")
+        if body:                                    # the frozen ones, unless others are asked for
+            ad = C.apply(ad, body, [x["label"] for x in plan["arms"]], o.get("criteria"))
+    if cmd == "judge" and o.get("again"):
+        v = E.judge_again(rest[0], ad)
+        if after:
+            v = C.cap_lead(v, after)
+        with open(os.path.join(rest[0], "verdict.json"), "w") as f:
+            json.dump(v, f, indent=1, default=str)
+        for r in v["judged_again"]["runs"]:
+            print("AGAIN run %s %s: %s -> %s%s%s" % (r["idx"], r["arm"], r["was"], r["is"], ": " + "; ".join(r["reasons"]) if r["reasons"] else "", " (%s)" % r["note"] if r["note"] else ""))
+        return summary(v)
+    if cmd == "judge":
         v = E.rejudge(rest[0], ad)
+        if after:
+            v = C.cap_lead(v, after)
         json.dump(v, open(os.path.join(rest[0], "verdict.json"), "w"), indent=1, default=str)
         return summary(v)
-    if cmd not in ("check", "run", "env"):
+    if cmd not in ("check", "run", "env", "rehearse"):
         raise E.EngineError("unknown command %s" % cmd)
+    if "arms" not in o:
+        raise E.EngineError("--arms is required" + (", or --from LOG for a finished run" if cmd == "rehearse" else ""))
     arms = E.load_arms(o["arms"])
+    body = C.with_arms(C.load(o["criteria"]) if o.get("criteria") else None, arms)
+    if body:
+        ad = C.apply(ad, body, [x["label"] for x in arms], o.get("criteria"))
     base_env = R.env_file(o["env-file"]) if o.get("env-file") else {}
     mode = o.get("mode", "auto")
     if mode not in ("auto", "inrun", "abab"):
@@ -140,16 +304,21 @@ def main(a):
     if cmd == "check":
         out = o.get("out") or os.path.join(os.getcwd(), "scratch", "experiment-check")
         eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
-        p = eng.plan()
+        p, unproven = eng.plan(), [x for x in eng.proofs() if not x["ok"]]
         if o.get("json"):
-            void = any(x["void"] for x in p["arms"])
+            void = any(x["void"] for x in p["arms"]) or bool(unproven)
             print(json.dumps({"format": "runkit.experiment-check", "version": 1, "verdict": "VOID" if void else "PASS", "mode": p["mode"], "differing": p["differing"],
-                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []),
+                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []), "unproven": unproven,
                               "arms": [{"label": x["label"], "void": x["void"], "findings": x["findings"]} for x in p["arms"]]}, default=str))
             return 3 if void else 0
         for x in p["arms"]:
             for f in x["findings"]:
                 print("ARM-CHECK %s %s %s: %s" % (x["label"], f["kind"], f["switch"], f["why"]))
+        for x in eng.proofs():
+            if x["ok"] and (x["made_up"] or x["arrived_only"]):
+                print("PROOF weak %s: %s" % (x["guard"], "; ".join(t for t, y in (("its proof is made up", x["made_up"]), ("it shows only that the setting arrived, not that the switch acted", x["arrived_only"])) if y)))
+        for x in unproven:
+            print("PROOF RED %s: %s" % (x["guard"], x["why"]))
         for w in p["warnings"]:
             print("WARN " + w)
         for w in p.get("notes", []):
@@ -158,12 +327,24 @@ def main(a):
             print("HINT " + p["registry_hint"])
         print("MODE %s differing=%s inrun_refused=%s" % (p["mode"], ",".join(p["differing"]) or "-",
                                                          "; ".join(p["inrun_refused"]) or "-"))
-        void = any(x["void"] for x in p["arms"])
+        void = any(x["void"] for x in p["arms"]) or bool(unproven)
         return V.finish("experiment-check", "VOID" if void else "PASS", len(p["arms"]), mode=p["mode"])
     if not o.get("out"):
         raise E.EngineError("--out DIR is required (results never go to a temporary directory)")
     eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode,
-                   repeats=int(o["repeats"]) if o.get("repeats") else None)
+                   repeats=int(o["repeats"]) if o.get("repeats") else None, echo=not o.get("json"))
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # else the program, its settings and its helpers would stay behind
+        signal.signal(s, stopped)
+    if cmd == "rehearse":
+        steps = []
+        for label in [x["label"] for x in arms] if o.get("all") else [o.get("arm")]:
+            for s in H.live(eng, label, o.get("seconds"), o.get("full")):
+                if o.get("all"):
+                    if s["step"] == "other arms" or (steps and s["step"] in ("arms", "quiet")):
+                        continue
+                    s["step"] = "%s: %s" % (label, s["step"])
+                steps.append(s)
+        return rehearsal(steps, "arm " + (o.get("arm") or arms[0]["label"]) if not o.get("all") else "every arm", o)
     v = eng.run()
     return summary(v)
 
@@ -174,6 +355,9 @@ if __name__ == "__main__":
     except E.EngineError as x:
         print("runkit-experiment: %s" % x, file=sys.stderr)
         sys.exit(x.code)
+    except C.CriteriaError as x:
+        print("runkit-experiment: refused before the start: %s" % x, file=sys.stderr)
+        sys.exit(78)
     except R.RegistryError as x:
         print("runkit-experiment: %s" % x, file=sys.stderr)
         sys.exit(3)

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """metalportkit: the umbrella command.
 
-  metalportkit doctor [--json] [--prefix DIR]   check every dependency, version and installed tool; say how to fix
+  metalportkit setup [--client X]... [--yes]    connect skills, MCP server and hooks to claude, codex, agy, opencode (setup --help; --remove)
+  metalportkit doctor [--json] [--prefix DIR] [--client X]...
+                                                check every dependency, version, installed tool and coding agent; say how to fix.
+                                                --client: this agent has to be ready, or doctor fails
+  metalportkit client-state --client X          is the server connected for a session in this directory (one JSON line)
   metalportkit commands [--json] [WORD...]      every command of this checkout with its first line; WORDs filter by its whole help
   metalportkit version
 
@@ -19,7 +23,10 @@ VERSION = "0.4.0"
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lib"))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import mpk_exit  # noqa: E402
+import mpk_installed  # noqa: E402
+import mpk_setup  # noqa: E402
 
 MAC = sys.platform == "darwin"
 BINS = ["labfarm", "framediff", "revfacts", "runkit-compare", "runkit-speed-gate", "runkit-budget-gate", "ringtrace-read.py", "metalportkit"]
@@ -50,6 +57,9 @@ def msrv():
     return None
 
 
+GIT_FOR = "runkit-fresh-gate and runkit-switches on a repository, runkit-sharedbuild, labfarm ci"
+METAL_FOR = "none of the installed commands calls it; you need it to build Metal shaders of your own"
+
 PROBE_KERNEL = """#include <metal_stdlib>
 using namespace metal;
 kernel void doctor_probe(device uint *o [[buffer(0)]]) { o[0] = 1; }
@@ -62,12 +72,12 @@ def metal_compiler():
     download = "xcodebuild -downloadComponent MetalToolchain"
     rc, path = run(["xcrun", "--find", "metal"])
     if rc != 0:
-        return ("warn", "no `metal` compiler (only needed to build Metal shaders, not for these tools)",
+        return ("warn", "no `metal` compiler (" + METAL_FOR + ")",
                 "install Xcode, then: " + download)
     rc, out = run(["xcrun", "metal", "-x", "metal", "-c", "-", "-o", "/dev/null"], stdin=PROBE_KERNEL, timeout=120)
     if rc != 0:
         why = next((l.strip() for l in out.splitlines() if "error" in l.lower()), out.split("\n")[0] if out else "no output")
-        return ("warn", "%s is there but cannot compile a kernel (only needed to build Metal shaders): %s" % (path, why[:200]),
+        return ("warn", "%s is there but cannot compile a kernel (%s): %s" % (path, METAL_FOR, why[:200]),
                 download)
     have = run(["xcrun", "metal", "--version"])[1].split("\n")[0]
     component = re.search(r"Build Version:\s*(\S+)", run(["xcodebuild", "-showComponent", "MetalToolchain"])[1])
@@ -76,10 +86,11 @@ def metal_compiler():
         path, have or "version unknown", component.group(1) if component else "unknown", xcode.group(1) if xcode else "unknown"), "")
 
 
-def checks(prefix):
+def checks(prefix, required=()):
     for d in ("/opt/homebrew/bin", "/usr/local/bin"):  # often missing from non-interactive PATHs: look there last
         if os.path.isdir(d) and d not in os.environ.get("PATH", "").split(os.pathsep):
             os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + d
+    installed = mpk_installed.use_path(os.path.join(prefix, "share", "metalportkit", "venv"))
     out = []  # (status, name, detail, fix)
 
     def add(status, name, detail, fix=""):
@@ -100,7 +111,7 @@ def checks(prefix):
     if v >= (3, 9):
         add("ok", "python", "%s at %s" % (pv, sys.executable))
     else:
-        add("fail", "python", pv + " is older than 3.9", "macOS: brew install python@3.12 ; Linux: apt install python3 python3-venv")
+        add("fail", "python", pv + " is older than 3.9", "run install.sh: it fetches a private Python")
     private = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
     if private:
         add("ok", "venv", "running inside a private venv: " + sys.prefix)
@@ -118,42 +129,55 @@ def checks(prefix):
         add("ok", "zstd", run([z, "--version"])[1].split("\n")[0] or z)
     else:
         add("fail", "zstd", "not found (ringtrace-read and the collector's files need it)",
-            "macOS: brew install zstd ; Linux: apt install zstd (or dnf install zstd)")
+            "run install.sh: it puts a private one under the prefix")
 
+    # Rust only builds the three commands: where they are, it is not needed any more
+    path = os.pathsep.join([os.path.join(prefix, "bin"), os.environ.get("PATH", "")])
+    built = {}
+    for b in RUST_BINS:
+        exe = shutil.which(b, path=path)
+        rc, o = run([exe, "--help"]) if exe else (127, "")
+        built[b] = exe and rc in (0, 2) and o
     cargo, rustc = shutil.which("cargo"), shutil.which("rustc")
     need = msrv()
-    if cargo and rustc:
-        have = run([rustc, "--version"])[1]
-        if need and ver(have) < ver(need):
-            add("fail", "rust", "%s is older than the workspace rust-version %s" % (have, need), "rustup update stable")
-        else:
-            add("ok", "rust", "%s (needs >= %s)" % (have, need or "?"))
+    have = run([rustc, "--version"])[1] if cargo and rustc else ""
+    if have and (not need or ver(have) >= ver(need)):
+        add("ok", "rust", "%s (needs >= %s)" % (have, need or "?"))
+    elif all(built.values()):
+        add("ok", "rust", "%s; not needed: the commands it builds are installed" % (have or "not here"))
     else:
-        add("fail", "rust", "cargo/rustc not found", "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal   (install.sh offers this)")
+        add("fail", "rust", "%s, and %s not built" % ("%s is older than the workspace rust-version %s" % (have, need) if have else "cargo/rustc not found",
+            " ".join(b for b in RUST_BINS if not built[b])), "run install.sh: it takes prebuilt commands, or fetches Rust and builds them")
 
+    clt = True
     if MAC:
         rc, p = run(["xcode-select", "-p"])
-        if rc == 0:
+        clt = rc == 0 and os.path.isdir(p)
+        if clt:
             add("ok", "xcode-tools", p)
         else:
-            add("fail", "xcode-tools", "command line tools not installed (the Rust linker needs them)", "xcode-select --install")
-        status, detail, fix = metal_compiler()
+            add("warn", "xcode-tools", "no command line tools: git is missing for " + GIT_FOR + ", and Rust cannot link", "xcode-select --install")
+        status, detail, fix = metal_compiler() if clt else ("warn", "not there (" + METAL_FOR + ")", "xcode-select --install, then install Xcode")
         add(status, "metal-compiler", detail, fix)
     else:
         cc = shutil.which("cc") or shutil.which("gcc")
         if cc:
             add("ok", "c-compiler", cc)
+        elif all(built.values()):
+            add("ok", "c-compiler", "not here; not needed: the Rust commands are installed")
         else:
             add("fail", "c-compiler", "cc not found (the Rust linker needs it)", "apt install build-essential ; dnf groupinstall 'Development Tools'")
 
-    add("ok" if shutil.which("git") else "warn", "git", shutil.which("git") or "not found (needed to fetch updates)", "" if shutil.which("git") else "install git")
+    # /usr/bin/git of a Mac without the command line tools is a stand-in that opens a dialog: do not run it
+    git = shutil.which("git")
+    git = None if git == "/usr/bin/git" and not clt else git
+    add("ok" if git else "warn", "git", git or "not found; needed by " + GIT_FOR, "" if git else "xcode-select --install" if MAC else "install git with the package manager")
 
-    path = os.pathsep.join([os.path.join(prefix, "bin"), os.environ.get("PATH", "")])
-    missing = [b for b in BINS + RUST_BINS if not shutil.which(b, path=path)]
+    missing = [b for b in BINS if not shutil.which(b, path=path)] + [b for b in RUST_BINS if not built[b]]
     if not missing:
         add("ok", "installed-tools", "%d commands found in %s/bin or PATH" % (len(BINS) + len(RUST_BINS), prefix))
     else:
-        add("warn", "installed-tools", "not found: " + " ".join(missing), "run install.sh (prefix %s)" % prefix)
+        add("fail" if installed else "warn", "installed-tools", "not found, or does not start: " + " ".join(missing), "run install.sh (prefix %s)" % prefix)
     if os.path.join(prefix, "bin") not in os.environ.get("PATH", "").split(os.pathsep):
         add("warn", "path", "%s/bin is not on PATH" % prefix, 'add to your shell profile: export PATH="%s/bin:$PATH"' % prefix)
 
@@ -178,24 +202,16 @@ def checks(prefix):
             "" if rc == 0 else "only needed for `revfacts import-rea`; see tools/revfacts/README.md")
     else:
         add("warn", "rea (optional)", "revfacts not installed, cannot check")
+    mpk_setup.doctor_rows(add, prefix, required)
     return out
 
 
 def doctor(argv):
-    prefix = os.path.expanduser("~/.local")
-    js = False
-    i = 0
-    while i < len(argv):
-        if argv[i] == "--json":
-            js = True
-        elif argv[i] == "--prefix" and i + 1 < len(argv):
-            i += 1
-            prefix = os.path.expanduser(argv[i])
-        else:
-            sys.stderr.write("metalportkit: unknown argument %s\n" % argv[i])
-            return mpk_exit.USAGE
-        i += 1
-    res = checks(prefix)
+    got = mpk_setup.arguments(argv, ("--json",), "try: metalportkit --help")
+    if got is None:
+        return mpk_exit.USAGE
+    required, js, prefix = got[0], got[1]["--json"], got[2]
+    res = checks(prefix, required)
     n = {"ok": 0, "warn": 0, "fail": 0}
     for s, name, detail, fix in res:
         n[s] += 1
@@ -271,6 +287,10 @@ def main(argv):
         return commands(argv[1:])
     if argv[0] == "doctor":
         return doctor(argv[1:])
+    if argv[0] == "setup":
+        return mpk_setup.setup(argv[1:])
+    if argv[0] == "client-state":
+        return mpk_setup.client_state(argv[1:])
     sys.stderr.write("metalportkit: unknown command %s (try --help)\n" % argv[0])
     return mpk_exit.USAGE
 

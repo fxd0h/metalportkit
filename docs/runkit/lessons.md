@@ -247,3 +247,22 @@ On a 24 GB Mac jobs waited ten minutes for memory while the system called 81 % f
 pages leave out the file cache on the active list. File-backed plus anonymous pages equals active plus inactive plus speculative, so file-backed minus inactive
 minus speculative is certainly active. Admission counts half of it: the system does not say which of these pages are dirty or are the code of running programs.
 The guards that stop jobs count as before.
+
+## 42. Rehearse the experiment (25 Dec)
+Two series in one evening gave nothing: every run failed for the same reason. The expression for the run folder began with `^` and the folder was not on the first line
+of the output; and the cache kept the stamp of the last arm prepared, so the arms before it were refused at the start. The static check could not see either, because it
+starts nothing. One short run through the whole adapter shows both in the time of one start: `runkit-experiment rehearse`. A run log you already have shows
+most of it in a second: `rehearse --from LOG`. And a series whose second run is void for the same reason as the first has nothing more to say: it ends there.
+
+## 43. Three repeats that were one (25 Dec)
+A GPU profile was repeated three times and every time of every pass was the same to the nanosecond. The tool behind it had kept its first answer for the session. The spread
+was zero, and every difference would have counted as "beyond the repeats". Real times of one unchanged pass differ in the fourth digit. Repeats that are equal to
+the last digit count as one, and a repeat starts from a new session or process.
+
+## 44. The comparison that compared nothing (25 Dec)
+A picture check took a folder of base pictures and looked each picture up by its full path. No path was ever found there, so nothing was compared, and the answer was OK. A
+check says how many things it compared, and zero is an error. The test for it: a planted difference has to be seen through the command, not only through the function.
+## 45. Prove the guard first (25 Dec)
+A condition on the drawn size matched a line in which the program told of its last start. It refused a good run, and a run at another size would have passed. The condition
+looked right, and no reading of it showed the fault. Two logs did: one it must let through, one it must refuse, in each of which the last start had another size than this one. So the engine asks
+for both before it starts anything, and judges them with the code that judges the run.

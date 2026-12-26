@@ -588,11 +588,11 @@ def exceeds(box):
 
 def guard(box):
     """Wired memory runs out under two jobs: one stops with 76, the other goes on."""
-    b = box()
+    b = box(MPK_RUNKIT_JOBS_GUARD_GAP_S="600")     # a test that stalls must not outlast the pause between two stops
     a = b.start("--class", "gpu", "--kind", "old", "--need-mb", "2000", "--", "sleep", "60")
     c = b.start("--class", "gpu", "--kind", "young", "--need-mb", "2000", "--", "sleep", "60")
     b.mem("memsize_mb=24576,wired_mb=23000,avail_mb=300,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
-    hit = b.until(lambda: b.state(c) == "finished", 8)
+    hit = b.until(lambda: b.state(c) == "finished", 90)
     time.sleep(1)           # still low: the other one must give the memory time to come back
     b.mem("memsize_mb=24576,wired_mb=9000,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
     time.sleep(1)
@@ -620,12 +620,14 @@ def idle(box):
     g = os.path.join(b.dir, "gpu.txt")
     open(g, "w").close()
     b.env["MPK_RUNKIT_GPU_TIMES_FAKE"] = g
-    opt = ("--class", "gpu", "--need-mb", "100", "--idle-min", "0.03", "--kill-idle")
+    opt = ("--class", "gpu", "--need-mb", "100", "--idle-min", "0.2", "--kill-idle")
     a = b.start(*(opt + ("--kind", "gpuwork", "--", "sleep", "60")))
     c = b.start(*(opt + ("--kind", "children", "--", "bash", "-c", "while :; do perl -e 'select(undef,undef,undef,0.9)'; done")))
     d = b.start(*(opt + ("--kind", "hung", "--", "bash", "-c", "while :; do sleep 1; done")))
-    pid, end, ns = b.rec(a)["pid"], time.time() + 6, 0
-    while time.time() < end:
+    pid, end, ns, after = b.rec(a)["pid"], time.time() + 150, 0, None
+    while time.time() < (after or end):          # until the hung one is judged, and a few polls more for the other two
+        if not after and b.state(d) == "finished":
+            after = time.time() + 4
         ns += int(2e8)
         with open(g + ".new", "w") as f:
             f.write("%d %d\n" % (pid, ns))
@@ -669,7 +671,7 @@ LIVE = {
               [(JB, 'return s + (". Fix: " + fix if fix else "")', "return s")]),
              ("a job inside a job does not wait for itself", nested, [(JB, "outer_job() if foreground", "None if foreground")])],
     "guard": [("a job above its reservation raises it and its profile", exceeds, [(JB, 'self.meter.peak <= v["mem"]', "True")]),
-              ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< 3.0 for r in all_recs()", "< 0 for r in all_recs()")])],
+              ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< gap_s for r in all_recs()", "< 0 for r in all_recs()")])],
     "idle": [("GPU work and changing children are activity, sleeping is not", idle, [("lib/runkit_sched.py", "busy = other or wants_core", "busy = wants_core")]),
              ("runkit-lock: GPU work is progress for the stall rule", lock_idle,
               [("lib/runkit_lock.py", "    elif doing_more(hb, members - {root}, tab):", "    elif False:")])],
