@@ -207,6 +207,39 @@ class Db:
         self.con.execute("UPDATE fact SET status='H' WHERE id=?", (fact_id,))
         self.con.commit()
 
+    # A store made before this table has none: it is made at the first withdrawal, and its absence means that nothing was withdrawn.
+    def withdraw(self, fact_id: str, why: str, by: Optional[str] = None) -> None:
+        """The claim no longer holds; `by` = the fact that takes its place. It stays readable, but is never shown without this."""
+        self._need_fact(fact_id)
+        if by is not None:
+            self._need_fact(by)
+            seen = by
+            while seen:                                    # a chain that comes back to itself would hide the valid one
+                if seen == fact_id:
+                    raise ValueError(f"{by} was itself replaced by {fact_id}")
+                w = self.withdrawn(seen)
+                seen = w["by_id"] if w else None
+        self.con.execute("CREATE TABLE IF NOT EXISTS withdrawn(fact_id TEXT PRIMARY KEY REFERENCES fact(id), by_id TEXT REFERENCES fact(id), why TEXT NOT NULL, date TEXT NOT NULL)")
+        self.con.execute("INSERT OR REPLACE INTO withdrawn VALUES(?,?,?,?)", (fact_id, by, why, now()))
+        self.con.commit()
+
+    def withdrawn(self, fact_id: str):
+        """{by_id, why, date, now} or None; `now` = the statement that holds today, at the end of the chain."""
+        if not self.con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='withdrawn'").fetchone():
+            return None
+        r = self.con.execute("SELECT * FROM withdrawn WHERE fact_id=?", (fact_id,)).fetchone()
+        if r is None:
+            return None
+        out, at = {"by_id": r["by_id"], "why": r["why"], "date": r["date"], "now": None}, r["by_id"]
+        while at:
+            nxt = self.con.execute("SELECT by_id FROM withdrawn WHERE fact_id=?", (at,)).fetchone()
+            if nxt is None:
+                f = self.con.execute("SELECT id, statement, status, date FROM fact WHERE id=?", (at,)).fetchone()
+                out["now"] = dict(f)
+                break
+            at = nxt["by_id"]
+        return out
+
     def _need_fact(self, fid: str):
         if self.con.execute("SELECT 1 FROM fact WHERE id=?", (fid,)).fetchone() is None:
             raise KeyError(f"no fact {fid}")

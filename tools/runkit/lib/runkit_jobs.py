@@ -43,7 +43,7 @@ import runkit_sched as sched  # noqa: E402
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
 EX_LOST, EX_IDLE, EX_BUSY, EX_REFUSED, EX_CAP = 70, 71, 75, 78, 124
-CLASS_CAPS = {"build": 0, "check": 1800, "test": 3600, "heavy": 3600}   # seconds; 0 = no cap
+CLASS_CAPS = {"build": 0, "check": 1800, "test": 3600, "heavy": 3600, "timing": 1800}   # seconds; 0 = no cap
 FINAL = ("finished", "lost")
 
 
@@ -203,8 +203,10 @@ def make_record(a):
         "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
-        "mark_wait": bool(a.get("after_mark")),
-        "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") else None,
+        "mark_wait": bool(a.get("after_mark") or a.get("after_jobs")),
+        # --after ID: the jobs that must have ended (after_ok: ended well) before this one asks for the machine
+        "after_jobs": a.get("after_jobs") or [], "after_ok": bool(a.get("after_ok")),
+        "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") or a.get("after_jobs") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
         "health": health_opts(a),
     }
@@ -822,6 +824,27 @@ def limits():
             float(conf("jobs", "again_min", 15.0)) * 60.0, max(0.1, float(conf("jobs", "watch_every", 60.0))))
 
 
+def after_why(job):
+    """--after ID / --after-ok ID -> '' once those jobs have ended, else what the job waits for; with .never when --after-ok can no longer hold."""
+    for i in job["after_jobs"]:
+        r = read_rec(i)
+        st = classify(r, reap=False)[0] if r else "gone"
+        if st in ("queued", "running"):
+            return "for job %s (%s) to end; it is %s" % (i, what_is(r), st)
+        r = read_rec(i) or r                               # it may have ended between the two reads
+        if job["after_ok"] and not (r and r.get("outcome") == "ok"):
+            w = Never("it was to start after job %s had ended well, and that one %s" % (i, "is not in the registry any more" if not r else "is lost" if st == "lost" else
+                      "ended with outcome %s%s" % (r.get("outcome"), " (%s)" % r["reason"][:120] if r.get("reason") else "")))
+            w.fix = "mend that job and start both again, or use --after to start whatever its end was"
+            return w
+    return ""
+
+
+class Never(str):
+    """A reason to wait that will never go away: the job is refused."""
+    never, fix, ids, start = True, "", [], None
+
+
 def mark_why(mark, seen):
     """--after-mark FILE:PREFIX -> '' once a line of FILE starts with PREFIX, else what the job waits for. `seen` is the
     caller's memory: the file is read again only when its size or time changed."""
@@ -1193,7 +1216,7 @@ def _execute(job, foreground, pfx, adm, stop):
         if stop["sig"]:
             by = cancelled_by(job["id"])
             return finish(job, "cancelled" if by else "stopped", 128 + stop["sig"], "cancelled by " + by + ", while queued" if by else "runkit stopped by signal %d while queued" % stop["sig"])
-        why = mark_why(job["after_mark"], marks) if job["mark_wait"] else ""
+        why = (after_why(job) or (mark_why(job["after_mark"], marks) if job["after_mark"] else "")) if job["mark_wait"] else ""
         if job["mark_wait"] and not why:
             job.set(mark_wait=False, aside=None)
         if not why and not outer:
@@ -1664,7 +1687,7 @@ def parse_run_opts(argv, usage):
              "--result": ("result", str), "--name": ("name", str), "--owner": ("owner", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
              "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
-             "--after-mark": ("after_mark", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
+             "--after-mark": ("after_mark", str), "--after": ("after", str), "--after-ok": ("after_only_ok", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
              "--run-dir": ("run_dir", str), "--power": ("power", str), "--from-mark": ("from_mark", str), "--tail": ("tail", int)}
     several = {"--cond": "cond", "--cond-file": "cond_file", "--path": "path"}
     while i < len(argv):
@@ -1713,6 +1736,15 @@ def parse_run_opts(argv, usage):
         sys.stderr.write("no command given. Fix: runkit start -- COMMAND...\n")
         sys.stderr.write(usage)
         sys.exit(EX_USAGE)
+    if a.get("after") or a.get("after_only_ok"):
+        if a.get("after") and a.get("after_only_ok"):
+            sys.stderr.write("give one of --after and --after-ok\n")
+            sys.exit(EX_USAGE)
+        a["after_ok"], a["after_jobs"] = bool(a.get("after_only_ok")), [x for x in (a.get("after") or a["after_only_ok"]).split(",") if x]
+        for x in a["after_jobs"]:
+            if not read_rec(x):
+                sys.stderr.write("--after %s: no such job. Fix: `runkit jobs` lists the ids; a name or a pattern is not one\n" % x)
+                sys.exit(EX_INPUT)
     if a.get("after_mark") is not None:
         path, _, prefix = a["after_mark"].partition(":")
         if not (path and prefix):
@@ -1744,6 +1776,8 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
   --wait-max S     give up waiting for the machine after S seconds (exit 75)
+  --after ID[,ID]  start only when those jobs have ended, however they ended; --after-ok ID[,ID]: only when they ended well, else this
+                   job is refused. An unknown ID is an error at once. This is how steps are chained: no loop that looks for a name
   --after-mark FILE:PREFIX
                    do not ask for the machine before a line of FILE starts with PREFIX (the text after the first ':').
                    Meanwhile it holds nobody back, and `runkit jobs` says what it waits for. --wait-max counts this wait
@@ -2183,7 +2217,7 @@ def cmd_relaunch(argv):
          "idle_min": r["idle_min"], "kill_idle": r["kill_idle"], "min_free_mb": r["min_free_mb"],
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
-         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"),
+         "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"), "after_jobs": r.get("after_jobs"), "after_ok": r.get("after_ok"),
          "force_need": r.get("force_need"), "health_rec": r.get("health")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]

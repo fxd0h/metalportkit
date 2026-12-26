@@ -850,7 +850,15 @@ STATUS = {"F": "confirmed", "H": "hypothesis", "N": "searched, not found"}
 def find_fact(a):
     text = (a.get("text") or "").strip()
     r = revfacts(["q", "--json", "--words"] + ([text] if text else []))
-    rows = [{"id": x["id"], "status": x["status"], "means": STATUS.get(x["status"], x["status"]), "about": x["scope"], "statement": x["statement"]} for x in r["facts"]]
+    def one(x):
+        row, w = {"id": x["id"], "status": x["status"], "means": STATUS.get(x["status"], x["status"]), "about": x["scope"], "statement": x["statement"]}, x.get("withdrawn")
+        if w:            # never the old claim alone
+            row.update(means="WITHDRAWN", withdrawn=w, statement="%s [no longer holds: %s%s]" % (x["statement"], w["why"], "; now: " + w["now"]["statement"] if w["now"] else ""))
+        return row
+    rows = sorted(map(one, r["facts"]), key=lambda x: "withdrawn" in x)
+    if text and os.environ.get("MPK_REVFACTS_NOTES"):
+        t = run_json("revfacts", ["--db", r["_db"], "tried", "--json", text])
+        rows += [{"status": "note", "means": "the last word of a note", "about": "%s:%d" % (x["file"], x["line"]), "statement": x["last"], "earlier_lines": x["earlier"], "date": x["changed"]} for x in t["notes"]]
     rows += [{"id": x["id"], "status": "N", "means": STATUS["N"], "about": x["scope"], "statement": x["searched"], "coverage": x.get("coverage", "")} for x in r["negatives"]]
     rows += [{"status": "name", "about": x["name"], "statement": "%s %s at %s" % (x.get("kind") or "symbol", x.get("role") or "", hex(x["address"]) if isinstance(x["address"], int) else x["address"])} for x in r["symbols"]]
     if a.get("status"):
@@ -1019,7 +1027,7 @@ TOOLS = {
                    {"file": P(STR, "path of the .rtr.zst file"), "event": P(STR, "event name, as shown by a call with only `file`; needed only when there are several"), "where": P(LIST, "conditions, all must hold: ret==0, x>1.5, z==nan"), "group": P(STR, "field(s) to count by"),
                     "agg": P(STR, "with group, besides the count: min:x,max:x,mean:x,sum:x"), "fields": P(STR, "columns to show"), "sort": P(STR, "field, -field for descending"), "box": P(STR, "x0,y0,z0:x1,y1,z1"),
                     "box_fields": P(STR, "default x,y,z"), "after": P(STR, "EVENT[:K]: only from its K-th record on"), "window_s": P(NUM, "seconds after that"), "limit": P(INT, "rows, default 50")}, ["file"], READ, ("ringtrace-query.py", "--json")),
-    "find_fact": (find_fact, "What is already known", "Search the store of findings: what is already known about a function, address or subject, and what was searched and not found. Ask it before you investigate.",
+    "find_fact": (find_fact, "What is already known", "What is already known, or was already tried, about a subject, function or address, with its verdict; what was searched and not found. A claim that was withdrawn comes with what holds now. Ask it before you investigate or propose an idea.",
                   {"text": P(STR, "words, a name or an address"), "status": P(STR, "only F (confirmed), H (hypothesis) or N (not found)", enum=["F", "H", "N"]), "limit": INT}, [], READ, ("revfacts", "")),
     "add_fact": (add_fact, "Record a finding", "Store one finding so that nobody repeats the work: something confirmed (F), a hypothesis (H), or something searched and NOT found (N).",
                  {"about": P(STR, "the function, address, file or region"), "statement": P(STR, "one sentence; for N: what was searched"), "status": P(STR, "F, H or N", enum=["F", "H", "N"]),

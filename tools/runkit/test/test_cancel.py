@@ -87,6 +87,40 @@ class Cancel(unittest.TestCase):
         self.assertEqual(self.rec(a["id"])["outcome"], "cancelled")
 
 
+class After(Cancel):
+    """Steps chained by the id of the job before, not by a loop that looks for a name."""
+    test_running_with_its_tree_and_queued_and_what_waited_goes_on = test_only_ones_own = test_a_job_whose_supervisor_is_gone = None
+
+    def test_it_waits_for_the_job_and_starts_after_it(self):
+        log = os.path.join(self.d, "order")
+        a = self.start("check", "sleep 2; echo a >> '%s'; exit 3" % log)
+        b = self.start("check", "echo b >> '%s'" % log, "--after", a["id"])
+        self.assertIn("for job %s" % a["id"], self.rec(b["id"])["waiting"])
+        self.assertEqual(self.rk("wait", "--job", b["id"], "--timeout", "30").returncode, 0)
+        self.assertEqual(open(log).read(), "a\nb\n")
+
+    def test_after_ok_refuses_when_the_step_before_failed(self):
+        ran = os.path.join(self.d, "ran")
+        a = self.start("check", "sleep 1; exit 3")
+        b = self.start("check", "echo x > '%s'" % ran, "--after-ok", a["id"])
+        self.rk("wait", "--job", b["id"], "--timeout", "30")
+        r = self.rec(b["id"])
+        self.assertEqual(r["outcome"], "refused")
+        self.assertIn("ended with outcome failed", r["reason"])
+        self.assertFalse(os.path.exists(ran))
+        c = self.start("check", "sleep 0.5")
+        d = self.start("check", "echo x > '%s'" % ran, "--after-ok", c["id"])
+        self.assertEqual(self.rk("wait", "--job", d["id"], "--timeout", "30").returncode, 0)
+
+    def test_a_name_that_matches_nothing_is_an_error_at_once(self):
+        r = self.rk("start", "--after", "prebake-script", "--", "true")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("no such job", r.stderr)
+
+    def test_a_timing_job_has_a_cap(self):
+        self.assertEqual(self.rec(self.start("timing", "true")["id"])["cap_s"], 1800)
+
+
 class Keeps(unittest.TestCase):
     def rec(self, i, cls, queued, started=None, **more):
         return (dict({"id": i, "name": i, "class": cls, "cmd": ["x"], "kind": "no such kind", "cwd": "/w/" + i, "queued_at": queued, "started_at": started, "waiting_for": []}, **more), "running" if started else "queued")
