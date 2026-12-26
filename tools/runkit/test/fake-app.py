@@ -45,7 +45,7 @@ def run():
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
     t0 = time.time()
     turbo = inert = 0
-    k = 0
+    k, broke = 0, False
     while True:
         t = time.time() - t0
         if t > run_s:
@@ -77,6 +77,9 @@ def run():
         if world and once and not os.path.exists(once):
             open(once, "w").close()
             print("gpu error: command buffer failed", flush=True)
+        if "FAKE_BREAK_AT" in e and sw.get("APP_FAST") and t >= float(e["FAKE_BREAK_AT"]) and not broke:     # a line that must not appear, in the arm APP_FAST
+            broke = True
+            print("pool: lanes=0", flush=True)
         if k % 3 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
             print("pool: lanes=%d" % (0 if sw.get("APP_LEGACY", "0") not in ("0", "") else 4), flush=True)
         k += 1

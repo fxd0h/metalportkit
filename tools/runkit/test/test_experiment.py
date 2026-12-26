@@ -1034,6 +1034,26 @@ class Require(unittest.TestCase):
         self.assertIn("GUARD run 1 (cand) dropped, condition not met: four lanes", r.stdout)
         self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout)
 
+    def test_a_broken_absent_condition_ends_the_run(self):
+        """The fault this is made from: a run broke such a condition in its 95th second and went on to the 225th."""
+        for where, at, verdict in (("log", "1.0", "VOID"), ("window", "1.0", "VOID"), ("started", "0", "PASS")):
+            d = os.path.join(TEST, "require-early-" + where)
+            adapter(d, require=[{"name": "four lanes", "log": r"pool: lanes=0\b", "absent": True, "where": where}], decision={"min_n": 1},
+                    window={"start_s": 0.1, "end_s": 6.0})
+            arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+            r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"], env={"FAKE_BREAK_AT": at})
+            base, cand = v["runs"]
+            self.assertEqual((base["verdict"], cand["verdict"]), ("PASS", verdict), r.stdout + r.stderr)
+            with open(os.path.join(d, "out", "runs", "01-cand", "samples.tsv")) as f:
+                t = [float(x.split("\t")[0]) for x in f.read().splitlines()[2:]]
+            if verdict == "VOID":
+                self.assertIn("ENDED run 1 at its first broken condition: four lanes: the log has 'pool: lanes=0'", r.stdout)
+                self.assertEqual(len([x for x in cand["reasons"] if x.startswith("condition not met: four lanes")]), 1, cand["reasons"])
+                self.assertLess(t[-1], 4.0, "the run went on after the line")
+            else:           # the same line before the scene started, which is not where it must be absent
+                self.assertNotIn("ENDED", r.stdout)
+                self.assertGreater(t[-1], 5.0)
+
     def test_clock_times(self):
         self.assertEqual(E.program_time("12.5"), 12.5)
         z = E.program_time("2026-01-31T12:00:05.25Z")

@@ -68,7 +68,7 @@ DEFAULTS = {
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
-    "require": [],                      # [{"name", "log": REGEX, "absent": bool, "where": "log"|"started"|"window"}]: what the log of EVERY run must (not) show, else VOID
+    "require": [],                      # [{"name", "log": REGEX, "absent": bool, "where": "log"|"started"|"window"}]: what the log of EVERY run must (not) show, else VOID; a broken `absent` ends the run there
     "proofs": None,                     # TSV of logs whose answer is known: every guard must let its good ones through and refuse its bad ones, else nothing starts (runkit_proofs)
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
@@ -551,6 +551,29 @@ def started_at(tail, spec, world):
     return next((i for i, x in enumerate(tail.lines) if x[1] is not None and x[1] >= world), len(tail.lines))
 
 
+def looked(where):
+    return "" if where == "log" else " (looked %s)" % ("after the start of the scene" if where == "started" else "in the window")
+
+
+def broken_now(spec, tail, world, a, seen):
+    """While the program runs: the `absent` conditions that a line has just broken, as guard_require words them. Only the lines that came since the
+    last call are read (`seen` keeps the place of each condition), and each only where it must hold."""
+    out = []
+    for i, c in enumerate(spec or []):
+        where = c.get("where", "log")
+        if not c.get("absent") or (where != "log" and world is None):
+            continue
+        if i not in seen:
+            seen[i] = 0 if where == "log" else started_at(tail, a.get("world_ready"), world)
+        lines = tail.lines[seen[i]:]
+        seen[i] += len(lines)
+        if where == "window":
+            t0, t1 = world + float(a["window"]["start_s"]), world + float(a["window"]["end_s"])
+            lines = [x for x in lines if x[1] is not None and t0 <= x[1] < t1]
+        out += [x + looked(where) for x in require_missing([c], [l for _, _, l in lines])]
+    return out
+
+
 def guard_require(spec, tail, world, a):
     """The conditions of `require` that a log does not meet, each read where it must hold. For a run and for a proof."""
     out = []
@@ -567,7 +590,7 @@ def guard_require(spec, tail, world, a):
             if not lines:
                 out.append("%s: the log has no line in the window" % c["name"])
                 continue
-        out += [x + ("" if where == "log" else " (looked %s)" % ("after the start of the scene" if where == "started" else "in the window")) for x in require_missing([c], [l for _, _, l in lines])]
+        out += [x + looked(where) for x in require_missing([c], [l for _, _, l in lines])]
     return out
 
 
@@ -1034,6 +1057,7 @@ class Engine:
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done, own = [], [], False, []
+        seen = {}
         sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
         try:
             while True:
@@ -1050,6 +1074,11 @@ class Engine:
                 if tail is not None:
                     tail.poll(now)
                 exited = p.poll() is not None
+                broken = broken_now(a.get("require"), tail, world, a, seen) if tail is not None else []
+                if broken:          # nothing that comes after can mend it: the rest of the run would be time thrown away
+                    res["reasons"] += ["condition not met: " + x for x in broken]
+                    self.log("ENDED run %d at its first broken condition: %s" % (idx, broken[0]))
+                    break
                 if now - t_wall0 > float(a["max_run_s"]):
                     res["reasons"].append("max_run_s %s reached" % a["max_run_s"])
                     break
@@ -1202,7 +1231,8 @@ class Engine:
         res["require_missing"] = guard_require(self.a["require"], tail, res.get("world_t"), self.a)
         for x in res["require_missing"]:
             res["verdict"] = "VOID"
-            res["reasons"].append("condition not met: " + x)
+            if not any(r.startswith("condition not met: %s:" % x.split(":")[0]) for r in res["reasons"]):
+                res["reasons"].append("condition not met: " + x)
 
     def _picture_guard(self, res, ctx):
         """`framediff sanity` on the pictures of the run: a speed without a sound picture is no result. What cannot be checked is not sound."""

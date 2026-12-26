@@ -262,7 +262,7 @@ Verdict guards (off unless the adapter sets them):
 - `"require": [{"name": TEXT, "log": REGEX, "absent": false}, ...]`: conditions both sides must run under, read back from the
   log of every run (`"absent": true`: no line may match). A run that does not show one is dropped (VOID) and says which. Use
   it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
-  proof that the program followed it.
+  proof that the program followed it. A line that breaks an `absent` condition ends the run there.
 
 - `"picture": {"shots": "{app_run_dir}/shots", "against_base": true, "differs": "warn", "set": [NAME=VALUE...]}`: `framediff sanity` on the
   pictures of every run: black, white, magenta, without textures. A run with a broken picture, or with none, is dropped: a speed without a sound
