@@ -26,7 +26,7 @@ def env(got, k):
 
 
 if a == ["--version"]:
-    print({"opencode": os.environ.get("FAKE_OPENCODE", "opencode v2.4.1")}.get(me, me + " 1.0"))
+    print({"opencode": os.environ.get("MPK_FAKE_OPENCODE", "opencode v2.4.1")}.get(me, me + " 1.0"))
 elif me == "claude" and a[0] == "mcp":
     p = os.path.join(home, ".claude.json")
     d = json.load(open(p)) if os.path.exists(p) else {}

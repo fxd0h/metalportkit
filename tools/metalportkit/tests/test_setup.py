@@ -176,7 +176,7 @@ class T(unittest.TestCase):
             self.assertEqual(self.tree(), was, p)
             self.assertIn("fail", [r["status"] for r in self.doctor(c, 1).values()])
         self.write(".config/opencode/opencode.json", "{}")
-        self.assertIn("OpenCode 2 or newer", self.mpk("setup", "--yes", "--client", "opencode", rc=1, FAKE_OPENCODE="1.3.0"))
+        self.assertIn("OpenCode 2 or newer", self.mpk("setup", "--yes", "--client", "opencode", rc=1, MPK_FAKE_OPENCODE="1.3.0"))
         self.write(".config/opencode/plugins/metalportkit.js", "mine")
         self.assertIn("not ours", self.mpk("setup", "--yes", "--client", "opencode", rc=1))
 

@@ -57,7 +57,7 @@ def msrv():
     return None
 
 
-GIT_FOR = "runkit-fresh-gate and runkit-switches on a repository, runkit-sharedbuild, labfarm deploy"
+GIT_FOR = "runkit-fresh-gate and runkit-switches on a repository, runkit-sharedbuild, labfarm ci"
 METAL_FOR = "none of the installed commands calls it; you need it to build Metal shaders of your own"
 
 PROBE_KERNEL = """#include <metal_stdlib>

@@ -50,7 +50,8 @@ if [ "$(uname)" = Darwin ]; then
   fk="$d/fake-xcode"; mkdir -p "$fk"
   printf '#!/bin/sh\nif [ "$1" = --find ]; then echo /fake/bin/metal; exit 0; fi\necho "error: cannot execute tool metal due to missing Metal Toolchain" >&2; exit 1\n' > "$fk/xcrun"
   printf '#!/bin/sh\ncase "$1" in -version) printf "Xcode 1.0\\nBuild version 1A1\\n";; *) echo "Build Version: 2B2";; esac\n' > "$fk/xcodebuild"
-  chmod +x "$fk/xcrun" "$fk/xcodebuild"
+  printf '#!/bin/sh\necho "%s"\n' "$fk" > "$fk/xcode-select"
+  chmod +x "$fk/xcrun" "$fk/xcodebuild" "$fk/xcode-select"
   out=$(PATH="$fk:$PATH" python3 "$here/metalportkit/bin/metalportkit" doctor) || true
   echo "$out" | grep -q '^warn  *metal-compiler: .*cannot compile a kernel.*missing Metal Toolchain' || { echo "FAIL doctor: a compiler that cannot run is not ok"; exit 1; }
   echo "$out" | grep -q 'fix: xcodebuild -downloadComponent MetalToolchain' || { echo "FAIL doctor: no fix for the missing toolchain"; exit 1; }
