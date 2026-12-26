@@ -123,6 +123,20 @@ class T(unittest.TestCase):
             self.assertEqual(hook(f, good, {})[0], 0, good)
         self.assertEqual(hook(f, "while pgrep x; do sleep 1; done", {"allow_waiting_loops": True})[0], 0)
 
+    def test_a_search_of_a_whole_disk(self):
+        f, home = "refuse-wide-search.py", os.path.expanduser("~")
+        cfg = {"search_roots": ["~/work/app", "~/work/notes"]}
+        for bad in ("find / -name x", "find /Users -iname '*.log'", "find ~ -name x 2>/dev/null", 'find "$HOME" -type f', "find %s/ -name x" % home, "find /Volumes -name x",
+                    "sudo nice -n 10 find -L / -name x", "timeout 60 find ~/* -name x", "ls; x=$(find / -name y | head -1)", 'echo "$(find / -name y)"', "cd ~ && find . -name x",
+                    "cd / ; find -name x", "bash -c 'find /home/someone -name x'", "find ./src / -name x", "find / -maxdepth 6 -name x"):
+            rc, _, err = hook(f, bad, cfg)
+            self.assertEqual(rc, 2, bad)
+            self.assertIn("find ~/work/app ~/work/notes -name NAME", err)
+        for good in ("find ~/work/app -name x", "find . -name x", "find /usr/local/lib -name x", "find / -maxdepth 1", "find /Volumes/Data/project -name x",
+                     "grep -rn find / /dev/null", "echo 'find / is slow'", "cd /tmp && find . -name x", "cat > a.sh <<'E'\nfind / -name x\nE", "git log --grep 'find /'"):
+            self.assertEqual(hook(f, good, cfg)[0], 0, good)
+        self.assertEqual(hook(f, "find / -name x", {"allow_wide_search": True})[0], 0)
+
     def test_a_brief_without_what_was_tried(self):
         def brief(prompt, tool="Agent"):
             r = subprocess.run([sys.executable, os.path.join(HERE, "..", "refuse-untried-brief.py")], input=json.dumps({"tool_name": tool, "tool_input": {"prompt": prompt}}), capture_output=True, text=True,

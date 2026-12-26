@@ -1,4 +1,6 @@
 {
+  "refuse_wide_search": true,
+  "search_roots": ["~/work/project"],
   "discard_dir": "~/discard",
   "run_pattern": "(^|[\\s/])(bench|run-bench|measured-run)(\\.sh)?(\\s|$)",
   "gate_cmd": "runkit-fresh-gate --wrap --",

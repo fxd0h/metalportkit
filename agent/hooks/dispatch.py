@@ -9,6 +9,7 @@ No guard is on until ~/.metalportkit-agent/hooks.json (or MPK_HOOKS_CONFIG) sets
   refuse-heavy-while-timing   heavy_pattern or timing_check_cmd
   warn-machine-role           local_roles or hosts
   refuse-waiting-loops        refuse_waiting_loops: true
+  refuse-wide-search          refuse_wide_search: true
 (refuse-untried-brief looks at the tool that starts sub-agents and is wired by hand: settings.example.json.)
 A client that cannot ask the user (codex, opencode) gets a refusal instead, which MPK_ASKED=1 in front of the command lifts."""
 import json, os, subprocess, sys
@@ -18,7 +19,8 @@ import hooklib as h
 
 ROOT = os.path.join(HERE, "..", "..")
 GUARDS = (("block-rm", ("block_deletes",)), ("fresh-gate-before-run", ("run_pattern",)),
-          ("refuse-heavy-while-timing", ("heavy_pattern", "timing_check_cmd")), ("warn-machine-role", ("local_roles", "hosts")), ("refuse-waiting-loops", ("refuse_waiting_loops",)))
+          ("refuse-heavy-while-timing", ("heavy_pattern", "timing_check_cmd")), ("warn-machine-role", ("local_roles", "hosts")), ("refuse-waiting-loops", ("refuse_waiting_loops",)),
+          ("refuse-wide-search", ("refuse_wide_search",)))
 NOTICE = """metalportkit is installed on this machine: tools to run jobs, measure, and judge measurements. %s
 - before a timing: is_machine_quiet, is_build_fresh; start work with run_job, follow it with check_job (no sleep loops)
 - to judge a change: did_speed_change, did_output_change, read_experiment; anything else: find_command

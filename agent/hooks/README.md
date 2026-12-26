@@ -1,6 +1,6 @@
 # Hooks for metalportkit work
 
-Five guards for shell commands, one for the briefs of sub-agents, and a notice at the start of a session, for Claude Code, Codex, Antigravity and OpenCode. A hook is a script the harness runs before a tool call; it can allow
+Six guards for shell commands, one for the briefs of sub-agents, and a notice at the start of a session, for Claude Code, Codex, Antigravity and OpenCode. A hook is a script the harness runs before a tool call; it can allow
 the call, block it (exit 2, message back to the model) or ask the user. They enforce, in the harness, rules that
 prompts only suggest. Python 3 standard library only.
 
@@ -10,6 +10,7 @@ prompts only suggest. Python 3 standard library only.
 | `fresh-gate-before-run.py` | for a command matching `run_pattern`, runs `runkit-fresh-gate --wrap -- COMMAND` first | block when the gate refuses, fails, or is missing |
 | `refuse-heavy-while-timing.py` | a build, test or big copy while the timing lock or batch hold is held | block; suggests `runkit-heavy --` (commands that already use it pass) |
 | `refuse-waiting-loops.py` | a loop with `sleep` that waits by looking for a process name (`pgrep`, `ps` with `grep`) | block; names `runkit start --after-ok ID` and `runkit wait` |
+| `refuse-wide-search.py` | `find` over `/`, a home, `/Users` or `/Volumes` as a whole (`-maxdepth 2` or less passes) | block; names your `search_roots` and `find_fact` |
 | `refuse-untried-brief.py` | (Agent, Task) a brief of `brief_min_chars` (1500) or more without a line `Tried before:` | block; names `revfacts tried` |
 | `warn-machine-role.py` | a job of a class the target machine's role forbids (build or analysis on a timing machine, a timing job on a build machine) | ask the user, or block with `role_mode: "block"` |
 
@@ -24,6 +25,7 @@ prompts only suggest. Python 3 standard library only.
 | `fresh-gate-before-run.py` | `run_pattern` |
 | `refuse-heavy-while-timing.py` | `heavy_pattern` or `timing_check_cmd` |
 | `warn-machine-role.py` | `local_roles` or `hosts` |
+| `refuse-wide-search.py` | `"refuse_wide_search": true` (`search_roots`: the folders its refusal names) |
 
 `hooks.example.json` has every key: take the ones you want, not the whole file. `dispatch.py --guards` says which are on; so does `metalportkit doctor`. A change of the file counts from the next command.
 
@@ -40,6 +42,7 @@ Check one: `echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' 
 | key | used by | meaning |
 |---|---|---|
 | `block_deletes` | dispatch | `true` turns `block-rm` on |
+| `search_roots` | refuse-wide-search | folders the refusal names instead |
 | `discard_dir` | block-rm | folder named in the advice (default `~/discard`) |
 | `run_pattern` | fresh-gate | regex for a measured run (default: `bench`, `run-bench`, `measured-run`) |
 | `gate_cmd`, `gate_bins` | fresh-gate | gate command (default `runkit-fresh-gate --wrap --`) and `--bin` values to pass |
