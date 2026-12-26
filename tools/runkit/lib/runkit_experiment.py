@@ -77,6 +77,7 @@ DEFAULTS = {
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
     "require": [],                      # [{"name", "log": REGEX, "absent": bool, "where": "log"|"started"|"window"}]: what the log of EVERY run must (not) show, else VOID; a broken `absent` ends the run there
+    "recordings": [],                   # [{"name", "argv": [...], "timeout_s"}]: run after every run, {run_dir} {log} {adapter_dir} filled in; not 0 = the recording beside the run is missing or cut: VOID
     "proofs": None,                     # TSV of logs whose answer is known: every guard must let its good ones through and refuse its bad ones, else nothing starts (runkit_proofs)
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
@@ -222,6 +223,9 @@ def _check_guards(a, path):
     n = a.get("stop_after_void")
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
         raise EngineError("adapter %s: stop_after_void is a whole number, 0 = never" % path, 2)
+    for c in a.get("recordings") or []:
+        if not isinstance(c, dict) or set(c) - {"name", "argv", "timeout_s"} or not c.get("name") or not isinstance(c.get("argv"), list) or not c["argv"]:
+            raise EngineError('adapter %s: recordings is a list of {"name": TEXT, "argv": [...], "timeout_s": N}, got %r' % (path, c), 2)
     q = a.get("require") or []
     if not isinstance(q, list):
         raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}' % path, 2)
@@ -507,6 +511,21 @@ def require_missing(spec, lines):
                 out.append("%s: the log has %r" % (c["name"], hit.strip()[:160]))
         elif hit is None:
             out.append("%s: no log line matches %s" % (c["name"], c["log"]))
+    return out
+
+
+def recordings_bad(spec, run_dir, log, adapter_dir):
+    """What a run was started to record, judged by the adapter's own program: a log cannot say that a file beside it is empty."""
+    out = []
+    for c in spec or []:
+        argv = [str(x).replace("{run_dir}", run_dir).replace("{log}", log or "").replace("{adapter_dir}", adapter_dir or "") for x in c["argv"]]
+        try:
+            p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=float(c.get("timeout_s", 120)))
+            rc, said = p.returncode, p.stdout.decode(errors="replace").strip().split("\n")[-1][:300]
+        except (OSError, subprocess.TimeoutExpired) as x:
+            rc, said = "none", str(x)[:300]
+        if rc != 0:
+            out.append("recording not met: %s: exit %s: %s" % (c["name"], rc, said))
     return out
 
 
@@ -1449,6 +1468,9 @@ class Engine:
         self.log("STATE run %d %s" % (idx, CK.state(res)))
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
+        for x in recordings_bad(self.a.get("recordings"), run_dir, res.get("log"), self.a.get("_dir")):
+            res["verdict"] = "VOID"
+            res["reasons"].append(x)
         if tail is not None and res.get("world_t") is not None:
             res["switches_on"] = on = switches_on(self.registry, env, tail, res["world_t"])
             self.log("SWITCHES on in run %d: acted=%d arrived_only=%d zero=%d blind=%d%s" % (idx, *(len(on[k]) for k in ("acted", "arrived", "zero", "blind")), "; ON AND NEVER ACTED: " + " ".join(on["zero"]) if on["zero"] else ""))

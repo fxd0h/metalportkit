@@ -23,4 +23,9 @@ python3 "$here/ringtrace-frames.py" "$d/copylate.rtr.zst" --line 101 > "$d/line.
 python3 "$here/tests/make_typed_trace.py" "$d/other.rtr.zst"
 rc=0; python3 "$here/ringtrace-frames.py" "$d/other.rtr.zst" > "$d/other.txt" || rc=$?
 [ $rc = 3 ] && grep -q "CANNOT READ: no frame_present" "$d/other.txt" || fail "a file without the events exits 3" "$rc $(cat "$d/other.txt")"
+# --whole: 400 presents of 1000 are too few; the same file is cut when the log goes on; no file is no recording
+printf 'x \033[3mframe\033[0m\033[2m=\033[0m2000 ms=3\n' > "$d/log"
+rc=0; python3 "$here/ringtrace-frames.py" "$d/even.rtr.zst" --whole "$d/log" > "$d/w.txt" || rc=$?
+[ $rc = 1 ] && grep -q '400 presents, 1000 needed; ends at frame 400, the log at 2000' "$d/w.txt" || fail "--whole refuses" "$rc $(cat "$d/w.txt")"
+rc=0; python3 "$here/ringtrace-frames.py" "$d/none" --whole "$d/log" > "$d/w.txt" || rc=$?; [ $rc = 1 ] || fail "--whole without a file" "$rc"
 echo "ringtrace-frames: PASS"

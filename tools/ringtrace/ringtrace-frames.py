@@ -17,7 +17,7 @@ Events (typed, see docs/add-a-probe.md; times in ns of ONE clock, on Apple CLOCK
   frame_start|frame:u32,which:u32,at:u64                          optional: the program's own frame counters (which 0, 1)
 Exit 0 read, 3 the events are missing or too few.
 """
-import argparse, importlib.util, os, sys
+import argparse, importlib.util, os, re, sys
 import numpy as np
 
 _here = os.path.dirname(os.path.realpath(__file__))
@@ -206,6 +206,25 @@ def line(no, t, ev, first, count, out):
         out("%9.1f  %-7s %7d  %s%s" % (at, who, f, "    " * (f % 2), what))
 
 
+def whole(path, log, least=1000, slack=100):
+    """Does the recording hold the run? The program numbers its frames in its log too: the file must reach the last of them."""
+    if not os.path.exists(path):
+        print("RECORDING BAD: no file " + path)
+        return 1
+    data, texts, _ = rq.rr.load(path)
+    p = events(path).get("frame_present")
+    n, last = (len(p["frame"]), int(p["frame"].max())) if p and len(p["frame"]) else (0, 0)
+    drops = sum(int(m) for t in texts[2] for m in re.findall(r"^total_drops=(\d+)", t, re.M))
+    told = 0
+    for line in open(log, errors="replace"):
+        m = re.search(r"\bframe=(\d+)", re.sub(r"\x1b\[[0-9;]*m", "", line))
+        told = max(told, int(m.group(1))) if m else told
+    why = ["%d presents, %d needed" % (n, least)] * (n < least) + ["%d records dropped" % drops] * (drops > 0) \
+        + ["ends at frame %d, the log at %d" % (last, told)] * (last + slack < told) + ["the log names no frame"] * (not told)
+    print("RECORDING %s: %s" % ("BAD" if why else "WHOLE", "; ".join(why) or "%d presents, to frame %d of %d" % (n, last, told)))
+    return 1 if why else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
@@ -215,7 +234,10 @@ def main():
     ap.add_argument("--gap-ms", type=float, default=15.0)
     ap.add_argument("--block", type=int, default=100)
     ap.add_argument("--frames", type=int, default=10)
+    ap.add_argument("--whole", metavar="LOG", help="judge the file only: 1000 presents or more, nothing dropped, and to the last 'frame=N' of the program's log; else exit 1")
     a = ap.parse_args()
+    if a.whole:
+        return whole(a.file, a.whole)
     ev = events(a.file)
     for need in ("frame_present", "gpu_work"):
         if need not in ev or not len(ev[need]["frame"]):
