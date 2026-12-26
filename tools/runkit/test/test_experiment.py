@@ -952,7 +952,8 @@ class Require(unittest.TestCase):
 
     def test_a_run_under_other_conditions_does_not_count(self):
         d = os.path.join(TEST, "require-run")
-        adapter(d, require=[{"name": "four lanes", "log": r"pool: lanes=4\b"}], decision={"min_n": 1})
+        # the program says its lanes every tenth frame: on a slow machine that is not yet within the usual 0.4 s
+        adapter(d, require=[{"name": "four lanes", "log": r"pool: lanes=4\b"}], decision={"min_n": 1}, effect_deadline_s=1.0)
         arms(d, [("base", "APP_LANES=4"), ("cand", "APP_FAST=1")])
         r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
