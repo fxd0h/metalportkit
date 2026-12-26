@@ -231,8 +231,8 @@ Never hand-build an arm's env file and never copy an adapter: use `env`, `check`
 (below). `runkit-experiment run --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F] [--mode auto|inrun|abab]`.
 The adapter (JSON `runkit.experiment-adapter` 1, example `experiment-adapter.example.json`) holds everything about the
 program: `launch` argv (templates `{label} {binary} {env_file} {run_dir} {adapter_dir}`, `{overrides...}`), `log`
-(may use `{app_run_dir}` found by `app_run_dir_regex` in the launcher output), `samples.regex` (group 1 = program time
-in s, group 2 = `key=value` fields), `world_ready` (`stat:F>N [xK]` or `log:REGEX`), `metric.field`, `window`
+(may use `{app_run_dir}` found by `app_run_dir_regex` in the launcher output), `samples.regex` (group 1 = program time:
+seconds, or a clock time like `2026-01-31T12:00:05.25Z`; group 2 = `key=value` fields), `world_ready` (`stat:F>N [xK]` or `log:REGEX`), `metric.field`, `window`
 (seconds after world-ready), `effect_deadline_s`, `fingerprint` (fields at world+`at_s`) and ordered `labels`
 (`when` conditions on them), `control` (argv with `{assign...}`, `ok_regex` on the reply), `stop`, `preflight` (per arm,
 for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lock of `runkit-app`), `registry_source` (the hand-edited file the WARN lines point to when the registry is generated), `app` (`exe`
@@ -242,7 +242,7 @@ and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
 
-Verdict guards (both off unless the adapter sets them):
+Verdict guards (off unless the adapter sets them):
 
 - `"work": {"field": "draws", "max_diff_pct": 5, "action": "void"}`: a per-frame work counter from the samples. Its median
   over the metric window (ABAB) or block (in-run) is compared between the arms, inside one label. Medians further apart than
@@ -252,6 +252,11 @@ Verdict guards (both off unless the adapter sets them):
   value: a running total grows with the length of the run.
 - `"gpu_errors": {"log": "REGEX", "field": "NAME"}` (one or both): a run with a matching log line, or a sample where the
   counter is above 0, is dropped (VOID) with the count and the first one. The other runs are judged, if `min_n` still holds.
+
+- `"require": [{"name": TEXT, "log": REGEX, "absent": false}, ...]`: conditions both sides must run under, read back from the
+  log of every run (`"absent": true`: no line may match). A run that does not show one is dropped (VOID) and says which. Use
+  it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
+  proof that the program followed it.
 
 Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
 `judge` on a directory recorded without `work` cannot check it and says so.

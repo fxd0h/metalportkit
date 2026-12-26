@@ -11,6 +11,7 @@ world-ready anchor, effect counters by a deadline (0 = VOID, the run is stopped 
 the window metric with its coverage, an evidence bundle; at the end the decision (lib/runkit_decide.py) inside one
 label only, written as verdict.json. Formats: docs in tools/runkit/README.md ("runkit-experiment").
 """
+import calendar
 import fcntl
 import hashlib
 import json
@@ -65,6 +66,7 @@ DEFAULTS = {
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
+    "require": [],                      # [{"name", "log": REGEX, "absent": bool}]: what the log of EVERY run must (not) show, else VOID
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -159,6 +161,17 @@ def _check_guards(a, path):
                 re.compile(g["log"])
             except re.error as x:
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
+    q = a.get("require") or []
+    if not isinstance(q, list):
+        raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}' % path, 2)
+    for c in q:
+        if not isinstance(c, dict) or set(c) - {"name", "log", "absent"} or not c.get("name") or not c.get("log") \
+                or not isinstance(c.get("absent", False), bool):
+            raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}, got %r' % (path, c), 2)
+        try:
+            re.compile(c["log"])
+        except re.error as x:
+            raise EngineError("adapter %s: require %s: %s" % (path, c["name"], x), 2)
 
 
 ARM_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -236,6 +249,20 @@ def expand(argv, ctx):
 
 
 # ---------------------------------------------------------------------------------------------- samples
+def program_time(x):
+    """Seconds: a plain number, or a clock time such as 2026-01-31T12:00:05.25Z (seconds since 1970; no zone = UTC)."""
+    try:
+        return float(x)
+    except ValueError:
+        pass
+    m = re.match(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:[.,](\d+))?(?:Z|([+-])(\d\d):?(\d\d))?$", x)
+    if not m:
+        raise EngineError("samples.regex: group 1 is %r, neither seconds nor a clock time (2026-01-31T12:00:05.25Z)" % x, 2)
+    t = calendar.timegm(time.strptime(m.group(1) + " " + m.group(2), "%Y-%m-%d %H:%M:%S"))
+    off = (int(m.group(5)) * 3600 + int(m.group(6)) * 60) * (1 if m.group(4) == "+" else -1) if m.group(4) else 0
+    return t - off + (float("0." + m.group(3)) if m.group(3) else 0.0)
+
+
 class Tail:
     """Follows a growing log file; keeps every line with its arrival time (engine clock) and parses samples."""
 
@@ -269,7 +296,7 @@ class Tail:
             ln = ANSI.sub("", ln)
         m = self.rx.search(ln)
         if m:
-            s = {"t": float(m.group(1)), "_arrival": now}
+            s = {"t": program_time(m.group(1)), "_arrival": now}
             for k, v in self.kv.findall(m.group(2)):
                 s[k] = v
             self.samples.append(s)
@@ -365,6 +392,20 @@ def gpu_errors(spec, samples, lines):
             if x is not None and x > 0:
                 hits.append("%s=%s at t=%.2f" % (spec["field"], s.get(spec["field"]), s["t"]))
     return len(hits), (hits[0][:200] if hits else None)
+
+
+def require_missing(spec, lines):
+    """The conditions of `require` that a run's log does not meet, as texts."""
+    out = []
+    for c in spec or []:
+        rx = re.compile(c["log"])
+        hit = next((l for l in lines if rx.search(l)), None)
+        if c.get("absent"):
+            if hit is not None:
+                out.append("%s: the log has %r" % (c["name"], hit.strip()[:160]))
+        elif hit is None:
+            out.append("%s: no log line matches %s" % (c["name"], c["log"]))
+    return out
 
 
 def at_value(samples, field, t):
@@ -841,6 +882,7 @@ class Engine:
             res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found"))
         res = self._judge_run(res, tail, mode, env, flips, cand_env)
         self._gpu_guard(res, tail, run_dir)
+        self._require_guard(res, tail)
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
@@ -860,6 +902,15 @@ class Engine:
         if n:
             res["verdict"] = "VOID"
             res["reasons"].append("dropped: %d GPU error(s), first: %s" % (n, first))
+
+    def _require_guard(self, res, tail):
+        """The conditions the comparison stands on, read back from what the program says it did, not from what it was given."""
+        if not self.a.get("require") or tail is None:
+            return
+        res["require_missing"] = require_missing(self.a["require"], [l for _, _, l in tail.lines])
+        for x in res["require_missing"]:
+            res["verdict"] = "VOID"
+            res["reasons"].append("condition not met: " + x)
 
     def _unset(self, k):
         s = self.registry.get(k)
@@ -1052,6 +1103,9 @@ def judge(plan, runs, a):
     bad_gpu = [r for r in runs if (r.get("gpu_errors") or {}).get("n")]
     for r in bad_gpu:
         guards.append("run %s (%s) dropped: %d GPU error(s)" % (r["idx"], r["arm"], r["gpu_errors"]["n"]))
+    for r in runs:
+        for x in r.get("require_missing") or []:
+            guards.append("run %s (%s) dropped, condition not met: %s" % (r["idx"], r["arm"], x))
     dropped = " (%d run(s) dropped for GPU errors)" % len(bad_gpu) if bad_gpu else ""
 
     def guard_work(cand, where, bu, cu):

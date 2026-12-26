@@ -932,6 +932,47 @@ class Guards(unittest.TestCase):
             self.assertIn("draws", f.read().splitlines()[1].split("\t"))
 
 
+class Require(unittest.TestCase):
+    """What a comparison stands on is read back from the log of every run."""
+
+    def test_missing_and_absent(self):
+        spec = [{"name": "no extra frames", "log": "extra frames on", "absent": True}, {"name": "size", "log": r"drawn at 640x360\b"}]
+        self.assertEqual(E.require_missing(spec, ["drawn at 640x360", "x"]), [])
+        bad = E.require_missing(spec, ["drawn at 1280x720", "extra frames on"])
+        self.assertEqual(len(bad), 2)
+        self.assertIn("no extra frames: the log has", bad[0])
+        self.assertIn("size: no log line matches", bad[1])
+
+    def test_typos_are_refused(self):
+        d = os.path.join(TEST, "require-typo")
+        for bad in ({"log": "x"}, [{"name": "a"}], [{"log": "x"}], [{"name": "a", "log": "("}], [{"name": "a", "log": "x", "absnt": True}],
+                    [{"name": "a", "log": "x", "absent": "yes"}]):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, require=bad))
+
+    def test_a_run_under_other_conditions_does_not_count(self):
+        d = os.path.join(TEST, "require-run")
+        adapter(d, require=[{"name": "four lanes", "log": r"pool: lanes=4\b"}], decision={"min_n": 1})
+        arms(d, [("base", "APP_LANES=4"), ("cand", "APP_FAST=1")])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("GUARD run 1 (cand) dropped, condition not met: four lanes", r.stdout)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"])
+
+    def test_clock_times(self):
+        self.assertEqual(E.program_time("12.5"), 12.5)
+        z = E.program_time("2026-01-31T12:00:05.25Z")
+        self.assertAlmostEqual(z, 1769860805.25, places=3)
+        self.assertAlmostEqual(E.program_time("2026-01-31T09:00:05.250-03:00"), z, places=3)
+        self.assertAlmostEqual(E.program_time("2026-01-31 12:00:07") - z, 1.75, places=3)
+        with self.assertRaises(E.EngineError):
+            E.program_time("12:00")
+        ad = {"samples": {"regex": r"^(\S+) stats (.*)$", "kv": E.DEFAULTS["samples"]["kv"]}}
+        t = E.Tail("-", ad)
+        t.add("\x1b[2m2026-01-31T23:59:58Z\x1b[0m stats \x1b[3mms\x1b[0m=9", 0)
+        t.add("2026-02-01T00:00:03Z stats ms=8", 0)
+        self.assertEqual((t.samples[0]["ms"], t.samples[1]["t"] - t.samples[0]["t"]), ("9", 5.0))
+
 if __name__ == "__main__":
     os.makedirs(TEST, exist_ok=True)
     unittest.main(verbosity=1)
