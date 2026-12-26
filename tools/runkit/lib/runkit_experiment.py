@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
+import runkit_clock as CK  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
@@ -43,7 +44,7 @@ DEFAULTS = {
     "log": "{run_dir}/launcher.out",
     "samples": {"regex": r"\bt=([0-9.]+)\s+(.*)$", "kv": r"([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)"},
     "strip_ansi": True,
-    "metric": {"field": "frame_ms", "unit": "ms"},
+    "metric": {"field": "frame_ms", "unit": "ms"},      # "by": "cycles" judges GPU ms x MHz; "clock": "machine" | {"log": REGEX}; "clock_max_diff_pct": 3 refuses ms across clocks (runkit_clock)
     "window": {"start_s": 20.0, "end_s": 80.0},
     "world_timeout_s": 300.0,
     "effect_deadline_s": 20.0,
@@ -169,6 +170,9 @@ def _check_guards(a, path):
                 re.compile(g["log"])
             except re.error as x:
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
+    bad = CK.spec_problem(a["metric"])
+    if bad:
+        raise EngineError("adapter %s: %s" % (path, bad), 2)
     al = a.get("alike") or []
     for c in al if isinstance(al, list) else [None]:
         if not isinstance(c, dict) or set(c) - {"name", "log", "field", "max_diff_pct", "steady_pct", "per"} or not c.get("name") or bool(c.get("log")) == bool(c.get("field")) \
@@ -688,6 +692,7 @@ class Engine:
         self.logf = open(os.path.join(self.out, "engine.log"), "a")
         self.app_dirs = []
         self.base_shots = []                     # the picture folders of the good runs of the base
+        self.ran = None                          # when the program itself ran last: (from, to)
         self.before, self.last = None, None      # the state the runs must leave as it was; the last run's (tail, context)
 
     def log(self, msg):
@@ -998,7 +1003,7 @@ class Engine:
         env = self.arm_env(arm)
         res = {"format": RUN_FORMAT, "version": 1, "idx": idx, "arm": arm["label"], "mode": mode,
                "env_hash": env_hash(env), "binary_sha": sha16(arm["binary"] or self.binary),
-               "binary": arm["binary"] or self.binary, "metric_field": a["metric"]["field"], "reasons": [], "verdict": "PASS"}
+               "binary": arm["binary"] or self.binary, "metric_field": CK.name(a["metric"]), "reasons": [], "verdict": "PASS"}
         res["disk"] = disk_gate(a, self.out, self.app_dirs)
         self.last = None
         if a.get("preflight"):
@@ -1019,6 +1024,7 @@ class Engine:
             raise EngineError("the application is already running (pid %d, %s): refusing to start a run beside it"
                               % (other[0][0], other[0][2]), 75)
         res["start"] = time.strftime("%FT%T")
+        res["before"] = CK.before(self.ran)
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
         tail, world, t_wall0 = None, None, time.time()
@@ -1108,6 +1114,7 @@ class Engine:
             own = L.tree(p.pid, own)
             t_stop = time.time()
             rc, stop_notes = self._stop(p, ctx)
+            self.ran = (t_wall0, time.time())
             if rec:
                 rec_why = runkit_machine.stop(rec)
             res["stop_s"] = round(time.time() - t_stop, 2)
@@ -1117,7 +1124,7 @@ class Engine:
         if a.get("machine") is not None:            # beside the result, for the reader: it never changes a verdict
             res["machine"] = {"unknown": rec_why} if rec_why else runkit_machine.summary(
                 os.path.join(run_dir, "machine.tsv"), t_world, t_stop, exes + list(a["machine"].get("own") or []))
-            if mode == "abab" and t_world and not rec_why and any(a["machine"].get(k) is not None for k in ("max_others_cpu_pct", "max_others_gpu_pct")):
+            if mode == "abab" and t_world and not rec_why:
                 res["machine"]["window"] = runkit_machine.summary(os.path.join(run_dir, "machine.tsv"), t_world + float(a["window"]["start_s"]),
                                                                   min(t_stop, t_world + float(a["window"]["end_s"])), exes + list(a["machine"].get("own") or []))
             for l in res["machine"].get("lines", [])[:3] or ["not recorded: " + res["machine"]["unknown"]] * ("unknown" in res["machine"]):
@@ -1142,6 +1149,10 @@ class Engine:
             for x in res["launcher_tail"]:
                 self.log("  | " + x)
         res = self._judge_run(res, tail, mode, env, flips, cands)
+        why = CK.attach(res, a["metric"], tail, os.path.join(run_dir, "machine.tsv") if rec and not rec_why else None,
+                        (lambda t: t_world + (t - world)) if t_world else None, exes + list((a.get("machine") or {}).get("own") or []))
+        self._void(res, [why] if why else [])
+        self.log("STATE run %d %s" % (idx, CK.state(res)))
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
         if tail is not None and res.get("world_t") is not None:
@@ -1487,8 +1498,8 @@ def _prov(arm_plan, runs, label, n, cov, unit, source):
 def judge(plan, runs, a):
     """Decision over the run results: per candidate arm against the base, inside one scene label only."""
     dec = a["decision"]
-    unit = a["metric"].get("unit", "")
-    field = a["metric"]["field"]
+    unit = CK.unit(a["metric"])
+    field = CK.name(a["metric"])
     base = plan["arms"][0]
     comps, unknowns, guards = [], [], []
     work = a.get("work")
@@ -1573,6 +1584,13 @@ def judge(plan, runs, a):
                 pct = sorted(100.0 * (x / b - 1.0) for b, x in pairs if b)
                 if pct:
                     comp["beside_base"] = {"n": len(pct), "median_pct": round(D.median(pct), 3), "low_pct": round(pct[0], 3), "high_pct": round(pct[-1], 3)}
+            comp["clock"], other_clock = CK.beside(a["metric"], [b for r in good for b in near_base(r.get("blocks", []), c["label"] if many else None)],
+                                                   [b for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None and (not many or b["label"] == c["label"])])
+            if other_clock and d["verdict"] != "VOID":
+                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi"):
+                    comp.pop(k, None)
+                comp.update(decision="VOID", verdict="VOID", why=other_clock)
+                guards.append("refused, two clocks: %s: %s" % (c["label"], other_clock))
             if not good:
                 comp["why"] = "no valid in-run: " + "; ".join([r2 for r in runs for r2 in r["reasons"]] + [r["void_arms"][c["label"]] for r in runs if c["label"] in r.get("void_arms", {})])
             if work and good:
@@ -1602,6 +1620,10 @@ def judge(plan, runs, a):
             d.update(label=lab, provenance={
                 "base": _prov(base, [r for r in br if r["label"] == lab], lab, len(bu), min(covb) if covb else None, unit, src),
                 "cand": _prov(c, [r for r in cr if r["label"] == lab], lab, len(cu), min(covc) if covc else None, unit, src)})
+            d["clock"], other_clock = CK.beside(a["metric"], [r["metric"] for r in br if r["label"] == lab], [r["metric"] for r in cr if r["label"] == lab])
+            if other_clock and d["verdict"] != "VOID":
+                d.update(decision="VOID", verdict="VOID", why=other_clock, refused="clock")
+                guards.append("refused, two clocks: %s: %s" % (c["label"], other_clock))
             if work and bu and cu:
                 d["work"], refusal = guard_work(c["label"], lab, [r.get("work") for r in br if r["label"] == lab],
                                                 [r.get("work") for r in cr if r["label"] == lab])
@@ -1627,7 +1649,7 @@ def judge(plan, runs, a):
                         verdict="VOID" if "VOID" in words or len(decs) > 1 else words[0],
                         per_label=per, runs_per_label=counts, label=",".join(d["label"] for d in judged))
             if len(judged) == 1:
-                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance",
+                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance", "clock",
                           "work"):
                     if k != "work" or work:
                         comp[k] = judged[0].get(k)
@@ -1652,6 +1674,7 @@ def judge(plan, runs, a):
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
                                             "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + (("machine",) if r.get("machine") else ())} for r in runs],
+            "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards
@@ -1681,7 +1704,7 @@ def judge_again(out, adapter):
             continue
         with open(p) as f:
             old = json.load(f)
-        new, note = dict(old), ""
+        new, note = measured_again(old, adapter), ""
         if not old.get("log") or not os.path.isfile(old["log"]):
             note = "its log is gone: the first judgement stands"
         elif old.get("world_t") is None:
@@ -1694,6 +1717,8 @@ def judge_again(out, adapter):
             if old["mode"] == "abab":
                 m = window_metric(t.samples, w + float(adapter["window"]["start_s"]), w + float(adapter["window"]["end_s"]), adapter["metric"]["field"])
                 new["metric"] = m
+                why = CK.attach(dict(new, blocks=None), adapter["metric"], t)
+                reasons = [x for x in reasons if "clock is not known for" not in x] + ([why] if why else [])
                 reasons = [x for x in reasons if not x.startswith("coverage ")] + (["coverage %.2f < %s" % (m["coverage"], adapter["min_coverage"])] if m["coverage"] < float(adapter["min_coverage"]) else [])
                 if adapter.get("work"):
                     new["work"] = work_value(t.samples, *m["window"], field=adapter["work"]["field"])
@@ -1742,15 +1767,20 @@ def judge_again(out, adapter):
 def measured_again(run, adapter):
     """The run's metric read once more from its log, when the adapter asks for another field than the one it was judged by: the windows stay."""
     field = adapter["metric"]["field"]
-    if run.get("metric_field", field) == field or not run.get("log") or not os.path.isfile(run["log"]) or run.get("world_t") is None:
+    name = CK.name(adapter["metric"])
+    if run.get("metric_field") == name or run.get("world_t") is None or not (run.get("blocks") or run.get("metric")):
         return run
-    t, run = parse_log_file(run["log"], adapter), dict(run, metric_field=field)
-    again = lambda m: dict(m, **window_metric(t.samples, m["window"][0], m["window"][1], field, all_samples=t.samples))
+    if not run.get("log") or not os.path.isfile(run["log"]):        # its numbers are of another field, or of one that was never written down
+        return dict(run, verdict="VOID", reasons=run["reasons"] + ["%s was never read from this run (its numbers are %s), and its log is gone" % (name, run.get("metric_field") or "of a field that is not written down")])
+    t, run = parse_log_file(run["log"], adapter), dict(run, metric_field=name)
+    keep = lambda m: {k: v for k, v in m.items() if k != "ms" and not (k == "mhz" and isinstance(adapter["metric"].get("clock"), dict))}
+    again = lambda m: dict(keep(m), **window_metric(t.samples, m["window"][0], m["window"][1], field, all_samples=t.samples))
     if run.get("blocks"):
         run["blocks"] = [again(b) for b in run["blocks"]]
     if (run.get("metric") or {}).get("window"):
         run["metric"] = again(run["metric"])
-    return run
+    why = CK.attach(run, adapter["metric"], t)
+    return dict(run, verdict="VOID", reasons=run["reasons"] + [why]) if why else run
 
 
 def rejudge(out, adapter):

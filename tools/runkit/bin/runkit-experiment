@@ -90,6 +90,13 @@ def opts(a, names, flags=()):
 def summary(v):
     for g in v.get("guards", []):
         print("GUARD " + g)
+    for x in v.get("states", []):
+        print("STATE run %s %s: %s" % (x["run"], x["arm"], x["state"]))
+    for c in v["comparisons"]:
+        k = c.get("clock") or {}
+        if k.get("base_ms") is not None and c.get("delta_pct") is not None:
+            print("CYCLES %s: %.2f to %.2f million (%+.1f %%); in time %.2f ms at %.0f MHz to %.2f ms at %.0f MHz" % (
+                c["cand"], c["median_base"], c["median_cand"], c["delta_pct"], k["base_ms"], k["base_mhz"], k["cand_ms"], k["cand_mhz"]))
     decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
     return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
 

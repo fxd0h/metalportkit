@@ -1479,6 +1479,70 @@ class Proofs(unittest.TestCase):
 
 
 
+class Clock(unittest.TestCase):
+    """The fault: a gain of work read as a loss, because the candidate ran in another power state of the Mac."""
+    PLAN = {"mode": "abab", "context": "x", "differing": [], "inrun_refused": [], "arms": [{"label": l, "void": False, "findings": [], "binary_sha": "s", "env_hash": "e", "env": {}} for l in ("base", "cand")]}
+
+    def ad(self, **metric):
+        return E._merge(E.DEFAULTS, {"metric": dict({"field": "gpu_ms", "unit": "ms"}, **metric), "decision": {"min_n": 2}, "samples": {"regex": r"stats t=([0-9.]+) (.*)$"}, "window": {"start_s": 1, "end_s": 5}, "_path": "x"})
+
+    def runs(self, name, a, base=(20.0, 1600), cand=(23.0, 1200), clock=True):
+        """The candidate needs 27.6 Mcycles for the base's 32, and yet 23 ms for 20."""
+        out = []
+        for i, (arm, (ms, mhz)) in enumerate((("base", base), ("cand", cand), ("cand", cand), ("base", base))):
+            log = write(os.path.join(TEST, "clock-" + name, "%d.log" % i), "".join("stats t=%d gpu_ms=%.2f\n%s" % (t, ms + i * 0.01, "sensors gpu %d MHz\n" % mhz if clock and t % 2 else "") for t in range(9)))
+            t = E.parse_log_file(log, a)
+            r = {"idx": i, "arm": arm, "mode": "abab", "verdict": "PASS", "reasons": [], "label": "one", "log": log, "world_t": 0.0, "metric_field": E.CK.name(a["metric"]), "env_hash": "e", "binary_sha": "s",
+                 "metric": E.window_metric(t.samples, 1, 5, "gpu_ms")}
+            why = E.CK.attach(r, a["metric"], t)
+            out.append(dict(r, verdict="VOID", reasons=[why]) if why else r)
+        return out
+
+    def test_in_ms_it_is_refused_and_in_cycles_it_is_the_gain(self):
+        log = {"log": "sensors gpu ([0-9]+) MHz"}
+        a = self.ad(clock=log)
+        v = E.judge(self.PLAN, self.runs("ms", a), a)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("1600 MHz for the base and at 1200", v["comparisons"][0]["why"])
+        self.assertNotIn("delta", v["comparisons"][0])
+        blind = self.ad(clock=log, clock_max_diff_pct=None)
+        self.assertEqual(E.judge(self.PLAN, self.runs("blind", blind), blind)["comparisons"][0]["decision"], "SLOWER", "without the check the gain is read as a loss")
+        c = self.ad(clock=log, by="cycles")
+        x = E.judge(self.PLAN, self.runs("cyc", c), c)["comparisons"][0]
+        self.assertEqual((x["decision"], round(x["delta_pct"]), x["clock"]["cand_mhz"]), ("FASTER", -14, 1200))
+        self.assertAlmostEqual(x["clock"]["cand_ms"], 23.015, places=2)
+
+    def test_no_clock_no_cycles(self):
+        c = self.ad(clock={"log": "sensors gpu ([0-9]+) MHz"}, by="cycles")
+        r = self.runs("none", c, clock=False)
+        self.assertIn("clock is not known", r[0]["reasons"][0])
+        self.assertEqual(E.judge(self.PLAN, r, c)["verdict"], "VOID")
+
+    def test_runs_judged_in_ms_are_read_again_in_cycles_or_not_at_all(self):
+        log = {"log": "sensors gpu ([0-9]+) MHz"}
+        old = self.runs("again", self.ad(clock=log))[0]
+        c = self.ad(clock=log, by="cycles")
+        got = E.measured_again(old, c)
+        self.assertEqual((got["metric"]["ms"], got["metric"]["value"], got["metric_field"]), (20.0, 32.0, "gpu_ms in cycles"))
+        self.assertEqual(E.measured_again(got, c), got)
+        for r in (dict(old, log="/no/such"), {k: v for k, v in dict(old, log="/no/such").items() if k != "metric_field"}):
+            r = E.measured_again(r, c)
+            self.assertEqual(r["verdict"], "VOID")
+            self.assertIn("never read from this run", r["reasons"][-1])
+        named = {k: v for k, v in old.items() if k != "metric_field"}
+        self.assertEqual(E.measured_again(dict(named, metric=dict(old["metric"], value=99.0)), self.ad(clock=log))["metric"]["value"], 20.0, "an old run that does not say its field is read again")
+
+    def test_typos(self):
+        for bad in (dict(by="cycle"), dict(clock="mpk"), dict(clock={"log": "no group"}), dict(clock_max_diff_pct=-1), dict(by="cycles", unit="1")):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(os.path.join(TEST, "clock-typo"), metric=dict({"field": "gpu_ms", "unit": "ms"}, **bad)))
+
+    def test_the_state_says_what_is_known(self):
+        self.assertIn("not recorded", E.CK.state({}))
+        s = E.CK.state({"machine": {"window": {"mean": {"gpu.mhz": 1601.6, "power.system_w": 136.3}, "thermal_pressure": {"moderate": 2, "nominal": 4}}}, "before": ["cc (build) 400 s"]})
+        self.assertEqual(s, "1602 MHz GPU, 136 W system, pressure moderate 2, nominal 4; in the 10 min before: cc (build) 400 s")
+
+
 class HeldUp(unittest.TestCase):
     """Two busy programs with one name in two folders keep the measurement waiting: the answer must say which one, not only `cpu 300 > 100`."""
 
