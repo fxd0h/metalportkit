@@ -28,7 +28,7 @@ JOBS
 BEFORE A RUN
 - is this binary/cache current: is_build_fresh. May these settings go together: check_switches. Is my A/B plan valid: check_experiment
 AFTER A RUN
-- did it run as it should: is_run_healthy. May I compare it with another: can_runs_be_compared. ms without a clock in my report, exit codes lost in a pipe, dumps on disk: find_traps
+- did it run as it should: is_run_healthy. What else used the machine meanwhile: what_used_the_machine. May I compare it with another: can_runs_be_compared. ms without a clock in my report, exit codes lost in a pipe, dumps on disk: find_traps
 JUDGE A CHANGE
 - output different: did_output_change. Stage times slower: did_speed_change. A finished A/B: read_experiment. Worth keeping by counted work, before any timing: is_fix_worth_it
 FIND A CAUSE
@@ -358,6 +358,36 @@ def is_machine_quiet(a):
         ans += " Not known: %s." % "; ".join(q["unknown"])
     return result(ans, {k: q[k] for k in ("quiet", "reasons", "queued_behind", "load")}, {"heavy_lock": q["heavy_lock"], "registry": q["registry"]},
                   limits=q["limits"], next=None if q["quiet"] else "run_job with job_for=timing queues the measurement: it starts by itself when the machine is free")
+
+
+def what_used_the_machine(a):
+    f = path_of(a, "recording", why="a file of `runkit-machine record`, or the run directory that holds one")
+    if os.path.isdir(f):
+        found = sorted(n for n in os.listdir(f) if re.match(r"machine.*\.tsv$", n))
+        if len(found) != 1:
+            raise ToolError("%s holds %s" % (f, "no recording (machine*.tsv)" if not found else "several recordings: " + ", ".join(found)),
+                            "give the file itself" if found else "record the next run: runkit-machine record --out RUN/machine.tsv -- COMMAND")
+        f = os.path.join(f, found[0])
+    args = ["report", f, "--json"]
+    for k in ("from", "to"):
+        if a.get(k) not in (None, ""):
+            args += ["--" + k, str(a[k])]
+    for n in a.get("own_programs") or []:
+        args += ["--own", str(n)]
+    if a.get("frames"):
+        args += ["--frames", str(a["frames"])]
+    r = run_json("runkit-machine", args, ok=(0,), fix="give `from` and `to` as +SECONDS from the start, or as UTC like 2026-01-31T10:00:00Z")
+    w, v = r["window"], r["values"]
+    others = [l for l in r["lines"] if not l.startswith("the run itself")]
+    mean = lambda k, u: "%s %s %s" % (k, num(v[k]["mean"], 1), u) if k in v else None
+    state = [x for x in (mean("gpu.active_pct", "%"), mean("gpu.mhz", "MHz"), mean("power.gpu_w", "W"), mean("cpu.busy_pct", "%"), mean("power.cpu_w", "W")) if x]
+    ans = "In %s s: %s. The machine: %s." % (num(w["seconds"], 0), some(others, 4, "; ") if others else "no other program had a share worth a line", ", ".join(state) or "no value")
+    keep = {k: {x: s[x] for x in ("n", "mean", "median", "p95", "worst", "unit")} for k, s in v.items()}
+    return result(ans, {"lines": r["lines"], "gpu_users": r["gpu_users"], "cpu_users": r["cpu_users"], "run": r.get("run"), "per_frame": r.get("per_frame"), "values": keep, "words": r["words"]},
+                  {"recording": f, "window": w, "about": {k: x for k, x in r["about"].items() if k in ("chip", "os", "every_s")}},
+                  coverage="not available: " + "; ".join("%s (%s)" % kv for kv in list(r["not_available"].items())[:12]) if r["not_available"] else None,
+                  limits="it describes and does not judge; a program below %s has no line" % r["about"].get("least", "the least share").replace("a program has a row from ", ""),
+                  next="name the programs of the run in own_programs, so that only the others are called others" if not any(u["role"] == "run" for u in r["gpu_users"] + r["cpu_users"]) else None, untrusted=True)
 
 
 def is_program_running(a):
@@ -814,6 +844,10 @@ TOOLS = {
                         "artefacts": P(STR, "path of a list (TSV) of built files and the version the source wants of each: finds a build of old objects"), "tree": P(STR, "source directory, with `artefacts`"),
                         "commit": P(STR, "commit it was built from; default HEAD of `tree`"), "set": {"type": "object", "additionalProperties": STR, "description": "values of the {names} in the list"},
                         "media": P(LIST, "paths to look at: is one on a disk that can go away")}, [], READ, ("runkit-fresh-gate", "--json")),
+    "what_used_the_machine": (what_used_the_machine, "What used this machine during a run", "From the recording made beside a run: which other programs used the GPU, the CPU and the disks, how much and for how long, with clocks, power, fans and thermal pressure, and the instructions and cycles of the run itself. Ask it when a result looks wrong or two runs of the same thing differ.",
+                              {"recording": P(STR, "file of `runkit-machine record`, or the run directory that holds it"), "from": P(STR, "start of the stretch: +SECONDS from the first sample, or a UTC time; leave out for all"), "to": P(STR, "its end, the same way"),
+                               "frames": P(NUM, "frames the run made in that stretch: adds instructions, cycles and time for each frame"),
+                               "own_programs": P(LIST, "process names that belong to the run itself")}, ["recording"], READ, ("runkit-machine", "report FILE")),
     "is_run_healthy": (is_run_healthy, "Is this run healthy", "After or during a run: did its log break a rule (a number over its limit, a line that must be there and is not), did kernel time, thread switches or system calls grow against the last good run of the scene, did a disk go away. Ask it before you read any number of the run.",
                        {"run": P(STR, "run directory, with the health.json that `runkit health` or `runkit run --health` wrote"), "log": P(STR, "or only a log file"), "config": P(STR, "with `log`: the rules, a runkit.health TSV"), "conditions": P(LIST, "with `log`: [\"NAME=VALUE\"]")},
                        [], READ, ("runkit", "health watch")),

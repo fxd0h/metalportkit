@@ -18,3 +18,4 @@ framediff-tools	framediff	4	tools	*
 revfacts-tools	revfacts	4	tools	*
 inputtape-tools	inputtape	4	tools	*
 cachekey-tools	cachekey	4	tools
+runkit-tools	runkit	4	tools	libc

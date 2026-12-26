@@ -147,6 +147,7 @@ Everything is off until an environment variable says otherwise.
 | [runkit](tools/runkit/README.md) | runs, queue, locks, gates, A/B experiments, the only judge of noise and speed |
 | [framediff](crates/framediff/README.md#compare) | compares two runs: pictures, buffers, times |
 | [ringtrace-tools](crates/ringtrace-tools/README.md), [ringtrace readers](tools/ringtrace) | the collector; queries by field name; objects that never completed |
+| [runkit-machine](crates/runkit-tools/README.md) | a light recorder of the machine during a run: power, clocks, fans, disks, and which program used the GPU |
 | [cachekey-gate](crates/cachekey-tools/README.md) | refuses a launch when the cache is not proven complete |
 | [dcap](tools/dcap/README.md) | captures one compute dispatch, replays it, checks and times a rewritten kernel |
 | [rdna2-decode](crates/rdna2-decode/README.md), [rdna2-oracle](crates/rdna2-oracle/README.md) | decode and run RDNA 2 compute shaders on the CPU, to check a translator against |

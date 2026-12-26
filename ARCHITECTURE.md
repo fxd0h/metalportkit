@@ -17,7 +17,7 @@ when it is listed in the table "same-layer edges" below. There are no cycles.
 | L1 | connection | `probejack`: the one in-process instrumentation API | L0 |
 | L2 | host libraries (linked into the program under test) | `framediff` (output capture and run format), `framediff-metal`, `inputtape`, the macOS input layer, `siltune`, `metalbits`, `cachekey` | L0; L1 only through an optional `probejack` feature |
 | L3 | offline libraries (never linked into the program under test) | `rdna2-decode`, `rdna2-oracle`, `revfacts` (store), readers of the L0-L2 formats | L0, L2 format modules (read side) |
-| L4 | tools (processes: Rust binaries, bash, Python) | `ringtrace-tools`, `cachekey-tools` (`cachekey-gate`), `probejack-ctl`, `framediff` tools, `runkit`, `labfarm` (the farm), `inputtape` CLI, `revfacts` CLI | any library (L0-L3); other tools **only as a subprocess** |
+| L4 | tools (processes: Rust binaries, bash, Python) | `ringtrace-tools`, `cachekey-tools` (`cachekey-gate`), `runkit-tools` (`runkit-machine`), `probejack-ctl`, `framediff` tools, `runkit`, `labfarm` (the farm), `inputtape` CLI, `revfacts` CLI | any library (L0-L3); other tools **only as a subprocess** |
 | L5 | agent kit | `agent/` (skills, MCP server, hook examples) | L4 through CLIs and documented files only |
 
 Same-layer edges (the complete list): `ringtrace` -> `mpk-base` (allowed, not required); `framediff-metal` ->
@@ -60,6 +60,7 @@ Hard rules:
 | macOS input layer | devices -> `inputtape` state types, button glyphs | record or replay (it hands state to `inputtape`) |
 | `rdna2-decode`, `rdna2-oracle` | decoding of the RDNA2 ISA, reference execution, compare against a translation | depend on any host project crate, translate shaders |
 | `runkit` | measured runs and their hygiene: heavy-job queue and parallel slots, the job registry (`start`, `wait`, `jobs`: no job is silently lost, killed or waited on by command-line matching), the timing lock of a machine, guard, contention, stall watch; freshness and identity gates; the switch registry (`runkit.switches 2`) and its checks, pending registry; the experiment engine (`runkit-experiment`: arms, lock, quiet and disk gates, effect checks, scene labels, verdict); **the only judge of noise and speed** (compare, speed-gate, experiment decision); gates fail closed: overrides only by a one-time token file (`tools/lib/mpk_override.py`), never an environment variable | place work on other machines (the build router is `labfarm build`), compare pictures |
+| `runkit-machine` (crate `runkit-tools`) | the recording of a machine during a run (`runkit.machine 1`): power, clocks, fans, disks, memory, and the share of each program; the one reader of IOReport, the SMC and the GPU's client list | judge (it feeds `runkit quiet`, `runkit-contention` and the experiment), set anything (read only), need root, start a process other than the command it is given, write 0 for a value it could not read |
 | `labfarm` (farm) | machine inventory, placement and scheduling of jobs, the build router (`labfarm build`), verified artefact sync (sha256 manifest `labfarm.manifest` made on the build host, re-hashed on the destination; `labfarm verify` refuses a launch until it matches), syncing work trees, remote execution, idle detection, claims | measure, judge, keep its own lock for measured runs or its own pending registry (it runs `runkit` on the target machine) |
 | `revfacts` | storing and querying findings with provenance; an optional importer from REA | run measurements, judge runs, require REA |
 | MTL4 archive note | documentation and a reproducer | ship library code |
@@ -180,7 +181,7 @@ Readers refuse an unknown major version with exit 3. Additive changes keep the v
 layout bumps it. Known formats: ringtrace shared memory (`RINGTRC1`), `.rtr.zst` (`RTBK` blocks), probejack control
 block (`PJKD`) and `probejack.identity` JSON, framediff run (`framediff.json`), inputtape (`# inputtape 2`), runkit
 registries and ledgers (TSV; switch registry `runkit.switches 2`, arms `runkit.arms 1`), runkit experiment adapter,
-run and verdict (JSON `runkit.experiment-*`), labfarm state (TSV), `labfarm.manifest` (JSON), `mpk.override` tokens (JSON),
+run and verdict (JSON `runkit.experiment-*`), a recording of the machine (`runkit.machine 1`, text; its rows are in the README of `runkit-tools`), labfarm state (TSV), `labfarm.manifest` (JSON), `mpk.override` tokens (JSON),
 `cachekey.rules` (TSV), `cachekey.stamp` (text, version 2), revfacts store.
 
 ### 3.6 Logging and errors
