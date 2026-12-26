@@ -22,18 +22,21 @@ pub struct Usage {
     pub cpu_ns: u64,
     pub read: u64,
     pub written: u64,
+    /// Instructions, cycles, and the part of both on the fastest kind of core.
+    pub n: [u64; 4],
 }
 
 impl Usage {
     /// Growth of each counter; one that fell counts as nothing, because what it did is not known.
-    fn since(self, before: Usage) -> Usage {
+    pub fn since(self, before: Usage) -> Usage {
         let d = |a, b| grew(a, b).unwrap_or(0);
-        Usage { cpu_ns: d(before.cpu_ns, self.cpu_ns), read: d(before.read, self.read), written: d(before.written, self.written) }
+        Usage { cpu_ns: d(before.cpu_ns, self.cpu_ns), read: d(before.read, self.read), written: d(before.written, self.written), n: std::array::from_fn(|i| d(before.n[i], self.n[i])) }
     }
-    fn add(&mut self, o: Usage) {
+    pub fn add(&mut self, o: Usage) {
         self.cpu_ns += o.cpu_ns;
         self.read += o.read;
         self.written += o.written;
+        self.n.iter_mut().zip(o.n).for_each(|(a, b)| *a += b);
     }
 }
 
@@ -257,7 +260,7 @@ mod tests {
     use super::*;
 
     fn u(cpu: u64, read: u64) -> Usage {
-        Usage { cpu_ns: cpu, read, written: 0 }
+        Usage { cpu_ns: cpu, read, written: 0, n: [cpu * 3, cpu, 0, 0] }
     }
     fn p(pid: i32, start: u64, total: Usage) -> Proc {
         Proc { pid, start, readable: true, total, ..Default::default() }

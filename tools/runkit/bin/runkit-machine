@@ -4,6 +4,7 @@
 #   runkit-machine sample [--window S] [--json]
 #   runkit-machine record --out FILE [--every S] [--period GROUP=S] [--for S | --pid PID | -- COMMAND...]
 #   runkit-machine report FILE [--from T] [--to T] [--own NAME] [--all] [--json]
+#                              [--frames N | --frames-log FILE --frames-re RE]
 #   runkit-machine fields [--json] | cost [--n N] [--every S] [--json]
 # The binary: MPK_RUNKIT_MACHINE_BIN, else runkit-machine-bin beside this command or on PATH, else target/release of this checkout.
 # Exit 4 when there is none.

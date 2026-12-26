@@ -5,6 +5,7 @@ use crate::common::*;
 use crate::ffi_mac::*;
 use crate::ioreport::{self, Report, MAX_STATES};
 use crate::procs::{grew, grew32, Proc, Role, Table, Usage, Who, MAX_PROCS};
+use crate::run::Run;
 use crate::smc::{Key, Smc};
 use crate::Stamp;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -61,6 +62,8 @@ struct Clock {
     before: [u64; MAX_STATES],
     busy_col: usize,
     mhz_col: usize,
+    /// Only for the GPU: busy time by clock, the nearest thing to a count of its work.
+    cycles_col: Option<usize>,
 }
 
 struct Energy {
@@ -129,6 +132,12 @@ pub struct Machine {
     pub table: Table,
     pub gpu_use: Vec<GpuUse>,
     pub run_pid: i32,
+    pub run: Run,
+    /// Its name, taken while it runs: a process that has ended has none.
+    run_name: Name,
+    /// Whether instructions are counted, and by kind of core; and the form of the counters.
+    pub counts: Result<bool, String>,
+    flavor: c_int,
     me: i32,
     pids: Vec<i32>,
     keys: Keys,
@@ -234,13 +243,24 @@ fn clock_tables() -> Vec<(String, Vec<f64>)> {
     v
 }
 
-fn usage_of(pid: i32, tick_ns: f64) -> Option<(u64, Usage)> {
-    let mut r: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, &mut r as *mut _ as *mut libc::rusage_info_t) } == 0;
-    ok.then(|| {
-        let cpu_ns = ((r.ri_user_time + r.ri_system_time) as f64 * tick_ns) as u64;
-        (r.ri_proc_start_abstime, Usage { cpu_ns, read: r.ri_diskio_bytesread, written: r.ri_diskio_byteswritten })
-    })
+/// Start and totals of a process. `flavor` is 6, or 4 on a system that does not count by kind of core.
+pub fn usage_of(pid: i32, flavor: c_int, tick_ns: f64) -> Option<(u64, Usage)> {
+    // struct rusage_info_v6 of <sys/resource.h>: 16 bytes of uuid, then 64-bit numbers
+    let mut r = [0u64; 64];
+    if unsafe { libc::proc_pid_rusage(pid, flavor, r.as_mut_ptr() as *mut libc::rusage_info_t) } != 0 {
+        return None;
+    }
+    let f = &r[2..];
+    let cpu_ns = ((f[0] + f[1]) as f64 * tick_ns) as u64;
+    Some((f[8], Usage { cpu_ns, read: f[16], written: f[17], n: [f[29], f[30], f[38], f[39]] }))
+}
+
+/// Does this machine count instructions, and by kind of core? Asked of this very process, which has executed some.
+fn counting(flavor: c_int) -> Result<bool, String> {
+    match usage_of(std::process::id() as i32, flavor, 1.0) {
+        Some((_, u)) if u.n[0] > 0 && !crate::absent("counters") => Ok(flavor == 6),
+        _ => Err("the system counts no instructions here (so it is on a virtual machine)".into()),
+    }
 }
 
 #[repr(C)]
@@ -371,11 +391,15 @@ impl Meter {
                 None => c.missing(mhz_col, format!("no clock table of this chip fits the {n} states of {}", ch.name)),
             }
             let mhz = table.map(|t| (0..n).map(|k| t.1.get(k).copied().unwrap_or(f64::NAN)).collect());
-            m.clocks.push(Clock { chan: i, idle, mhz, before: [0; MAX_STATES], busy_col, mhz_col });
+            let cycles_col = gpu.then(|| c.add(g, "gpu.active_cycles_g_s", "G/s", 4, "clock cycles in which the GPU was not idle: active time by clock, the whole GPU as one; not instructions"));
+            m.clocks.push(Clock { chan: i, idle, mhz, before: [0; MAX_STATES], busy_col, mhz_col, cycles_col });
         }
         if m.clocks.is_empty() {
             c.none(g, &format!("{base}.active_pct"), "%", "IOReport has no such channel on this chip");
             c.none(g, &format!("{base}.mhz"), "MHz", "IOReport has no such channel on this chip");
+        }
+        if gpu {
+            c.none(g, "gpu.instructions", "", "no counter of executed GPU instructions was found that another program can read: IOReport and the IOKit registry have none, and the profiler of Xcode reads its own; gpu.active_cycles_g_s is the nearest figure");
         }
         m.report = Some(r);
         m
@@ -396,6 +420,10 @@ impl Meter {
             let (busy, mhz) = ioreport::busy_and_clock(&c.before, &now, &c.idle, c.mhz.as_deref());
             c.before = now;
             if dt.is_some() {
+                if let Some(col) = c.cycles_col {
+                    // a rest without a clock is no cycle: a real 0, when the time idle is known
+                    v[col] = if busy == Some(0.0) { Val::Num(0.0) } else { Val::from(busy.zip(mhz).map(|(b, m)| b * m / 1e3)) };
+                }
                 v[c.busy_col] = Val::from(busy.map(|b| b * 100.0));
                 v[c.mhz_col] = Val::from(mhz);
             }
@@ -407,9 +435,16 @@ impl Machine {
     pub fn open(c: &mut Cols, run_pid: i32, out_dir: &str) -> Machine {
         let mut tb = [0u32; 2];
         unsafe { mach_timebase_info(&mut tb) };
+        let tick_ns = tb[0] as f64 / tb[1].max(1) as f64;
+        let flavor = if usage_of(std::process::id() as i32, 6, 1.0).is_some() { 6 } else { 4 };
+        let counts = counting(flavor);
         let mut m = Machine {
             host: unsafe { mach_host_self() },
-            tick_ns: tb[0] as f64 / tb[1].max(1) as f64,
+            tick_ns,
+            run: Run::open(c, run_pid, counts.clone(), tick_ns),
+            run_name: if run_pid > 0 { name_of(run_pid) } else { Name::default() },
+            counts,
+            flavor,
             table: Table::default(),
             gpu_use: Vec::with_capacity(MAX_CLIENTS),
             run_pid,
@@ -644,6 +679,8 @@ impl Machine {
             Group::Power => self.cpu_power.read(t, dt, v),
             Group::Gpu => self.read_gpu(v),
             Group::GpuProcs => self.read_gpu_procs(t, dt, v),
+            Group::Run => self.run.read(self.flavor, &self.counts, dt, v),
+            Group::Threads => self.run.read_threads(before.is_none()),
             Group::Procs => self.read_procs(t, dt, v),
             Group::Disk => self.read_disks(dt, v),
             Group::Mem => self.read_mem(dt, v),
@@ -795,7 +832,7 @@ impl Machine {
         let Some(dt) = dt else { return };
         self.gpu_use.sort_unstable_by_key(|u| std::cmp::Reverse(u.ns));
         v[self.gpu_cols[0]] = Val::Num(self.gpu_use.len() as f64);
-        v[self.gpu_cols[1]] = Val::Num(self.gpu_use.iter().map(|u| u.ns as f64).sum::<f64>() / dt / 1e7);
+        v[self.gpu_cols[1]] = Val::Num(self.gpu_use.iter().map(|u| u.ns as f64 / u.dt(dt)).sum::<f64>() / 1e7);
     }
 
     fn read_procs(&mut self, t: &Stamp, dt: Option<f64>, v: &mut [Val]) {
@@ -814,7 +851,7 @@ impl Machine {
             }
             let old = self.table.before(&mut at, pid).map(|p| (p.start, p.family));
             let mut p = Proc { pid, ..Default::default() };
-            if let Some((start, total)) = usage_of(pid, self.tick_ns) {
+            if let Some((start, total)) = usage_of(pid, self.flavor, self.tick_ns) {
                 (p.start, p.total, p.readable) = (start, total, true);
             }
             p.family = match old {
@@ -837,7 +874,7 @@ impl Machine {
         self.table.end(|id| {
             let mut u = [0u64; 64];
             let r = unsafe { info?(id, u.as_mut_ptr() as *mut c_void, 512) };
-            (r == 0).then(|| Usage { cpu_ns: (u[3] as f64 * tick) as u64, read: u[6], written: u[7] })
+            (r == 0).then(|| Usage { cpu_ns: (u[3] as f64 * tick) as u64, read: u[6], written: u[7], n: [u[31], u[32], u[35], u[36]] })
         });
         let Some(dt) = dt else {
             self.busy_at_procs = self.busy_ticks;
@@ -861,6 +898,13 @@ impl Machine {
     }
 
     /// Names are asked only for a process that gets a row, once.
+    /// The command of the recording: all it does from its start is counted.
+    pub fn started(&mut self, pid: i32, c: &mut Cols) {
+        self.run_pid = pid;
+        self.run_name = name_of(pid);
+        self.run.started(pid, c, &self.counts);
+    }
+
     /// The next readings leave no quiet client or family out.
     pub fn ask_all(&mut self, yes: bool) {
         self.table.ask_all = yes;
@@ -870,7 +914,7 @@ impl Machine {
         let (r, run, me) = (self.responsible, self.run_pid, self.me);
         let p = &mut self.table.now[i];
         if !p.who.known {
-            p.who = who(p.pid, Name::default(), r, run, me);
+            p.who = who(p.pid, if p.pid == run { self.run_name } else { Name::default() }, r, run, me);
         }
         p.who
     }

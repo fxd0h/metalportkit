@@ -165,6 +165,9 @@ impl Machine {
             k.none(Group::Gpu, "gpu.device_pct", "%", "no GPU driver here gives gpu_busy_percent in sysfs");
         }
         k.none(Group::GpuProcs, "gpu.procs", "processes", "Linux has no common place for the GPU time of a process");
+        for key in ["run.instructions_g_s", "run.cycles_g_s", "run.ipc"] {
+            k.none(Group::Run, key, "", "not read on Linux: perf_event_open would have to be allowed");
+        }
         m.proc_cols = k.add(Group::Procs, "cpu.procs", "processes", 0, "processes over 2 % of one core since the last reading");
         k.add(Group::Procs, "cpu.no_name_pct", "% of a core", 1, "CPU time that no process explains: the kernel, and processes that ended");
         k.add(Group::Procs, "procs", "processes", 0, "all processes");
@@ -246,7 +249,7 @@ impl Machine {
                 }
             }
             Group::Space => read_space(&self.out_dir, self.space_col, c"/", v),
-            Group::Power | Group::GpuPower | Group::GpuProcs => {}
+            Group::Power | Group::GpuPower | Group::GpuProcs | Group::Run | Group::Threads => {}
         }
     }
 
@@ -328,6 +331,9 @@ impl Machine {
         self.busy_at_procs = self.busy_ns;
     }
 
+    pub fn started(&mut self, pid: i32, _: &mut Cols) {
+        self.run_pid = pid;
+    }
     pub fn ask_all(&mut self, _: bool) {}
 
     pub fn name_proc(&mut self, i: usize) -> Who {

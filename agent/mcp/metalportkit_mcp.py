@@ -372,6 +372,8 @@ def what_used_the_machine(a):
             args += ["--" + k, str(a[k])]
     for n in a.get("own_programs") or []:
         args += ["--own", str(n)]
+    if a.get("frames"):
+        args += ["--frames", str(a["frames"])]
     r = run_json("runkit-machine", args, ok=(0,), fix="give `from` and `to` as +SECONDS from the start, or as UTC like 2026-01-31T10:00:00Z")
     w, v = r["window"], r["values"]
     others = [l for l in r["lines"] if not l.startswith("the run itself")]
@@ -379,7 +381,7 @@ def what_used_the_machine(a):
     state = [x for x in (mean("gpu.active_pct", "%"), mean("gpu.mhz", "MHz"), mean("power.gpu_w", "W"), mean("cpu.busy_pct", "%"), mean("power.cpu_w", "W")) if x]
     ans = "In %s s: %s. The machine: %s." % (num(w["seconds"], 0), some(others, 4, "; ") if others else "no other program had a share worth a line", ", ".join(state) or "no value")
     keep = {k: {x: s[x] for x in ("n", "mean", "median", "p95", "worst", "unit")} for k, s in v.items()}
-    return result(ans, {"lines": r["lines"], "gpu_users": r["gpu_users"], "cpu_users": r["cpu_users"], "values": keep, "words": r["words"]},
+    return result(ans, {"lines": r["lines"], "gpu_users": r["gpu_users"], "cpu_users": r["cpu_users"], "run": r.get("run"), "per_frame": r.get("per_frame"), "values": keep, "words": r["words"]},
                   {"recording": f, "window": w, "about": {k: x for k, x in r["about"].items() if k in ("chip", "os", "every_s")}},
                   coverage="not available: " + "; ".join("%s (%s)" % kv for kv in list(r["not_available"].items())[:12]) if r["not_available"] else None,
                   limits="it describes and does not judge; a program below %s has no line" % r["about"].get("least", "the least share").replace("a program has a row from ", ""),
@@ -840,8 +842,9 @@ TOOLS = {
                         "artefacts": P(STR, "path of a list (TSV) of built files and the version the source wants of each: finds a build of old objects"), "tree": P(STR, "source directory, with `artefacts`"),
                         "commit": P(STR, "commit it was built from; default HEAD of `tree`"), "set": {"type": "object", "additionalProperties": STR, "description": "values of the {names} in the list"},
                         "media": P(LIST, "paths to look at: is one on a disk that can go away")}, [], READ, ("runkit-fresh-gate", "--json")),
-    "what_used_the_machine": (what_used_the_machine, "What used this machine during a run", "From the recording made beside a run: which other programs used the GPU, the CPU and the disks, how much and for how long, with clocks, power, fans and thermal pressure. Ask it when a result looks wrong or two runs of the same thing differ.",
+    "what_used_the_machine": (what_used_the_machine, "What used this machine during a run", "From the recording made beside a run: which other programs used the GPU, the CPU and the disks, how much and for how long, with clocks, power, fans and thermal pressure, and the instructions and cycles of the run itself. Ask it when a result looks wrong or two runs of the same thing differ.",
                               {"recording": P(STR, "file of `runkit-machine record`, or the run directory that holds it"), "from": P(STR, "start of the stretch: +SECONDS from the first sample, or a UTC time; leave out for all"), "to": P(STR, "its end, the same way"),
+                               "frames": P(NUM, "frames the run made in that stretch: adds instructions, cycles and time for each frame"),
                                "own_programs": P(LIST, "process names that belong to the run itself")}, ["recording"], READ, ("runkit-machine", "report FILE")),
     "is_run_healthy": (is_run_healthy, "Is this run healthy", "After or during a run: did its log break a rule (a number over its limit, a line that must be there and is not), did kernel time, thread switches or system calls grow against the last good run of the scene, did a disk go away. Ask it before you read any number of the run.",
                        {"run": P(STR, "run directory, with the health.json that `runkit health` or `runkit run --health` wrote"), "log": P(STR, "or only a log file"), "config": P(STR, "with `log`: the rules, a runkit.health TSV"), "conditions": P(LIST, "with `log`: [\"NAME=VALUE\"]")},

@@ -12,6 +12,8 @@ pub enum Group {
     GpuPower,
     GpuProcs,
     Power,
+    Run,
+    Threads,
     Procs,
     Disk,
     Mem,
@@ -21,12 +23,14 @@ pub enum Group {
     Space,
 }
 
-pub const GROUPS: [Group; 12] = [
+pub const GROUPS: [Group; 14] = [
     Group::Cpu,
     Group::Gpu,
     Group::GpuPower,
     Group::GpuProcs,
     Group::Power,
+    Group::Run,
+    Group::Threads,
     Group::Procs,
     Group::Disk,
     Group::Mem,
@@ -44,6 +48,8 @@ impl Group {
             Group::GpuPower => "gpu-power",
             Group::Power => "power",
             Group::GpuProcs => "gpu-procs",
+            Group::Run => "run",
+            Group::Threads => "threads",
             Group::Procs => "procs",
             Group::Disk => "disk",
             Group::Mem => "mem",
@@ -60,6 +66,8 @@ impl Group {
             Group::Power => "CPU power, clocks, residency",
             Group::Gpu => "GPU counters and memory",
             Group::GpuProcs => "GPU time by process",
+            Group::Run => "instructions of the run",
+            Group::Threads => "instructions by thread",
             Group::Procs => "CPU and disk by process",
             Group::Disk => "disk counters",
             Group::Mem => "memory and swap",
@@ -73,7 +81,7 @@ impl Group {
     pub fn period(self) -> f64 {
         match self {
             Group::GpuPower | Group::Fans => 10.0,
-            Group::Procs | Group::Power | Group::Temps => 30.0,
+            Group::Procs | Group::Threads | Group::Power | Group::Temps => 30.0,
             Group::State | Group::Space => 60.0,
             _ => 0.0,
         }

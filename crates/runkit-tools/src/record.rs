@@ -20,6 +20,10 @@ const HOLD: usize = 256 * 1024;
 /// A sample with all its rows must fit in what is left when the text is written out.
 const ROOM: usize = 32 * 1024;
 const MAX_ROWS: usize = 40;
+#[cfg(target_os = "macos")]
+const MAX_THREAD_ROWS: usize = 40;
+#[cfg(target_os = "macos")]
+const MIN_THREAD_PCT: f64 = 0.5;
 
 /// Below these a program gets no row of its own.
 const MIN_GPU_PCT: f64 = 0.5;
@@ -54,6 +58,7 @@ struct Use {
     cpu: f64,
     read: f64,
     written: f64,
+    n: [u64; 4],
     /// Where it is in the table: a process, or a family.
     at: usize,
     who: Who,
@@ -67,6 +72,8 @@ struct Sampler {
     /// Samples between two readings of each group.
     ticks: [u64; GROUPS.len()],
     uses: Vec<Use>,
+    /// The recording started the program, and did not join one that ran.
+    started: bool,
 }
 
 impl Sampler {
@@ -74,7 +81,7 @@ impl Sampler {
         let mut cols = Cols::default();
         let m = Machine::open(&mut cols, run_pid, out);
         let v = vec![Val::No; cols.cols.len()];
-        Sampler { cols, m, v, last: [None; GROUPS.len()], ticks: [1; GROUPS.len()], uses: Vec::with_capacity(1024) }
+        Sampler { cols, m, v, last: [None; GROUPS.len()], ticks: [1; GROUPS.len()], uses: Vec::with_capacity(1024), started: false }
     }
     /// The interval of each group: its own, or what `--period GROUP=S` says.
     fn periods(&mut self, every: f64, asked: &[String]) {
@@ -108,7 +115,7 @@ impl Sampler {
         for (at, p) in self.m.table.now.iter().enumerate() {
             if let Some((cpu, read, written)) = over(&p.delta, dt) {
                 if self.uses.len() < self.uses.capacity() {
-                    self.uses.push(Use { pid: p.pid, kind: Kind::Process, dt, cpu, read, written, at, who: p.who });
+                    self.uses.push(Use { pid: p.pid, kind: Kind::Process, dt, cpu, read, written, n: p.delta.n, at, who: p.who });
                 }
             }
         }
@@ -122,7 +129,7 @@ impl Sampler {
                     _ => Kind::Rest,
                 };
                 if self.uses.len() < self.uses.capacity() {
-                    self.uses.push(Use { pid: f.lead, kind, dt, cpu, read, written, at: usize::MAX - at, who: f.who });
+                    self.uses.push(Use { pid: f.lead, kind, dt, cpu, read, written, n: f.rest.n, at: usize::MAX - at, who: f.who });
                 }
             }
         }
@@ -139,7 +146,7 @@ impl Sampler {
 
 fn head(b: &mut String, s: &Sampler, every: f64, run_pid: i32, start: &Stamp) {
     let _ = writeln!(b, "{FORMAT}");
-    let _ = writeln!(b, "row\tup_ms\tfields: m = about, f = a column, s = a sample, g = a program on the GPU, c = a program on CPU and disks, e = the end");
+    let _ = writeln!(b, "row\tup_ms\tfields: m = about, f = a column, s = a sample, g = a program on the GPU, c = a program on CPU and disks, r = the run, t = a thread of the run, e = the end");
     let mut m = |k: &str, v: &str| {
         let _ = writeln!(b, "m\t{k}\t{}", v.replace(['\t', '\n'], " "));
     };
@@ -150,10 +157,11 @@ fn head(b: &mut String, s: &Sampler, every: f64, run_pid: i32, start: &Stamp) {
     m("tool", concat!("runkit-machine ", env!("CARGO_PKG_VERSION")));
     m("every_s", &every.to_string());
     m("run_pid", &if run_pid > 0 { run_pid.to_string() } else { String::new() });
+    m("started", if s.started { "command" } else if run_pid > 0 { "pid" } else { "" });
     m("start_utc_ms", &(start.utc_ns / 1_000_000).to_string());
     m("start_up_ms", &(start.up_ns / 1_000_000).to_string());
     m("least", &format!("a program has a row from {MIN_GPU_PCT} % of the GPU, {MIN_CPU_PCT} % of a core or {MIN_DISK_MBS} MB/s"));
-    m("rows", "s: up_ms utc_ms slept_ms then the columns f in order, empty = not read in this sample; g: up_ms dt_ms pid gpu_pct role name owner; c: up_ms dt_ms pid cpu_pct read_mbs write_mbs kind role name owner");
+    m("rows", "s: up_ms utc_ms slept_ms then the columns f in order, empty = not read in this sample; g: up_ms dt_ms pid gpu_pct role name owner; c: up_ms dt_ms pid cpu_pct read_mbs write_mbs kind role name owner COUNTS; r: up_ms dt_ms processes cpu_ms COUNTS; t: up_ms dt_ms pid tid cpu_ms name COUNTS; COUNTS: instructions cycles fast_instructions fast_cycles, the last two on the fastest kind of core");
     for (i, c) in s.cols.cols.iter().enumerate() {
         let _ = writeln!(b, "f\t{i}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", c.key, c.unit, c.group.name(), s.ticks[c.group as usize] as f64 * every, if c.low_is_bad { "low" } else { "high" }, c.note, c.why.as_deref().unwrap_or(""));
     }
@@ -204,16 +212,30 @@ impl Out {
     }
 }
 
+/// Instructions, cycles, and the part of both on the fastest kind of core: empty where nothing was counted, because a program
+/// that ran has never executed 0 instructions.
+fn counted(b: &mut Buf, n: [u64; 4]) {
+    for x in n {
+        let _ = if n[0] > 0 { write!(b, "\t{x}") } else { b.write_str("\t") };
+    }
+}
+
 fn row(s: &mut Sampler, o: &mut Out, now: &Stamp, slept_ns: u64, n: u64, all: bool) {
     s.clear();
     s.m.ask_all(all);
     let (mut gpu, mut procs) = (None, None);
+    #[cfg(target_os = "macos")]
+    let (mut run, mut threads) = (None, None);
     for g in GROUPS {
         if all || n % s.ticks[g as usize] == 0 {
             let dt = s.read(g);
             match g {
                 Group::GpuProcs => gpu = dt,
                 Group::Procs => procs = dt,
+                #[cfg(target_os = "macos")]
+                Group::Run => run = dt,
+                #[cfg(target_os = "macos")]
+                Group::Threads => threads = dt,
                 _ => {}
             }
         }
@@ -235,10 +257,28 @@ fn row(s: &mut Sampler, o: &mut Out, now: &Stamp, slept_ns: u64, n: u64, all: bo
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if s.m.run.watched() {
+        if let Some(dt) = run {
+            let (d, n) = (s.m.run.delta, s.m.run.alive);
+            let _ = write!(b, "r\t{up}\t{:.0}\t{n}\t{:.3}", dt * 1e3, d.cpu_ns as f64 / 1e6);
+            counted(b, d.n);
+            let _ = b.write_str("\n");
+        }
+        if let Some(dt) = threads.filter(|_| s.m.counts.is_ok()) {
+            for t in s.m.run.threads.iter().take(MAX_THREAD_ROWS).filter(|t| t.delta.cpu_ns as f64 / dt / 1e7 >= MIN_THREAD_PCT) {
+                let _ = write!(b, "t\t{up}\t{:.0}\t{}\t{}\t{:.3}\t{}", dt * 1e3, t.pid, t.tid, t.delta.cpu_ns as f64 / 1e6, crate::run::thread_name(t.pid, t.tid).str());
+                counted(b, t.delta.n);
+                let _ = b.write_str("\n");
+            }
+        }
+    }
     if let Some(dt) = procs.filter(|d| *d > 1e-3) {
         s.users(dt);
         for u in &s.uses {
-            let _ = writeln!(b, "c\t{up}\t{:.0}\t{}\t{:.1}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}", u.dt * 1e3, u.pid, u.cpu, u.read, u.written, u.kind.word(), u.who.role.word(), u.who.name.str(), u.who.owner.str());
+            let _ = write!(b, "c\t{up}\t{:.0}\t{}\t{:.1}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{}", u.dt * 1e3, u.pid, u.cpu, u.read, u.written, u.kind.word(), u.who.role.word(), u.who.name.str(), u.who.owner.str());
+            counted(b, u.n);
+            let _ = b.write_str("\n");
         }
     }
     if o.b.left() < ROOM || now.up_ns - o.at > HOLD_NS {
@@ -271,7 +311,8 @@ pub fn record(a: &Args) -> i32 {
         match std::process::Command::new(c).args(args).spawn() {
             Ok(p) => {
                 pid = Some(p.id() as i32);
-                s.m.run_pid = p.id() as i32;
+                s.m.started(p.id() as i32, &mut s.cols);
+                s.started = true;
                 child = Some(p);
             }
             Err(e) => {
@@ -417,7 +458,7 @@ pub fn sample(a: &Args) -> i32 {
         let _ = write!(o, "{}],\"cpu_users\":[", g.join(","));
         let c: Vec<String> = uses
             .iter()
-            .map(|u| format!("{{\"pid\":{},\"name\":{},\"owner\":{},\"kind\":\"{}\",\"cpu_pct\":{:.1},\"read_mbs\":{:.2},\"write_mbs\":{:.2}}}", u.pid, json(u.who.name.str()), json(u.who.owner.str()), u.kind.word(), u.cpu, u.read, u.written))
+            .map(|u| format!("{{\"pid\":{},\"name\":{},\"owner\":{},\"kind\":\"{}\",\"cpu_pct\":{:.1},\"read_mbs\":{:.2},\"write_mbs\":{:.2},\"instructions_g_s\":{:.4},\"cycles_g_s\":{:.4}}}", u.pid, json(u.who.name.str()), json(u.who.owner.str()), u.kind.word(), u.cpu, u.read, u.written, u.n[0] as f64 / u.dt / 1e9, u.n[1] as f64 / u.dt / 1e9))
             .collect();
         println!("{o}{}]}}", c.join(","));
         return exit::OK;
@@ -468,7 +509,7 @@ pub fn fields(a: &Args) -> i32 {
 pub fn cost(a: &Args) -> i32 {
     let n = a.num("--n", 2.0).unwrap_or(20.0) as usize;
     let every = a.num("--every", 0.1).unwrap_or(EVERY);
-    let mut s = Sampler::new(0, ".");
+    let mut s = Sampler::new(a.num("--pid", 1.0).map_or(0, |p| p as i32), ".");
     s.periods(every, &a.all("--period"));
     #[cfg(target_os = "macos")]
     unsafe {

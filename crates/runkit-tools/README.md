@@ -2,7 +2,7 @@
 
 `runkit-machine` records what a machine does while something is measured, and which program does it: GPU, CPU, power, clocks, fans,
 temperatures, disks, memory. It exists because a browser with an animated page can take half of the GPU during a measurement, and
-nobody sees it afterwards. It needs no `sudo`, starts no process of its own and costs under 0.1 % of one core.
+nobody sees it afterwards. It needs no `sudo`, starts no process of its own and costs about 0.04 to 0.1 % of one core.
 
 ```sh
 cargo build --release -p runkit-tools            # from the checkout; tools/runkit/bin/runkit-machine finds the binary
@@ -21,7 +21,7 @@ measuring the result. Component `runkit`, layer L4: a process, never linked into
 - `sample [--window S] [--json]`: two readings S seconds apart, as one line or one JSON object.
 - `record --out FILE [--every S] [--period GROUP=S] [--for S | --pid PID | -- COMMAND...]`: samples into a file until the command or the
   process ends, the time is over, or SIGTERM or SIGINT comes. The exit code is the one of the command. A file that exists is refused.
-- `report FILE [--from T] [--to T] [--own NAME] [--all] [--json]`: one stretch of a recording. `T` is `+12.5` (seconds from the start),
+- `report FILE [--from T] [--to T] [--own NAME] [--frames N] [--all] [--json]`: one stretch of a recording. `T` is `+12.5` (seconds from the start),
   a UTC time, seconds since 1970, or `up:SECONDS` on the clock of `mach_absolute_time`, so it can be laid beside a program's log.
 - `fields`: every value of this machine, where it comes from, or why it is not available.
 - `cost`: the CPU time of each group of readings on this machine.
@@ -35,7 +35,9 @@ measuring the result. Component `runkit`, layer L4: a process, never linked into
 | gpu-procs | GPU time by process | `AppUsage` of the GPU's clients in the IOKit registry | each sample |
 | gpu-power | power, clock, active % | IOReport, GPU driver | 10 s |
 | power | CPU, neural engine and memory power; clock and active % of each cluster | IOReport, power manager | 30 s |
-| procs | CPU time and disk bytes by process | `proc_pid_rusage`, resource coalitions | 30 s |
+| procs | CPU time, instructions, cycles and disk bytes by process | `proc_pid_rusage`, resource coalitions | 30 s |
+| run | instructions, cycles, IPC, CPU time of the watched program and all it starts | `proc_pid_rusage` | each sample |
+| threads | the same for each of its threads, with the thread's name | `proc_pidinfo` | 30 s |
 | disk | MB/s, operations, time of operations, for each physical disk | IOKit registry | each sample |
 | mem | free, file cache, compressed, swap and its traffic, pressure | `host_statistics64`, `sysctl` | each sample |
 | fans | rpm, lowest, highest, mode; power of the whole machine | SMC | 10 s |
@@ -55,6 +57,24 @@ zones and `gpu_busy_percent` where the kernel has them. Power and GPU time by pr
 - It sets nothing: there is no code that writes a fan, a clock or a power mode.
 - A value that cannot be read is not available, with the reason. It is never 0.
 
+## Instructions
+
+The kernel counts the instructions and cycles of every process, so reading them costs the program nothing. For the command of a
+recording, or `--pid`, `report` gives the sum, the rate, the instructions for each cycle (IPC) and the share on the fastest kind of core;
+for other programs the sum and the IPC of each; and a table of the busiest threads of the run. A frame count makes it all per frame:
+
+```sh
+runkit-machine report run1.tsv --from +20 --to +80 --frames 3100
+runkit-machine report run1.tsv --frames-log run1.log --frames-re '^frame ([0-9]+)'     # a whole recording of a command
+```
+
+- A child process or a thread that ends takes what it did since the last reading with it. The command itself does not: its counters are
+  read once more after it has ended.
+- **Instructions of the GPU are not available.** No counter of executed GPU instructions was found that another program can read: IOReport
+  and the IOKit registry have none, and Xcode's profiler reads its own. The nearest figure is `gpu.active_cycles_g_s`: active time by
+  clock, for the whole GPU as one and for all programs together. It says how long the GPU worked, not how much it executed.
+- On a virtual machine the counters stand at 0; the values are then not available. On Linux they are not read.
+
 What to know about single values:
 
 - IOReport, the SMC and resource coalitions are not documented by Apple. They are looked up at run time and may be missing.
@@ -70,7 +90,7 @@ What to know about single values:
 
 ## What it costs
 
-Measured with `runkit-machine cost --n 30` on an M5 Pro (macOS 27.3) with other work on it. On an idle machine the same readings run at a low clock and take up to twice as long.
+Measured with `runkit-machine cost --n 30` (the run and its threads with `--pid`) on an M5 Pro (macOS 27.3) with other work on it. On an idle machine the same readings run at a low clock and take up to twice as long.
 
 | group | CPU time of a reading | interval | % of one core |
 |---|---|---|---|
@@ -79,13 +99,15 @@ Measured with `runkit-machine cost --n 30` on an M5 Pro (macOS 27.3) with other 
 | gpu-power | 517 us | 10 s | 0.0052 |
 | gpu-procs | 186 us | 5 s | 0.0037 |
 | power | 4675 us | 30 s | 0.0156 |
+| run (one process with 200 threads) | 117 us | 5 s | 0.0023 |
+| threads (200) | 215 us | 30 s | 0.0007 |
 | procs | 2243 us | 30 s | 0.0075 |
 | disk | 50 us | 5 s | 0.0010 |
 | mem | 19 us | 5 s | 0.0004 |
 | fans | 176 us | 10 s | 0.0018 |
 | temps | 273 us | 30 s | 0.0009 |
 | state, space | 343 us | 60 s | 0.0006 |
-| all | | | 0.039 |
+| all | | | 0.042 |
 
 The power manager measures all its channels again whichever one is asked for, which is why CPU power has the longest interval. Text is
 held in memory and written every 30 s without `fsync`; a `kill -9` loses at most that. The last line of a file says what the recording cost.
@@ -106,10 +128,12 @@ by the first field:
 | `f` | a column: number, key, unit, group, interval in s, which end is bad (`high`, `low`), note, why it is not available |
 | `s` | a sample: ms awake, UTC ms, ms slept since the last one, then the columns in order; an empty cell was not read |
 | `g` | a program on the GPU: ms awake, length of the interval, pid, %, role, process, application |
-| `c` | a program on CPU and disks: ms awake, length, pid, % of a core, MB/s read, MB/s written, kind (`process`, `family`, `rest`), role, process, application |
+| `c` | a program on CPU and disks: ms awake, length, pid, % of a core, MB/s read, MB/s written, kind (`process`, `family`, `rest`), role, process, application, counts |
+| `r` | the run: ms awake, length, processes, CPU ms, counts |
+| `t` | a thread of the run: ms awake, length, pid, thread id, CPU ms, name, counts |
 | `e` | the end: ms awake, UTC ms, reason, and what the recorder cost |
 
-The role is `run` for the recorded command (or `--pid`) and what it started, `recorder`, or `other`. A file without `e` was cut short, and the report
+Counts are four fields: instructions, cycles, and the part of both on the fastest kind of core. The role is `run` for the recorded command (or `--pid`) and what it started, `recorder`, or `other`. A file without `e` was cut short, and the report
 says so. JSON: `runkit.machine-sample 1`, `runkit.machine-report 1`, `runkit.machine-field 1`, `runkit.machine-cost 1`.
 
 ## Exit codes

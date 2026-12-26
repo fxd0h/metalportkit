@@ -62,7 +62,7 @@ def stop(p):
     return "" if p.returncode == 0 else (err or "").strip()[:200] or "the recorder ended with code %d" % p.returncode
 
 
-KEEP = ("gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
+KEEP = ("run.instructions_g_s", "run.cycles_g_s", "run.ipc", "gpu.active_cycles_g_s", "gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
 
 
 def summary(path, start=None, end=None, own=()):
@@ -81,5 +81,5 @@ def summary(path, start=None, end=None, own=()):
         return {"unknown": (p.stderr.strip() or "no report")[:200]}
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
-            "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
+            "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
             "lines": [l for l in r["lines"] if not l.startswith("the run itself")]}

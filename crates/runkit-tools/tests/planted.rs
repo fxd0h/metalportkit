@@ -129,12 +129,42 @@ fn a_command_is_recorded_and_its_exit_code_comes_back() {
     assert!(end.starts_with("e\t") && end.contains("reason=the process ended"), "{end}");
     assert!(end.contains("\tour_allocations=0\t"), "the loop must allocate nothing: {end}");
     let r = text(&run(&["report", p, "--json"]).stdout);
-    assert!(r.contains("\"format\":\"runkit.machine-report\"") && r.contains("\"role\":\"run\""), "{r}");
+    assert!(r.contains("\"format\":\"runkit.machine-report\"") && r.contains("\"role\":\"run\"") && !r.contains("\"name\":\"\",\"owner\":\"\",\"role\":\"run\""), "{r}");
     // a stretch before the recording has no sample, and that is not a success
     assert_eq!(run(&["report", p, "--from", "0", "--to", "10"]).status.code(), Some(1));
     // a second recording does not write over the first
     assert_eq!(run(&["record", "--out", p, "--for", "1"]).status.code(), Some(4));
     assert_eq!(std::fs::read_to_string(&f).unwrap(), t);
+}
+
+/// Instructions are a count of the work: the same work gives the same count, and twice the work twice the count.
+#[cfg(target_os = "macos")]
+#[test]
+fn instructions_of_the_run_are_counted_whole() {
+    let _a = alone();
+    let load = file("load-script");
+    std::fs::write(&load, "i=0; while [ $i -lt $1 ]; do i=$((i+1)); done; echo frame $1\n").unwrap();
+    let count = |n: &str| {
+        let f = file(&format!("instructions-{n}.tsv"));
+        let log = file(&format!("instructions-{n}.log"));
+        let o = Command::new(BIN).args(["record", "--out", f.to_str().unwrap(), "--every", "0.5", "--period", "threads=0.5", "--", "/bin/bash", load.to_str().unwrap(), n]).output().unwrap();
+        std::fs::write(&log, &o.stdout).unwrap();
+        let end = std::fs::read_to_string(&f).unwrap();
+        assert!(end.contains("\tour_allocations=0\t"), "{}", end.lines().last().unwrap());
+        text(&run(&["report", f.to_str().unwrap(), "--json", "--frames-log", log.to_str().unwrap(), "--frames-re", "^frame ([0-9]+)"]).stdout)
+    };
+    let (one, two) = (count("300000"), count("600000"));
+    if one.contains("\"run\":null") {
+        assert!(one.contains("the system counts no instructions here"), "{one}");
+        return; // a virtual machine: said, and not 0
+    }
+    let of = |j: &str, part: &str| number(&j[j.find(&format!("\"{part}\":{{")).unwrap_or_else(|| panic!("no {part}: {j}"))..], "instructions");
+    let (a, b) = (of(&one, "run"), of(&two, "run"));
+    // the shell's own start is in both, so a little under two
+    assert!((1.7..=2.05).contains(&(b / a)), "{a} and {b}");
+    let (fa, fb) = (of(&one, "per_frame"), of(&two, "per_frame"));
+    assert!((fa / (a / 300000.0) - 1.0).abs() < 0.01 && (fb / fa - 1.0).abs() < 0.2, "{fa} and {fb}");
+    assert!(two.contains("\"threads\":[{\"tid\":"), "{two}");
 }
 
 fn start(f: &std::path::Path, more: &[&str]) -> std::process::Child {

@@ -13,9 +13,12 @@ mod os;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod os;
+mod frames;
 mod procs;
 mod record;
 mod report;
+#[cfg(target_os = "macos")]
+mod run;
 #[cfg(target_os = "macos")]
 mod smc;
 mod wait;
@@ -38,9 +41,12 @@ const HELP: &str = "runkit-machine: what this machine does while something is me
                                                     median, p95 and worst of each value, and who else used GPU, CPU and disks
       T              +SECONDS from the first sample, a UTC time (2026-01-31T10:00:00Z), seconds since 1970, or up:SECONDS
       --own NAME     a program that belongs to the run, by process name (repeat it)
+      --frames N     frames the program made in that stretch: instructions, cycles and time for each frame
+      --frames-log FILE --frames-re RE   count them in the program's log, for a whole recording of a COMMAND: RE (extended POSIX)
+                     with a group is a frame number, and its last value counts; without a group each line that fits is a frame
       --all          the table of every value
   runkit-machine fields [--json]                    every value, where it comes from, and why one is not available
-  runkit-machine cost [--n N] [--every S] [--period G=S]... [--json]
+  runkit-machine cost [--n N] [--every S] [--period G=S]... [--pid PID] [--json]
                                                     CPU time of each reading on this machine, now
 
 It reads only, needs no root and starts no process but COMMAND. A value that cannot be read is not available, never 0.
@@ -167,9 +173,9 @@ fn main() {
     let code = match argv.first().map(|s| s.as_str()) {
         Some("sample") => record::sample(&Args::parse(rest, &["--window"], &["--json"])),
         Some("record") => record::record(&Args::parse(rest, &["--out", "--every", "--for", "--pid", "--period"], &[])),
-        Some("report") => report::report(&Args::parse(rest, &["--from", "--to", "--own"], &["--json", "--all"])),
+        Some("report") => report::report(&Args::parse(rest, &["--from", "--to", "--own", "--frames", "--frames-log", "--frames-re"], &["--json", "--all"])),
         Some("fields") => record::fields(&Args::parse(rest, &[], &["--json"])),
-        Some("cost") => record::cost(&Args::parse(rest, &["--n", "--every", "--period"], &["--json"])),
+        Some("cost") => record::cost(&Args::parse(rest, &["--n", "--every", "--period", "--pid"], &["--json"])),
         Some("--version") => {
             println!("runkit-machine {}", env!("CARGO_PKG_VERSION"));
             exit::OK
