@@ -42,6 +42,11 @@
   several logs an arm. `runkit-passtimes table LOG`: the tables a timer writes beside its log: what each row costs and waits for, the pairs that run beside each
   other, the chains of small programs. Both REFUSE (exit 4) a log whose account does not close: lost rows, or more than 3 % of the GPU time in no row. A timer that
   loses the stamps of a third of its rows still prints a table that looks whole.
+- **May break:** `runkit-experiment run` starts nothing (exit 78) until every guard of the adapter is proven: each `require` entry, `gpu_errors`, and each effect counter
+  of a switch that an arm sets needs a log it must let through and one it must refuse (adapter key `proofs`, `runkit-experiment prove RUN --good|--bad NAME`). A condition had
+  read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
+- `require`: `"where": "started"` or `"window"` says where in the log a condition must hold.
+- `runkit-experiment judge --again DIR`: a series whose guards were wrong and whose data is sound is judged from its logs with the mended adapter. Both verdicts are kept.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
   compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
 - `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.
@@ -58,7 +63,7 @@
   program's path and arguments come from the system now, not from the text of `ps`.
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
-- LESSONS.md: 34 to 44.
+- LESSONS.md: 34 to 45.
 - `runkit-machine` (new crate `runkit-tools`): a very light recorder of what a machine does during a run, and which program does it. GPU, CPU, power, clocks,
   fans, temperatures, disks and memory, with GPU time by process, without `sudo` and without starting other processes. `sample`, `record`, `report`, `fields`, `cost`.
   It gives the instructions and cycles of the run, its threads and the other programs, as sum, rate and IPC, and per frame when told how many frames there were.

@@ -262,3 +262,7 @@ the last digit count as one, and a repeat starts from a new session or process.
 ## 44. The comparison that compared nothing (25 Dec)
 A picture check took a folder of base pictures and looked each picture up by its full path. No path was ever found there, so nothing was compared, and the answer was OK. A
 check says how many things it compared, and zero is an error. The test for it: a planted difference has to be seen through the command, not only through the function.
+## 45. Prove the guard first (25 Dec)
+A condition on the drawn size matched a line in which the program told of its last start. It refused a good run, and a run at another size would have passed. The condition
+looked right, and no reading of it showed the fault. Two logs did: one it must let through, one it must refuse, in each of which the last start had another size than this one. So the engine asks
+for both before it starts anything, and judges them with the code that judges the run.

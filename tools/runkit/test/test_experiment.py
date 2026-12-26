@@ -10,6 +10,7 @@ Every rule has a test; the cases are the ones that produced wrong conclusions in
 Run: python3 test/test_experiment.py  (writes only under $MPK_TEST_DIR, default target/mpk-test/ at the repo root)
 """
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, "..", "lib"))
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 BIN = os.path.join(ROOT, "bin", "runkit-experiment")
@@ -80,9 +82,28 @@ def adapter(d, **over):
             a[k].update(v)
         else:
             a[k] = v
+    if "proofs" not in over:
+        a["proofs"] = proofs(d)
     p = os.path.join(d, "adapter.json")
     write(p, json.dumps(a))
     return p
+
+
+def made_up(good, extra=""):
+    """A log as the fake program writes it: with every counter moving, or with none and a GPU error."""
+    k = lambda i: i if good else 0
+    return "".join("stats t=%.2f frame_ms=40 tris=4000000 world=%d turbo_hits=%d inert_hits=%d new_hits=%d draws=1000 bad=%d\n%s" % (
+        i * 0.1, i > 2, k(i), k(i), k(i), not good, "pool: lanes=%d\n" % (4 if good else 0) if i % 3 == 0 else "") for i in range(60)) + ("" if good else "gpu error: command buffer failed\n") + extra
+
+
+def proofs(d, rows=None, **logs):
+    """A proofs file with one good and one bad log for every guard the tests use; `rows`: only these (guard, kind, log name)."""
+    logs = logs or {"good": made_up(True, "drawn at 640x360\n"), "bad": made_up(False).replace("world=1", "world=0")}
+    rows = rows or [(g, k, k) for g in ("effect:APP_TURBO", "effect:APP_INERT", "effect:APP_LANES", "effect:APP_NEW", "gpu_errors", "require:four lanes", "require:size", "require:stats") for k in ("good", "bad")]
+    for n, text in logs.items():
+        write(os.path.join(d, "proofs", n + ".log"), text)
+    return write(os.path.join(d, "proofs", "proofs.tsv"), "# runkit.proofs 1\nguard\tkind\tlog\tsha256\tnote\n" + "".join(
+        "%s\t%s\t%s.log\t%s\tmade up\n" % (g, k, n, hashlib.sha256(logs[n].encode()).hexdigest()) for g, k, n in rows))
 
 
 def arms(d, rows):
@@ -1016,7 +1037,7 @@ class Rehearse(unittest.TestCase):
         return j, {s["step"]: s for s in j["steps"]}
 
     def test_a_sound_adapter_passes_and_says_what_it_did_not_see(self):
-        d = self.world("sound", require=[{"name": "stats", "log": "stats t="}])
+        d = self.world("sound", require=[{"name": "stats", "log": "world=1", "where": "started"}])
         j, s = self.go(d, "--seconds", "0.5")
         self.assertEqual((j["verdict"], j["missing"]), ("PASS", []), j)
         for x in ("launch", "run folder", "log", "samples", "field frame_ms", "world ready", "condition stats", "stop", "put back"):
@@ -1238,6 +1259,122 @@ class Series(unittest.TestCase):
         for bad in (dict(put_back={"path": ["x"]}), dict(put_back={"paths": "x"}), dict(put_back={"argv": ["a", "b"]}), dict(stop_after_void=-1), dict(stop_after_void="2")):
             with self.assertRaises(E.EngineError):
                 E.load_adapter(adapter(d, **bad))
+SIZE = [{"name": "size", "log": r"drawn at 640x360\b"}]
+
+
+class Proofs(unittest.TestCase):
+    """The fault this is made from: a condition that read a line about the program's LAST start."""
+    START = "last start: drawn at %s\n"
+
+    def log(self, last, now):
+        return self.START % last + made_up(True, "") .replace("stats t=0.40", "drawn at %s\nstats t=0.40" % now)
+
+    def adapter(self, name, require, rows, extra=None, **over):
+        d = os.path.join(TEST, "proofs-" + name)
+        logs = {"same": self.log("640x360", "640x360"), "now-right": self.log("1280x720", "640x360"), "now-wrong": self.log("640x360", "1280x720")}
+        logs.update(extra or {})
+        p = adapter(d, require=require, proofs=proofs(d, rows, **logs), **over)
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        return d, p
+
+    def judged(self, p, switches=()):
+        a = E.load_adapter(p)
+        return {x["guard"]: x for x in PR.check(a, R.load(a["registry"]), switches)}
+
+    def refused(self, d, *words):
+        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"), "--binary", FAKE], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        for w in words:
+            self.assertIn(w, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "nothing may start")
+        return r
+
+    def test_a_condition_that_reads_the_last_start_is_caught_and_the_place_mends_it(self):
+        rows = [("require:size", "good", "now-right"), ("require:size", "bad", "now-wrong")]
+        d, p = self.adapter("last", SIZE, rows)
+        self.refused(d, "require:size", "LETS THROUGH the bad log now-wrong.log")
+        d, p = self.adapter("first", [{"name": "size", "log": "last start: drawn at 640x360"}], rows)
+        self.refused(d, "REFUSES the good log now-right.log")
+        d, p = self.adapter("placed", [dict(SIZE[0], where="started")], rows)
+        self.assertTrue(self.judged(p)["require:size"]["ok"], self.judged(p))
+
+    def test_without_proof_nothing_starts(self):
+        d, p = self.adapter("none", SIZE, [("require:other", "good", "same")])
+        self.refused(d, "never seen to let a run through", "never seen to refuse one")
+        d, p = self.adapter("half", SIZE, [("require:size", "good", "same")])
+        self.refused(d, "never seen to refuse one")
+        d, p = self.adapter("nofile", SIZE, [("require:size", "good", "same")], extra={"x": "y"})
+        a = json.load(open(p))
+        del a["proofs"]
+        write(p, json.dumps(a))
+        self.refused(d, "require:size")
+        r = subprocess.run([sys.executable, BIN, "check", "--json", "--adapter", p, "--arms", os.path.join(d, "arms.tsv"), "--binary", FAKE, "--out", os.path.join(d, "chk")], capture_output=True, text=True)
+        self.assertEqual((r.returncode, json.loads(r.stdout)["unproven"][0]["guard"]), (3, "require:size"))
+
+    def test_a_changed_or_missing_or_empty_proof_log_is_no_proof(self):
+        rows = [("require:size", "good", "now-right"), ("require:size", "bad", "now-wrong")]
+        d, p = self.adapter("changed", [dict(SIZE[0], where="started")], rows)
+        write(os.path.join(d, "proofs", "now-wrong.log"), self.log("640x360", "1280x720") + "one more line\n")
+        self.assertIn("sha256 differs", self.judged(p)["require:size"]["why"])
+        os.rename(os.path.join(d, "proofs", "now-right.log"), os.path.join(d, "proofs", "away.log"))
+        self.assertIn("is not there", self.judged(p)["require:size"]["why"])
+        d, p = self.adapter("empty", SIZE, [("require:size", "good", "same"), ("require:size", "bad", "blank")], extra={"blank": "no sample in it\n"})
+        self.assertIn("proves nothing", self.judged(p)["require:size"]["why"])
+
+    def test_effects_and_gpu_errors_need_proof_too(self):
+        d, p = self.adapter("effects", [], [("gpu_errors", "good", "same"), ("gpu_errors", "bad", "same"), ("effect:APP_LANES", "good", "still"), ("effect:APP_LANES", "bad", "still")],
+                            extra={"still": made_up(False)}, gpu_errors={"log": "gpu error"})
+        got = self.judged(p, ["APP_LANES"])
+        self.assertIn("LETS THROUGH the bad log same.log", got["gpu_errors"]["why"])
+        self.assertIn("REFUSES the good log still.log", got["effect:APP_LANES"]["why"])
+        self.assertEqual(set(self.judged(p)), {"gpu_errors"}, "a switch no arm sets needs none")
+        self.assertTrue(all(x["ok"] for x in self.judged(adapter(os.path.join(TEST, "proofs-sound"), gpu_errors={"log": "gpu error"}), ["APP_LANES", "APP_INERT", "APP_TURBO"]).values()))
+
+    def test_the_window_as_a_place(self):
+        a = {"window": {"start_s": 1.0, "end_s": 2.0}, "world_ready": "stat:world>0", "samples": {"regex": r"stats t=([0-9.]+) (.*)$", "kv": E.DEFAULTS["samples"]["kv"]}}
+        t = E.Tail("-", a)
+        for l in (made_up(True).replace("stats t=0.50", "slow mode\nstats t=0.50").replace("stats t=1.80", "late mode\nstats t=1.80")).splitlines():
+            t.add(l, 0.0)
+        w = E.world_t(t, a["world_ready"])
+        see = lambda rx, where, absent=True: E.guard_require([{"name": "m", "log": rx, "absent": absent, "where": where}], t, w, a)
+        self.assertEqual([bool(see("slow mode", x)) for x in E.WHERE], [True, True, False])
+        self.assertEqual([bool(see("late mode", x)) for x in E.WHERE], [True, True, True])
+        self.assertIn("never started", E.guard_require([{"name": "m", "log": "x", "where": "started"}], t, None, a)[0])
+
+    def test_prove_takes_a_run_and_judge_again_keeps_both_verdicts(self):
+        d = os.path.join(TEST, "proofs-again")
+        o = dict(decision={"min_n": 1}, window={"start_s": 0.0, "end_s": 0.8}, fingerprint=[], labels=[{"label": "one", "when": "world>0"}])
+        o["fingerprint"] = [{"name": "world", "field": "world", "at_s": 0.1}]
+        old = {"name": "size", "log": "stats t=9999"}                     # a wrong condition, "proven" by made-up logs: the data of the runs is sound
+        adapter(d, require=[old], proofs=proofs(d, [("require:size", "good", "g"), ("require:size", "bad", "b")], g=made_up(True) + "stats t=9999 x=1\n", b=made_up(True)), **o)
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["VOID", "VOID"], r.stdout)
+        cli = lambda *a: subprocess.run([sys.executable, BIN] + list(a) + ["--adapter", os.path.join(d, "adapter.json")], capture_output=True, text=True, timeout=60)
+        out, run = os.path.join(d, "out"), os.path.join(d, "out", "runs", "00-base")
+        a = json.load(open(os.path.join(d, "adapter.json")))
+        a.update(require=[{"name": "size", "log": "stats t=.* world=1"}], proofs="proofs2/proofs.tsv")
+        write(os.path.join(d, "adapter.json"), json.dumps(a))
+        self.assertEqual(cli("judge", "--again", out).returncode, 78, "a mended guard needs its proof first")
+        self.assertEqual(cli("prove", run, "--good", "size").returncode, 1, "one kind is no proof")
+        wrong = write(os.path.join(d, "other.log"), "stats t=1 world=0\nstats t=2 world=0\n")
+        r = cli("prove", wrong, "--bad", "size", "--note", "never in the scene")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(cli("prove", run, "--bad", "size").returncode, 1, "the same log cannot be good and bad")
+        keep = open(os.path.join(d, "proofs2", "proofs.tsv")).read().splitlines()
+        write(os.path.join(d, "proofs2", "proofs.tsv"), "\n".join(keep[:-1]) + "\n")
+        self.assertEqual(cli("prove", run, "--good", "nope").returncode, 2)
+        r = cli("judge", "--again", out)
+        self.assertIn("AGAIN run 0 base: VOID -> PASS", r.stdout, r.stderr)
+        v, first = (json.load(open(os.path.join(out, x))) for x in ("verdict.json", "verdict-1.json"))
+        self.assertEqual((first["verdict"], v["judged_again"]["was"], [x["was"] for x in v["judged_again"]["runs"]], [x["verdict"] for x in v["runs"]]), ("VOID", "VOID", ["VOID"] * 2, ["PASS"] * 2))
+        self.assertIsNotNone(v["comparisons"][0].get("delta"))
+        self.assertEqual(json.load(open(os.path.join(run, "run.json")))["verdict"], "VOID", "the first judgement of the run stays")
+        # a run whose data is not sound stays void
+        j = json.load(open(os.path.join(run, "run.json")))
+        j["reasons"].append("the program exited at t=1.0 before the window ended")
+        write(os.path.join(run, "run.json"), json.dumps(j))
+        self.assertIn("AGAIN run 0 base: VOID -> VOID: the program exited", cli("judge", "--again", out).stdout)
 
 
 if __name__ == "__main__":

@@ -568,8 +568,11 @@ def check_experiment(a):
     void = [x for x in r["arms"] if x["void"]]
     ans = "The plan is valid: %d arms, mode %s." % (len(r["arms"]), r["mode"]) if not void else "The plan proves nothing as it is: %s." % "; ".join(
         "arm %s: %s" % (x["label"], some(["%s %s" % (f["kind"], f["why"]) for f in x["findings"]], 2)) for x in void)
+    if r.get("unproven"):
+        ans += " NOTHING WOULD START: guards of the adapter are not proven: %s." % some(["%s (%s)" % (x["guard"], x["why"]) for x in r["unproven"]], 4, "; ")
+        void = void or True
     return result(ans, clean(r), limits="no program ran: whether the adapter finds the log, its samples and the ready line is not known",
-                  next=None if void else "first one short run through the whole adapter: run_job with runkit-experiment rehearse --adapter A --arms T --out DIR (read_experiment DIR says what is missing). Then the series, job_for=timing: runkit-experiment run, same arguments; then read_experiment DIR")
+                  next="runkit-experiment prove RUN --good|--bad NAME --adapter A takes a finished run as a proof" if r.get("unproven") else None if void else "first one short run through the whole adapter: run_job with runkit-experiment rehearse --adapter A --arms T --out DIR (read_experiment DIR says what is missing). Then the series, job_for=timing: runkit-experiment run, same arguments; then read_experiment DIR")
 
 
 def read_experiment(a):

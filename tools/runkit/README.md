@@ -276,6 +276,18 @@ Verdict guards (off unless the adapter sets them):
 - `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
   must leave as it was. The content of the paths and the output of the commands are written down before the first run
   (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.
+- Where a condition holds: `"where": "log"` (default: anywhere in the log), `"started"` (after the ready event) or `"window"` (in the metric window). A program
+  may print what its last start did; only the place tells the two apart.
+
+**A guard must be proven before it judges.** Every entry of `require`, `gpu_errors`, and every effect counter of a switch that an arm sets needs logs of real
+runs whose answer is known: at least one that it must let through and one that it must refuse. The adapter key `"proofs": "proofs/proofs.tsv"` names them
+(`# runkit.proofs 1`, columns `guard kind log sha256 note`; the logs lie beside it). `run` judges them first, with the functions that judge a run. A guard
+without both kinds, one that is wrong about a log, or a proof log that changed: nothing starts, exit 78, and it says which guard, which log and why. `check` says the same.
+A new guard is proven in one step from a finished run: `runkit-experiment prove RUN_DIR|LOG --good|--bad NAME --adapter A` (`--good all`: for every guard of that run's arm).
+
+**A good run refused by a wrong guard** is not lost: mend the guard, prove it, then `runkit-experiment judge --again --adapter A DIR` judges the series from its logs.
+`verdict.json` then holds the new verdict and, for each run, what it was and what it is; the first one stays as `verdict-1.json`. A run that is void for another
+reason than a guard (it ended early, no samples) stays void.
 
 Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
 `judge` on a directory recorded without `work` cannot check it and says so.

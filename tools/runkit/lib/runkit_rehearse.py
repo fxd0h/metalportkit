@@ -84,7 +84,7 @@ def read_steps(add, a, tail, registry, assigns, env, world, res=None):
         add("world ready", OK, "%s, %.3g s after the first sample%s" % (spec or "the first sample", world - tail.samples[0]["t"],
             ", %.0f s after the launch" % res["world_wall_s"] if res and res.get("world_wall_s") else ""))
     for c in a.get("require") or []:
-        bad = E.require_missing([c], lines)
+        bad = E.guard_require([c], tail, world, a)
         if not bad:
             add("condition " + c["name"], OK, "no line matches %s" % c["log"] if c.get("absent") else "in the log")
         else:
@@ -95,7 +95,7 @@ def read_steps(add, a, tail, registry, assigns, env, world, res=None):
     if world is not None:
         got = res.get("effects") if res else None
         if got is None:
-            got = E.effects(registry, list(assigns), env, E.cut(tail.samples, world, 1e18), [l for _, t, l in tail.lines if t is None or t >= world])
+            got = E.guard_effects(registry, registry.effects_of(list(assigns), env), tail, world, 1e18)
         for e in got:
             add("effect of " + e["switch"], OK if e["ok"] else MISSING, "%s: %s" % (e["effect"], e["how"]), "" if e["ok"] else "the switch does nothing here, or its counter is not the right one")
         proven = {e["switch"] for e in got}
@@ -172,6 +172,9 @@ def live(eng, label=None, seconds=None, full=False):
             add("arm " + x["label"], MISSING, "%s %s: %s" % (f["kind"], f["switch"], f["why"]))
     if not any(s["state"] == MISSING for s in steps):
         add("arms", OK, "%d arms, no finding of the static check; mode %s" % (len(eng.arms), plan["mode"]))
+    for x in eng.proofs():                                               # it still runs: a rehearsal is where the first proof comes from
+        add("proof " + x["guard"], OK if x["ok"] else MISSING, "%d good and %d bad log(s) judged right" % (x["good"], x["bad"]) if x["ok"] else x["why"],
+            "runkit-experiment prove %s --good all --adapter %s, and a run it must refuse with --bad" % (os.path.join(eng.out, "runs", "00-" + arm["label"]), a.get("_path")))
     if next(x for x in plan["arms"] if x["label"] == arm["label"])["void"]:
         for s in ("launch", "log", "world ready", "stop", "put back"):
             add(s, NOT, "the arm %s is void already, nothing was started" % arm["label"])
