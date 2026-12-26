@@ -407,7 +407,7 @@ class EndToEnd(unittest.TestCase):
         d = os.path.join(TEST, "e2e-inrun-refused")
         ctl = write(os.path.join(d, "ctl.py"), "import os, sys\nif 'APP_WAKES=1' in sys.argv: print('refused'); sys.exit(1)\n"
                     "os.execv(sys.executable, [sys.executable, %r, 'ctl'] + sys.argv[1:])\n" % FAKE)
-        adapter(d, control={"argv": [sys.executable, ctl, "{run_dir}", "{assign...}"], "ok_regex": "^ok "}, inrun={"pairs": 3})
+        adapter(d, control={"argv": [sys.executable, ctl, "{run_dir}", "{assign...}"], "ok_regex": "^ok "}, inrun={"pairs": 3}, min_coverage=0.05)    # about the refused flip, not about samples: a starved program voids nothing here
         # APP_QUEUE is not live: all arms share it, so it is not told to the running program
         arms(d, [("base", "APP_QUEUE=1"), ("inert", "APP_QUEUE=1 APP_WAKES=1"), ("fast", "APP_QUEUE=1 APP_FAST=1")])
         r, v = experiment(d)
