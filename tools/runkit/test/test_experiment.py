@@ -1029,6 +1029,68 @@ class Guards(unittest.TestCase):
             self.assertIn("draws", f.read().splitlines()[1].split("\t"))
 
 
+class Values(unittest.TestCase):
+    """A value the program cannot mean, and a switch given twice, are refused before any run."""
+
+    def test_a_value_the_row_does_not_allow(self):
+        d = os.path.join(TEST, "values")
+        rows = [("APP_B", "bool"), ("APP_N", "int"), ("APP_S", "size"), ("APP_L", "list"), ("APP_P", "path"), ("APP_M", "off|fast|full"), ("APP_FREE", "")]
+        reg = R.load(write(os.path.join(d, "s.tsv"), "# runkit.switches 2\nname\tvalues\n" + "".join("%s\t%s\n" % r for r in rows)))
+        ok = {"APP_B": "1", "APP_N": "2", "APP_S": "640x360", "APP_L": "1,aa9f", "APP_P": "/x/y", "APP_M": "full", "APP_FREE": "16/9"}
+        self.assertEqual(reg.check_arm(ok), [])
+        bad = {"APP_B": "2", "APP_N": "1.5", "APP_S": "640x", "APP_L": "1,,2", "APP_M": "most", "APP_FREE": "1/Users/someone/run.log"}
+        for n, v in bad.items():
+            self.assertEqual([(k, s) for k, s, _ in reg.check_arm({n: v})], [("VALUE", n)], (n, v))
+        self.assertEqual(reg.lint().count("APP_B: bad values 'bol'"), 0)
+
+    def test_given_twice(self):
+        d = os.path.join(TEST, "twice")
+        with self.assertRaises(E.EngineError) as x:
+            E.load_arms(arms(d, [("base", "-"), ("cand", "APP_FAST=1 APP_FAST=0")]))
+        self.assertIn("given twice", str(x.exception))
+        self.assertEqual(len(E.load_arms(arms(d, [("base", "APP_FAST=1"), ("cand", "APP_FAST=0")]))), 2)
+        s = write(os.path.join(d, "switches.tsv"), REGISTRY)
+        r = subprocess.run([sys.executable, SWB, "check", "APP_FAST=1", "APP_FAST=0"], capture_output=True, text=True,
+                           env=dict(os.environ, MPK_RUNKIT_SWITCHES_LEDGER=s))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("given twice", r.stderr)
+
+
+class ZeroEffect(unittest.TestCase):
+    """A counter at 0 drops a run only for what the arms differ in; the arms of one real day all had the same idle switch."""
+
+    def test_only_a_differing_switch_voids(self):
+        d = os.path.join(TEST, "zero-common")
+        adapter(d, decision={"min_n": 1})
+        arms(d, [("base", "APP_INERT=1"), ("cand", "APP_INERT=1 APP_FAST=1")])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+        self.assertIn("the same in every arm: APP_INERT", v["runs"][1]["warnings"][0])
+        self.assertIn("WARNING run", r.stdout)
+        d = os.path.join(TEST, "zero-differs")
+        adapter(d, decision={"min_n": 1})
+        arms(d, [("base", "-"), ("cand", "APP_INERT=1")])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout + r.stderr)
+        self.assertIn("effect counter 0: APP_INERT", v["runs"][1]["reasons"][0])
+
+
+class NoSampleLines(unittest.TestCase):
+    """An arm without the setting that makes the program print the adapter's sample lines: the scene was ready and no run saw it."""
+
+    def test_ready_but_no_sample_line(self):
+        d = os.path.join(TEST, "no-samples")
+        adapter(d, decision={"min_n": 1}, samples={"regex": r"ab sample t=([0-9.]+) (.*)$"}, world_ready="log:stats t=.* world=1",
+                samples_grace_s=1.0, max_run_s=60)
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        t0 = time.time()
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertLess(time.time() - t0, 40, r.stdout)
+        why = " ".join(v["runs"][0]["reasons"])
+        self.assertIn("the scene was ready", why, r.stdout + r.stderr)
+        self.assertIn("samples.regex", why)
+
+
 class Require(unittest.TestCase):
     """What a comparison stands on is read back from the log of every run."""
 

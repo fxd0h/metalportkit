@@ -143,7 +143,10 @@ def _envargs(a):
         if a[i] == "--env-file":
             env.update(reg.env_file(a[i + 1])); i += 2; continue
         if "=" in a[i]:
-            k, v = a[i].split("=", 1); env[k] = v; touched.append(k)
+            k, v = a[i].split("=", 1)
+            if k in touched:
+                raise SystemExit("runkit-switches: %s is given twice (%r, then %r): only one would count; keep one" % (k, env[k], v))
+            env[k] = v; touched.append(k)
         else:
             raise SystemExit("runkit-switches: unexpected argument %r" % a[i])
         i += 1
@@ -214,7 +217,7 @@ def registry_main(a):
         return 3 if f else 0
     # gate: every registry name present in the environment counts
     f = r.check_arm(env, ctx)
-    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN")]
+    bad = [x for x in f if x[0] in ("CONFLICT", "FORBIDDEN", "VALUE")]
     for k, n, m in f:
         print("%s %s %s: %s" % ("GATE" if (k, n, m) in bad else "WARN", k, n, m))
     print("SWITCH-GATE verdict=%s n=%d context=%s" % ("REFUSED" if bad else "PASS", len(bad), ctx))

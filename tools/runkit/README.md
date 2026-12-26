@@ -222,7 +222,9 @@ language are documented in `lib/runkit_switchreg.py`; an example is `switches-v2
 `default`, `off` (values meaning off; `unset` in the list = unset is off), `cache_class` (yes/no; unknown is treated as
 yes), `live` (flippable in a running program), `effects` (`stat:F>N`, `delta:F>N`, `log:REGEX`), `depends`,
 `conflicts`, `overrides` (`TARGET [if COND]`), `consequences` (`COND => path`), `forbid` (`CONTEXT: COND # reason`).
-List cells are separated by `;;`. `runkit-switches arm` gives VOID (exit 3) for UNKNOWN, CONFLICT, DEPENDS (inert),
+List cells are separated by `;;`. The optional column `values` says what a value may be (`bool`, `int`, `num`, `size`, `list`, `path`,
+`re:REGEX`, `a|b|c`): any other value is VOID before a run, and so is, without the column, a number with a path glued to it
+(a program reads what it does not know as 0 without a word). A key given twice in one arm, or to `check`, is refused. `runkit-switches arm` gives VOID (exit 3) for UNKNOWN, CONFLICT, DEPENDS (inert),
 OVERRIDDEN and FORBIDDEN; `runkit-switches gate --context play` refuses (exit 78) on CONFLICT and FORBIDDEN;
 `runkit-fresh-gate` applies the same refusal when its ledger is a v2 registry (`[gate] context`, default `play`).
 `runkit-switches sync` builds the registry from v2 parts, the ledger of each branch named in a queue file (through a
@@ -341,7 +343,9 @@ Order of work: static check of every arm (a finding = VOID, nothing runs); mode:
 other round; each is judged against the base blocks at its own two sides, `beside_base` in `verdict.json`; one that the program refuses or whose
 switch does not act is VOID alone), else ABAB (order base,cand,cand,base,...); one lock
 for the whole experiment; per run: disk budget (78), quiet gate (75), launch, world-ready (none = VOID), effect counters
-of the arm's switches by `effect_deadline_s` (0 = VOID and the run is stopped), window metric with coverage (below
+of the arm's switches by `effect_deadline_s` (0 = VOID and the run is stopped for a switch the arms differ in; for one that is
+the same in every arm it is a warning in `verdict.json`: the scene may give it nothing to do), a ready line with not one line that
+`samples.regex` matches for `samples_grace_s` (60) ends the run and says so, window metric with coverage (below
 `min_coverage` = VOID), fingerprint label; in-run: flips confirmed by `ok_regex`, one unit per block, the label at the
 end must equal the label at the start (a scene fork during the A/B = VOID). Decision (`lib/runkit_decide.py`):
 median per arm, bootstrap CI of the difference, FASTER / SLOWER / SAME / INCONCLUSIVE, judged per label; a candidate

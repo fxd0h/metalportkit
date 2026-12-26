@@ -48,6 +48,7 @@ DEFAULTS = {
     "metric": {"field": "frame_ms", "unit": "ms"},      # "by": "cycles" judges GPU ms x MHz; "clock": "machine" | {"log": REGEX}; "clock_max_diff_pct": 3 refuses ms across clocks (runkit_clock)
     "window": {"start_s": 20.0, "end_s": 80.0},
     "world_timeout_s": 300.0,
+    "samples_grace_s": 60.0,            # a logged ready line (world_ready log:) and no line the samples regex matches this long after: the run ends
     "effect_deadline_s": 20.0,
     "fingerprint": [],
     "labels": [],
@@ -261,6 +262,8 @@ def load_arms(path):
             k, eq, v = x.partition("=")
             if not eq or not ENV_NAME.match(k):
                 raise EngineError("arms %s line %d: bad assignment %r (want NAME=VALUE or '-')" % (path, n, x), 3)
+            if k in env:
+                raise EngineError("arms %s line %d: %s is given twice in arm %s (%r, then %r): only one would count; keep one" % (path, n, k, label, env[k], v), 3)
             env[k] = v
         binary = r.get("binary", "").strip()
         if "=" in binary.split("/")[0]:
@@ -401,6 +404,20 @@ def world_t(tail, spec):
                 return at if at is not None else (tail.samples[0]["t"] if tail.samples else 0.0)
         return None
     raise EngineError("bad world_ready kind %r (stat:, log:)" % spec)
+
+
+def ready_line(tail, spec):
+    """The number of the first line that says the scene is ready, for a `log:` world_ready; 0 = none."""
+    if not (spec or "").startswith("log:"):
+        return 0
+    rx = re.compile(spec[4:])
+    return next((i + 1 for i, x in enumerate(tail.lines) if rx.search(x[2])), 0)
+
+
+def samples_unfit(tail, a):
+    return ("the scene was ready (log line %d) and no line matched samples.regex %r, so nothing could be judged: the adapter's sample "
+            "lines are not ones this arm's program prints (a setting that makes it print them may be missing from the arm)"
+            % (ready_line(tail, a.get("world_ready")), a["samples"]["regex"]))
 
 
 def cut(samples, t0, t1):
@@ -685,6 +702,17 @@ def guard_effects(registry, pairs, tail, world, until):
                 v, ok, how, shows = v2, ok2, how2 + ", before the scene", "arrived"
         out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how, "shows": shows})
     return out
+
+
+def zero_effects(got, differ):
+    """(void, warning) from effect counters. A counter at 0 drops a run only for a switch the arms differ in: there it is what
+    is compared. For a switch that is the same in every arm it can be the scene that gives it nothing to do, so it is told."""
+    zero = [e for e in got if not e["ok"]]
+    text = lambda es: ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in es)
+    mine = [e for e in zero if e["switch"] in differ]
+    same = [e for e in zero if e["switch"] not in differ]
+    return ("effect counter 0: " + text(mine)) if mine else "", \
+        ("effect counter 0 of a switch that is the same in every arm: %s. The comparison stands; whether it acts at all is not shown" % text(same)) if same else ""
 
 
 def switches_on(registry, env, tail, world):
@@ -1200,7 +1228,7 @@ class Engine:
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done, own = [], [], False, []
-        seen = {}
+        seen, ready_wall = {}, None
         sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
         try:
             while True:
@@ -1226,6 +1254,10 @@ class Engine:
                     res["reasons"].append("max_run_s %s reached" % a["max_run_s"])
                     break
                 if tail is None or not tail.samples:
+                    ready_wall = ready_wall or (now if tail is not None and ready_line(tail, a.get("world_ready")) else None)
+                    if ready_wall and not exited and now - ready_wall >= float(a["samples_grace_s"]):
+                        res["reasons"].append(samples_unfit(tail, a))
+                        break
                     if exited:
                         res["reasons"].append("the launcher exited (code %s) before any sample: %s"
                                               % (p.returncode, last_line(os.path.join(run_dir, "launcher.out"))))
@@ -1250,9 +1282,7 @@ class Engine:
                     res["effects"], effects_done = eff, True
                     for e in eff:
                         self.log("EFFECT %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
-                    bad = [e for e in eff if not e["ok"]]
-                    if bad:
-                        res["reasons"].append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in bad))
+                    if self._effects_said(res, eff):
                         break
                 if mode == "inrun":
                     block = float(a["inrun"]["block_s"])
@@ -1327,6 +1357,8 @@ class Engine:
         res["wall_s"] = round(time.time() - t_wall0, 2)
         if tail is None or not tail.samples:
             res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found: no launcher line matches app_run_dir_regex"))
+            if tail is not None and ready_line(tail, a.get("world_ready")):
+                res["reasons"] += [x for x in [samples_unfit(tail, a)] if x not in res["reasons"]]
             res["launcher_tail"] = last_lines(os.path.join(run_dir, "launcher.out"), 12)
             for x in res["launcher_tail"]:
                 self.log("  | " + x)
@@ -1360,6 +1392,16 @@ class Engine:
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    def _effects_said(self, res, got):
+        """Put what the effect counters say on the run; true when it drops the run."""
+        void, warning = zero_effects(got, set(self.differing()))
+        if void:
+            res["reasons"].append(void)
+        if warning:
+            res.setdefault("warnings", []).append(warning)
+            self.log("WARNING run %s: %s" % (res.get("idx"), warning))
+        return bool(void)
 
     @staticmethod
     def _void(res, why):
@@ -1444,8 +1486,7 @@ class Engine:
             if "effects" not in res:
                 res["effects"] = effects(self.registry, list(res_arm_env(res, self)), env,
                                          cut(tail.samples, world, 1e18), [l for _, t, l in tail.lines if t is None or t >= world])
-                if any(not e["ok"] for e in res["effects"]):
-                    res["reasons"].append("effect counter 0")
+                self._effects_said(res, res["effects"])
             if res["metric"]["coverage"] < float(a["min_coverage"]):
                 res["reasons"].append("coverage %.2f < %s" % (res["metric"]["coverage"], a["min_coverage"]))
         else:
@@ -1495,8 +1536,7 @@ class Engine:
             for e in got:
                 self.log("EFFECT (all arms) %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
             res["effects"] += got
-            if any(not e["ok"] for e in got):
-                res["reasons"].append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in got if not e["ok"]))
+            self._effects_said(res, got)
             for label, why in void_arms.items():
                 self.log("ARM %s VOID in this run: %s" % (label, why))
             if void_arms and len(void_arms) == len(cands):
@@ -1863,7 +1903,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + (("machine",) if r.get("machine") else ())} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same") if r.get(k))} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     findings = []
@@ -1934,9 +1974,11 @@ def judge_again(out, adapter):
                 if adapter.get("work"):
                     new["work"] = work_value(t.samples, *m["window"], field=adapter["work"]["field"])
                 new["effects"] = guard_effects(reg, reg.effects_of(list(arm["env"]), env), t, w, w + float(adapter["effect_deadline_s"]))
-                zero = [e for e in new["effects"] if not e["ok"]]
-                if zero:
-                    reasons.append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in zero))
+                envs = [x.get("env", {}) for x in plan["arms"]]
+                differ = {n for x in envs for n in set(x) | set(envs[0]) if x.get(n) != envs[0].get(n)}
+                void, warning = zero_effects(new["effects"], differ)
+                reasons += [void] if void else []
+                new["warnings"] = [warning] if warning else []
             else:
                 reasons += [x for x in old["reasons"] if x.startswith("effect counter 0")]          # read block by block in the run
             new["require_missing"] = guard_require(adapter.get("require"), t, w, adapter)
