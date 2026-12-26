@@ -286,6 +286,19 @@ class T(unittest.TestCase):
         self.says(self.idle.call("did_speed_change", before=b, after=b), "No stage got slower")
         self.says(self.idle.call("did_speed_change", before=a, after=b), "No stage got slower", "Faster: ", "shadows")
 
+    def test_rehearsal_of_a_finished_log(self):
+        ad = {"format": "runkit.experiment-adapter", "version": 1, "name": "x", "launch": ["true"], "samples": {"regex": r"stats t=([0-9.]+) (.*)$"},
+              "world_ready": "log:scene ready", "window": {"start_s": 1, "end_s": 3}}
+        good = "".join("stats t=%d frame_ms=16.6\n%s" % (i, "scene ready\n" if i == 2 else "") for i in range(9))
+        a, log = self.write(json.dumps(ad), "rehearse", "adapter.json"), self.write(good, "rehearse", "good.log")
+        r = self.says(self.idle.call("check_experiment", adapter=a, tried_on=log), "reads this run right")
+        self.assertIn("launch", r["coverage"])
+        log = self.write(good.replace("frame_ms", "ms"), "rehearse", "bad.log")
+        self.says(self.idle.call("check_experiment", adapter=a, tried_on=log), "void", "field frame_ms")
+        self.write(json.dumps({"rehearsed": "arm base", "steps": [{"step": "log", "state": "MISSING", "what": "no log at x", "fix": "correct log"}], "not_checked": []}), "rehearse", "out", "rehearsal.json")
+        self.says(self.idle.call("read_experiment", dir=self.p("rehearse", "out")), "no log at x")
+        self.fails(self.idle.call("check_experiment", adapter=a), "arms")
+
     def test_experiment(self):
         self.says(self.idle.call("read_experiment", dir=self.p("experiment")), "batched-uploads is FASTER", "-12.1 %")
 

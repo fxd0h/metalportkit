@@ -21,7 +21,8 @@ threshold, format or logic of its own.
 | ms without a clock, lost exit codes, large leftovers | `find_traps` | `runkit doctor --report`, `--scripts`, `--dumps` |
 | may these settings go together | `check_switches` | `runkit-switches explain` |
 | is my A/B plan valid | `check_experiment` | `runkit-experiment check` |
-| who won the A/B | `read_experiment` | `verdict.json` of `runkit-experiment` |
+| does the adapter read a run right, before a series | `check_experiment` with `tried_on` | `runkit-experiment rehearse --from` |
+| who won the A/B; what is missing after a rehearsal | `read_experiment` | `verdict.json`, `rehearsal.json` of `runkit-experiment` |
 | did the output change, beyond its own noise | `did_output_change` | `framediff judge`, `runkit-compare` |
 | did a stage get slower | `did_speed_change` | `runkit-speed-gate compare` |
 | is this fix worth keeping, by counted work | `is_fix_worth_it` | `runkit-verdict work` |

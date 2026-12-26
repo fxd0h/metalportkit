@@ -494,7 +494,19 @@ def check_switches(a):
     return result(ans, {k: r[k] for k in ("findings", "known", "unknown")}, {"ledger": r["ledger"], "context": r["context"]}, limits="knows only what the ledger says; it does not run the program")
 
 
+def rehearsal(r):
+    """The result of a rehearsal, from `rehearse --from` or from rehearsal.json."""
+    bad = [s for s in r["steps"] if s["state"] == "MISSING"]
+    ans = "The adapter reads this run right: nothing is missing in %d steps." % sum(s["state"] == "OK" for s in r["steps"]) if not bad else "Every run of a series would be void: %s." % "; ".join(
+        "%s: %s" % (s["step"], s["what"]) for s in bad[:4])
+    return result(ans, {"missing": [dict(s) for s in bad], "steps": r["steps"]}, {"rehearsed": r["rehearsed"]}, coverage="not checked: " + (some(r["not_checked"], 9) or "nothing"), untrusted=True,
+                  next=some([s["fix"] for s in bad if s.get("fix")], 3, "; ") if bad else None)
+
+
 def check_experiment(a):
+    if a.get("tried_on"):
+        args = ["rehearse", "--json", "--adapter", path_of(a, "adapter", why="the experiment adapter (JSON)"), "--from", path_of(a, "tried_on", why="a finished log, or a run folder")]
+        return rehearsal(run_json("runkit-experiment", args + (["--env-file", path_of(a, "env_file")] if a.get("env_file") else [])))
     args = ["check", "--json", "--adapter", path_of(a, "adapter", why="the experiment adapter (JSON)"), "--arms", path_of(a, "arms", why="the arms table (TSV)")]
     for k, f in (("env_file", "--env-file"), ("binary", "--binary")):
         if a.get(k):
@@ -504,12 +516,16 @@ def check_experiment(a):
     void = [x for x in r["arms"] if x["void"]]
     ans = "The plan is valid: %d arms, mode %s." % (len(r["arms"]), r["mode"]) if not void else "The plan proves nothing as it is: %s." % "; ".join(
         "arm %s: %s" % (x["label"], some(["%s %s" % (f["kind"], f["why"]) for f in x["findings"]], 2)) for x in void)
-    return result(ans, clean(r), next=None if void else "start it with run_job, job_for=timing: runkit-experiment run --adapter A --arms T --out DIR; then read_experiment DIR")
+    return result(ans, clean(r), limits="no program ran: whether the adapter finds the log, its samples and the ready line is not known",
+                  next=None if void else "first one short run through the whole adapter: run_job with runkit-experiment rehearse --adapter A --arms T --out DIR (read_experiment DIR says what is missing). Then the series, job_for=timing: runkit-experiment run, same arguments; then read_experiment DIR")
 
 
 def read_experiment(a):
     d = path_of(a, "dir", why="the --out directory of runkit-experiment")
     f = d if os.path.isfile(d) else os.path.join(d, "verdict.json")
+    if os.path.isdir(d) and not os.path.isfile(f) and os.path.isfile(os.path.join(d, "rehearsal.json")):
+        with open(os.path.join(d, "rehearsal.json")) as h:
+            return rehearsal(json.load(h))
     if not os.path.isfile(f):
         raise ToolError("%s has no verdict.json: the experiment has not finished, or this is not its --out directory" % d, "list_jobs shows whether it still runs")
     with open(f) as h:
@@ -822,9 +838,9 @@ TOOLS = {
                    {"kind": P(STR, "what to look at", enum=["report", "scripts", "dumps"]), "paths": P(LIST, "files or directories; not for dumps")}, ["kind"], READ, ("runkit", "--report FILE")),
     "check_switches": (check_switches, "May these settings go together", "Environment switches of the program: do these values conflict, does one switch off another, are they known at all. A name alone shows what is recorded about it.",
                        {"settings": P(LIST, "[\"NAME=1\", \"OTHER=0\"]")}, ["settings"], READ, ("runkit-switches", "explain")),
-    "check_experiment": (check_experiment, "Is this A/B plan valid", "Check the arms table of an A/B experiment before it runs: unknown or conflicting switches, stale caches, the mode it would use. Runs nothing.",
-                         {"adapter": P(STR, "path of the adapter JSON"), "arms": P(STR, "path of the arms TSV"), "env_file": STR, "binary": STR}, ["adapter", "arms"], READ, ("runkit-experiment", "--json")),
-    "read_experiment": (read_experiment, "Result of an A/B experiment", "Which variant won a finished A/B experiment, by how much, with its interval and the reasons when it is void.", {"dir": P(STR, "output directory of the experiment")}, ["dir"], READ, ("runkit-experiment", "")),
+    "check_experiment": (check_experiment, "Is this A/B plan valid", "Before an A/B experiment: does its arms table hold unknown or conflicting switches or stale caches. With tried_on (a log or run folder you have): does the adapter find the samples, the ready line, conditions and effects in it. Runs nothing.",
+                         {"adapter": P(STR, "path of the adapter JSON"), "arms": P(STR, "path of the arms TSV; not needed with tried_on"), "env_file": STR, "binary": STR, "tried_on": P(STR, "path of a finished log or run folder")}, ["adapter"], READ, ("runkit-experiment", "rehearse")),
+    "read_experiment": (read_experiment, "Result of an A/B experiment", "Which variant won a finished A/B experiment, by how much, with its interval and the reasons when it is void; or what a rehearsal found missing.", {"dir": P(STR, "output directory of the experiment")}, ["dir"], READ, ("runkit-experiment", "")),
     "did_output_change": (did_output_change, "Did the output change", "Did a change alter what the program produces, beyond the differences it shows by itself from run to run? Compares runs of the unchanged program with one run of the changed one and names what changed.",
                           {"unchanged_runs": P(LIST, "paths of two or more runs of the unchanged program (directories or files)"), "changed_run": P(STR, "path of the run of the changed program")}, ["unchanged_runs", "changed_run"], READ, ("runkit-compare", "sig [--json]")),
     "did_speed_change": (did_speed_change, "Did a stage get slower", "Compare the milliseconds of each stage before and after a change, against the spread of the repeats, and name the stages that got slower.",
