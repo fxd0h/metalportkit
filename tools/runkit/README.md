@@ -253,7 +253,9 @@ process names, `pid_files`: the experiment refuses to start a run beside a runni
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
 run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
-`equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
+`equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`). An in-run run finds for itself how long each arm took after a
+change to stay inside the noise of its block's end (bins of 1 s, median over the arm's blocks; a block under 4 s is too short to tell), says it
+(`SETTLING`, `settling`) and is VOID when `settle_s` is below it. The noise is at least `inrun.settle_tol_pct` (left out: `decision.equiv_pct`).
 
 Verdict guards (off unless the adapter sets them):
 

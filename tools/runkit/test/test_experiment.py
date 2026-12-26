@@ -1256,6 +1256,40 @@ class Screen(unittest.TestCase):
             E.load_adapter(adapter(d, screen="lit"))
 
 
+class Settling(unittest.TestCase):
+    """Two arms of 14 s, a line each 0.5 s: `slow` creeps down for 6 s after the change (17 % dearer at first), `quick` is there after 1 s."""
+
+    def tail(self):
+        def ms(t):
+            if t < 14:
+                return 30.0 + (0.1 if int(t * 2) % 2 else 0.0) if t >= 6 else 30.0 * (1.17 - 0.17 * t / 6)
+            return 25.0 if t >= 15 else 31.0
+        return types.SimpleNamespace(samples=[{"t": i * 0.5, "frame_ms": ms(i * 0.5)} for i in range(56)])
+
+    def judged(self, settle, **inrun):
+        a = {"inrun": dict({"settle_s": settle}, **inrun), "decision": {"equiv_pct": 1.0}, "metric": {"field": "frame_ms"}}
+        blocks = [{"arm": "cand", "label": "slow", "window": [settle, 14.0]}, {"arm": "cand", "label": "quick", "window": [14 + settle, 28.0]}]
+        return E.settled(a, self.tail(), blocks)
+
+    def test_a_short_settle_is_refused_and_a_long_one_passes(self):
+        took, why = self.judged(2.5)
+        self.assertEqual(took["quick"], 1.0, took)
+        self.assertTrue(5 <= took["slow"] <= 6, took)
+        self.assertEqual(len(why), 1, why)
+        self.assertIn("not settled: arm slow", why[0])
+        self.assertEqual(self.judged(6.0)[1], [])
+        self.assertEqual(self.judged(2.5, settle_tol_pct=20.0)[1], [])
+
+    def test_a_short_block_and_one_hitch_are_not_judged_against_an_arm(self):
+        self.assertIsNone(D.settling([(0, 1.0), (1, 2.0), (2, 1.0)], 0, 3, 1.0))
+        calm = [(float(t), 30.0) for t in range(12)]
+        self.assertEqual(D.settling(calm, 0, 12, 1.0), 0.0)
+        a = {"inrun": {"settle_s": 2.0}, "decision": {"equiv_pct": 1.0}, "metric": {"field": "frame_ms"}}
+        samples = [{"t": float(t), "frame_ms": 90.0 if t == 4 else 30.0} for t in range(36)]
+        blocks = [{"arm": "base", "label": "base", "window": [t + 2.0, t + 12.0]} for t in (0.0, 12.0, 24.0)]
+        self.assertEqual(E.settled(a, types.SimpleNamespace(samples=samples), blocks), ({"base": 0.0}, []))
+
+
 class Stop(unittest.TestCase):
     """Made from a real loss: a series stopped by killing its shell left the arm's settings in the copy, and the next one was refused."""
 

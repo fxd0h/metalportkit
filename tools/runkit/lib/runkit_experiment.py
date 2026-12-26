@@ -577,6 +577,21 @@ def alike_guard(a, tail, label, mode, blocks, whole):
     return why, values
 
 
+def settled(a, tail, blocks):
+    """({arm: seconds it took to settle}, reasons that drop the run) of an in-run series: the median over the arm's blocks, so that one hitch does not count."""
+    settle, field = float(a["inrun"]["settle_s"]), a["metric"]["field"]
+    tol = a["inrun"].get("settle_tol_pct", a["decision"]["equiv_pct"])
+    points = [(s["t"], R.num(s.get(field))) for s in tail.samples if R.num(s.get(field)) is not None]
+    took = {}
+    for b in blocks:
+        s = D.settling(points, b["window"][0] - settle, b["window"][1], float(tol))
+        if s is not None:
+            took.setdefault("base" if b["arm"] == "base" else b["label"], []).append(s)
+    took = {k: D.median(v) for k, v in took.items()}
+    return took, ["not settled: arm %s took %g s after the change to stay inside the noise of its block's end, settle_s is %g: give inrun.settle_s at least %g"
+                  % (k, v, settle, v) for k, v in sorted(took.items()) if v > settle]
+
+
 def reported(a, tail, res, mode):
     """{name: [[arm, value]...]}: the numbers the criteria ask to see, a block of an in-run series at a time, or the window of the run."""
     out, settle = {}, float(a["inrun"]["settle_s"])
@@ -1448,6 +1463,10 @@ class Engine:
             why, values = alike_guard(a, tail, arm["label"], mode, res.get("blocks"), res["alike"])
             res["alike"].update(values)
             self._void(res, why)
+        if mode == "inrun" and tail is not None and res.get("blocks"):
+            res["settling"], why = settled(a, tail, res["blocks"])
+            self.log("SETTLING run %d: %s" % (idx, " ".join("%s=%g s" % kv for kv in sorted(res["settling"].items())) or "blocks too short to tell"))
+            self._void(res, why)
         if a.get("_report") and tail is not None and res.get("world_t") is not None:
             res["report"] = reported(a, tail, res, mode)
         if a.get("machine") is not None and res.get("world_t") is not None:
@@ -2002,7 +2021,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers", "screen") if r.get(k))} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers", "screen", "settling") if r.get(k))} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     findings = []
@@ -2104,6 +2123,9 @@ def judge_again(out, adapter):
                 why_alike, values = alike_guard(adapter, t, old["arm"], old["mode"], new.get("blocks"), new["alike"])
                 new["alike"].update(values)
                 reasons += why_alike
+            if old["mode"] == "inrun" and new.get("blocks"):
+                new["settling"], late = settled(adapter, t, new["blocks"])
+                reasons = [x for x in reasons if not x.startswith("not settled: ")] + late
             if adapter.get("_report"):
                 new["report"] = reported(adapter, t, new, old["mode"])
             if adapter.get("machine") is not None:
