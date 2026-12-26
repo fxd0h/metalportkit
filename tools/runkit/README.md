@@ -325,7 +325,9 @@ overlay: dicts merge key by key, lists and scalars of the overlay replace; `{ada
 that defines `launch`; chains work, loops are refused. A fix of the shared adapter reaches every overlay.
 
 Order of work: static check of every arm (a finding = VOID, nothing runs); mode: in-run when every differing switch is
-`live` and `cache_class=no` and the adapter has a control channel, else ABAB (order base,cand,cand,base,...); one lock
+`live` and `cache_class=no` and the adapter has a control channel (several candidates in one start: base, a, base, b, ..., backwards every
+other round; each is judged against the base blocks at its own two sides, `beside_base` in `verdict.json`; one that the program refuses or whose
+switch does not act is VOID alone), else ABAB (order base,cand,cand,base,...); one lock
 for the whole experiment; per run: disk budget (78), quiet gate (75), launch, world-ready (none = VOID), effect counters
 of the arm's switches by `effect_deadline_s` (0 = VOID and the run is stopped), window metric with coverage (below
 `min_coverage` = VOID), fingerprint label; in-run: flips confirmed by `ok_regex`, one unit per block, the label at the
@@ -335,7 +337,7 @@ with no label holding `min_n` runs on both sides is VOID ("cross-label compariso
 `verdict.json` carries binary sha, env hash, label, n, coverage and its source. Bundle per run in `DIR/runs/NN-label/`:
 `run.json`, `samples.tsv`, `flips.tsv`, `launch.json`, `arm.env`, `reproduce.sh`, `launcher.out`. Also `check`
 (no run), `env`, `judge DIR` (recompute the verdict from the bundles), `fingerprint LOG` and `effects LOG VAR=VAL`
-(label or effect-check a finished log offline). Tests: `test/test_experiment.py` (fake program `test/fake-app.py`).
+(label or effect-check a finished log offline). `judge` with an adapter that names another metric field reads that field from the logs, in the same windows. Tests: `test/test_experiment.py` (fake program `test/fake-app.py`).
 
 ### runkit-pending, runkit-stall-watch, runkit-cache
 

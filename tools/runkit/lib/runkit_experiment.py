@@ -406,6 +406,28 @@ def window_metric(samples, t0, t1, field, all_samples=None):
             "window": [round(t0, 3), round(t1, 3)]}
 
 
+def _sides(blocks, i):
+    return [blocks[j] for j in (i - 1, i + 1) if 0 <= j < len(blocks) and blocks[j]["arm"] == "base" and blocks[j]["value"] is not None]
+
+
+def near_base(blocks, label):
+    """The base blocks beside the blocks of candidate `label`, each once; None: all base blocks (one candidate)."""
+    if label is None:
+        return [b for b in blocks if b["arm"] == "base" and b["value"] is not None]
+    keep = {id(b) for i, x in enumerate(blocks) if x["arm"] == "cand" and x["label"] == label for b in _sides(blocks, i)}
+    return [b for b in blocks if id(b) in keep]
+
+
+def block_pairs(blocks, label):
+    """[(mean of the base at its sides, or None, value)] of the blocks of candidate `label` (None: of the only one)."""
+    out = []
+    for i, b in enumerate(blocks):
+        if b["arm"] == "cand" and b["value"] is not None and (label is None or b["label"] == label):
+            near = [x["value"] for x in _sides(blocks, i)]
+            out.append((sum(near) / len(near) if near else None, b["value"]))
+    return out
+
+
 def work_value(samples, t0, t1, field):
     """Median of the work counter over [t0, t1), None when no sample there has it."""
     w = [R.num(s.get(field)) for s in cut(samples, t0, t1)]
@@ -807,8 +829,8 @@ class Engine:
                     why_not.append("%s is cache-affecting (cache_class=%s)" % (n, s.cache_class))
         if len({a["binary_sha"] for a in arms}) > 1:
             why_not.append("the arms use different binaries")
-        if len(self.arms) != 2:
-            why_not.append("in-run A/B takes exactly two arms")
+        if len(self.arms) < 2:
+            why_not.append("an in-run A/B takes a base and at least one candidate")
         mode = self.mode_req
         if mode == "auto":
             mode = "inrun" if not why_not else "abab"
@@ -940,15 +962,38 @@ class Engine:
         ok = r.returncode == 0 and (not c.get("ok_regex") or re.search(c["ok_regex"], r.stdout + r.stderr))
         return bool(ok), (r.stdout + r.stderr).strip()[:300]
 
-    def run_one(self, idx, arm, mode, cand_env=None):
-        """One launch. ABAB: the arm for the whole run. In-run: launch as arm (the base), flip to cand_env and back.
+    def inrun_sides(self, env, cands):
+        """{label: what the control channel is told}, "" = the base. Every side names every switch that any candidate sets, so
+        nothing of the side before is left in the next one."""
+        keys = sorted({k for _, e in cands for k in e})
+        base = {k: env.get(k, self._unset(k)) for k in keys}
+        return dict([("", base)] + [(l, dict(base, **e)) for l, e in cands])
+
+    def inrun_schedule(self, start, cands):
+        """[(t, label or "")]: each candidate block has a base block behind it; the order of the candidates turns round every other round.
+        With several candidates a base block stands first, so that each of them has the base on both sides."""
+        a, out, t = self.a["inrun"], [], start
+        if len(cands) > 1:
+            out.append((t, ""))
+            t += float(a["block_s"])
+        for k in range(int(a["pairs"])):
+            for l, _ in cands if k % 2 == 0 else cands[::-1]:
+                for side in (l, ""):
+                    out.append((t, side))
+                    t += float(a["block_s"])
+        return out + [(t, None)]
+
+    def run_one(self, idx, arm, mode, cand_env=None, cands=None):
+        """One launch. ABAB: the arm for the whole run. In-run: launch as arm (the base), flip to each of `cands` [(label, env)]
+        (`cand_env`: the only one) and back.
         The arm is prepared again first: a cache with one stamp holds the setting that was prepared last, not this one's."""
         a = self.a
+        cands = cands or ([("cand", cand_env)] if cand_env is not None else [])
         run_dir = os.path.join(self.out, "runs", "%02d-%s" % (idx, arm["label"]))
         env = self.arm_env(arm)
         res = {"format": RUN_FORMAT, "version": 1, "idx": idx, "arm": arm["label"], "mode": mode,
                "env_hash": env_hash(env), "binary_sha": sha16(arm["binary"] or self.binary),
-               "binary": arm["binary"] or self.binary, "reasons": [], "verdict": "PASS"}
+               "binary": arm["binary"] or self.binary, "metric_field": a["metric"]["field"], "reasons": [], "verdict": "PASS"}
         res["disk"] = disk_gate(a, self.out, self.app_dirs)
         self.last = None
         if a.get("preflight"):
@@ -978,6 +1023,7 @@ class Engine:
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done, own = [], [], False, []
+        sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
         try:
             while True:
                 time.sleep(float(a["poll_s"]))
@@ -1011,11 +1057,7 @@ class Engine:
                         own = L.tree(p.pid, own)
                         t_world = now
                         if mode == "inrun":
-                            t = world + float(a["inrun"]["warm_s"])
-                            for k in range(2 * int(a["inrun"]["pairs"])):
-                                schedule.append((t, "cand" if k % 2 == 0 else "base"))
-                                t += float(a["inrun"]["block_s"])
-                            schedule.append((t, "end"))
+                            schedule = self.inrun_schedule(world + float(a["inrun"]["warm_s"]), cands)
                     elif at - tail.samples[0]["t"] > float(a["world_timeout_s"]) or exited:
                         res["reasons"].append("no world-ready event (%s)" % a.get("world_ready"))
                         break
@@ -1032,15 +1074,20 @@ class Engine:
                 if mode == "inrun":
                     block = float(a["inrun"]["block_s"])
                     # a flip that came late (a slow control channel) keeps its whole block: the next one waits for it
-                    while schedule and at >= max(schedule[0][0], flips[-1]["t"] + block if flips else 0.0):
-                        t, what = schedule.pop(0)
-                        if what == "end":
+                    while schedule and at >= max(schedule[0][0], flips[-1]["t"] + flips[-1].get("wait", block) if flips else 0.0):
+                        t, side = schedule.pop(0)
+                        if side is None:
                             schedule = None
                             break
-                        assign = cand_env if what == "cand" else {k: env.get(k, self._unset(k)) for k in cand_env}
+                        assign, what = sides[side], side or "base"
                         ok, reply = self.control(ctx, assign)
-                        flips.append({"t": tail.app_t(time.time()), "to": what, "assign": assign, "ok": ok, "reply": reply})
+                        flips.append({"t": tail.app_t(time.time()), "to": "cand" if side else "base", "label": side or arm["label"], "assign": assign, "ok": ok, "reply": reply})
                         self.log("FLIP t=%.2f -> %s ok=%s %s" % (flips[-1]["t"], what, ok, reply[:80]))
+                        if not ok and side and len(cands) > 1:      # the others go on; the base block behind it puts everything back
+                            res.setdefault("void_arms", {})[side] = "control channel did not confirm the flip: %s" % reply
+                            schedule = [x for i, x in enumerate(schedule) if x[1] != side and not (i and schedule[i - 1][1] == side)]
+                            flips[-1]["wait"] = 0.0                 # no block of its own: the base may follow at once
+                            continue
                         if not ok:
                             res["reasons"].append("control channel did not confirm the flip to %s: %s" % (what, reply))
                             schedule = None
@@ -1089,7 +1136,7 @@ class Engine:
             res["launcher_tail"] = last_lines(os.path.join(run_dir, "launcher.out"), 12)
             for x in res["launcher_tail"]:
                 self.log("  | " + x)
-        res = self._judge_run(res, tail, mode, env, flips, cand_env)
+        res = self._judge_run(res, tail, mode, env, flips, cands)
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
         if tail is not None and res.get("world_t") is not None:
@@ -1178,7 +1225,7 @@ class Engine:
         s = self.registry.get(k)
         return (s.default if s is not None and s.default is not None else "0")
 
-    def _judge_run(self, res, tail, mode, env, flips, cand_env):
+    def _judge_run(self, res, tail, mode, env, flips, cands):
         a = self.a
         f = a["metric"]["field"]
         world = res.get("world_t")
@@ -1206,7 +1253,7 @@ class Engine:
                 t0 = fl["t"] + float(a["inrun"]["settle_s"])
                 t1 = flips[i + 1]["t"] if i + 1 < len(flips) else fl["t"] + float(a["inrun"]["block_s"])
                 m = window_metric(tail.samples, t0, t1, f, all_samples=tail.samples)
-                m["arm"] = fl["to"]
+                m["arm"], m["label"] = fl["to"], fl["label"]
                 if a.get("work"):
                     m["work"] = work_value(tail.samples, t0, t1, a["work"]["field"])
                 blocks.append(m)
@@ -1214,20 +1261,31 @@ class Engine:
             short = [b for b in blocks if b["coverage"] < float(a["min_coverage"])]
             if short:
                 res["reasons"].append("%d blocks below coverage %s" % (len(short), a["min_coverage"]))
-            exp_blocks = 2 * int(a["inrun"]["pairs"])
+            void_arms = res.setdefault("void_arms", {})
+            exp_blocks = (2 * int(a["inrun"]["pairs"]) * len(cands) + (len(cands) > 1)) if not void_arms else 0
             if len(blocks) < exp_blocks:
                 res["reasons"].append("%d of %d blocks ran" % (len(blocks), exp_blocks))
-            # effects of the candidate's switches, inside the candidate blocks only
-            cenv = dict(env)
-            cenv.update(cand_env or {})
-            cs = [s for b in blocks if b["arm"] == "cand" for s in cut(tail.samples, b["window"][0], b["window"][1])]
-            cl = [l for _, t, l in tail.lines if t is not None and any(b["arm"] == "cand" and b["window"][0] - float(a["inrun"]["settle_s"]) <= t < b["window"][1] for b in blocks)]
-            res["effects"] = effects(self.registry, list(cand_env or {}), cenv, cs, cl)
-            for e in res["effects"]:
-                self.log("EFFECT %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
-            if any(not e["ok"] for e in res["effects"]):
-                res["reasons"].append("effect counter 0 in the candidate blocks: " +
-                                      ", ".join(e["switch"] for e in res["effects"] if not e["ok"]))
+            # effects of each candidate's switches, inside its own blocks only
+            res["effects"] = []
+            for label, e_env in cands:
+                mine = [b["window"] for b in blocks if b["arm"] == "cand" and b["label"] == label]
+                cs = [s for w in mine for s in cut(tail.samples, w[0], w[1])]
+                cl = [l for _, t, l in tail.lines if t is not None and any(w[0] - float(a["inrun"]["settle_s"]) <= t < w[1] for w in mine)]
+                got = effects(self.registry, list(e_env), dict(env, **e_env), cs, cl) if label not in void_arms else []
+                for e in got:
+                    e["arm"] = label
+                    self.log("EFFECT %s%s %s value=%s %s" % ("%s: " % label if len(cands) > 1 else "", e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
+                res["effects"] += got
+                bad = "effect counter 0 in the candidate blocks: " + ", ".join(e["switch"] for e in got if not e["ok"])
+                if any(not e["ok"] for e in got):
+                    if len(cands) > 1:
+                        void_arms[label] = bad
+                    else:
+                        res["reasons"].append(bad)
+            for label, why in void_arms.items():
+                self.log("ARM %s VOID in this run: %s" % (label, why))
+            if void_arms and len(void_arms) == len(cands):
+                res["reasons"].append("no candidate stands: " + "; ".join("%s: %s" % kv for kv in void_arms.items()))
             # the scene must not change during the A/B
             if blocks:
                 end_metrics = {x["name"]: last_before(tail.samples, x["field"], blocks[-1]["window"][1])
@@ -1309,7 +1367,8 @@ class Engine:
                         x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
                         x["void"] = True
             if plan["mode"] == "inrun":
-                todo = [(self.arms[0], "inrun", self.arms[1]["env"])] * (self.repeats or 1)
+                cands = [(x["label"], x["env"]) for x, p in zip(self.arms[1:], plan["arms"][1:]) if not p["void"]]
+                todo = [(self.arms[0], "inrun", cands)] * (self.repeats or 1)
             else:
                 void = {x["label"] for x in plan["arms"] if x["void"]}
                 todo = []
@@ -1317,10 +1376,10 @@ class Engine:
                     order = self.arms if k % 2 == 0 else list(reversed(self.arms))   # ABBA..: no fixed position
                     todo += [(arm, "abab", None) for arm in order if arm["label"] not in void]
             out = set()                                   # arms that will not run again
-            for arm, mode, cand_env in todo:
+            for arm, mode, cands in todo:
                 if arm["label"] in out:
                     continue
-                runs.append(self.run_one(len(runs), arm, mode, cand_env=cand_env))
+                runs.append(self.run_one(len(runs), arm, mode, cands=cands))
                 ended = self._go_on(runs, out, len(todo))
                 if ended:
                     self.log("SERIES ENDED " + ended)
@@ -1472,8 +1531,12 @@ def judge(plan, runs, a):
             continue
         if plan["mode"] == "inrun":
             good = [r for r in runs if r["verdict"] == "PASS"]
-            bu = [b["value"] for r in good for b in r.get("blocks", []) if b["arm"] == "base" and b["value"] is not None]
-            cu = [b["value"] for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None]
+            many = len(plan["arms"]) > 2
+            good = [r for r in good if c["label"] not in r.get("void_arms", {})]
+            pairs = [p for r in good for p in block_pairs(r.get("blocks", []), c["label"] if many else None)]
+            # several candidates: each against the base blocks at its own two sides, not against those of the whole run
+            bu = [b["value"] for r in good for b in near_base(r.get("blocks", []), c["label"] if many else None)]
+            cu = [p[1] for p in pairs]
             labels = sorted({r["label"] for r in good})
             if len(labels) > 1:
                 comp.update(decision="VOID", verdict="VOID", why="in-run runs with different scene labels %s" % labels)
@@ -1490,11 +1553,15 @@ def judge(plan, runs, a):
             comp.update(d, label=lab, unit="blocks",
                         provenance={"base": _prov(base, good, lab, len(bu), min(covs) if covs else None, unit, src),
                                     "cand": _prov(c, good, lab, len(cu), min(covs) if covs else None, unit, src)})
+            if pairs:                                 # each block against the mean of the base at its sides: heat drifts slowly, so it falls out
+                pct = sorted(100.0 * (x / b - 1.0) for b, x in pairs if b)
+                if pct:
+                    comp["beside_base"] = {"n": len(pct), "median_pct": round(D.median(pct), 3), "low_pct": round(pct[0], 3), "high_pct": round(pct[-1], 3)}
             if not good:
-                comp["why"] = "no valid in-run: " + "; ".join(r2 for r in runs for r2 in r["reasons"])
+                comp["why"] = "no valid in-run: " + "; ".join([r2 for r in runs for r2 in r["reasons"]] + [r["void_arms"][c["label"]] for r in runs if c["label"] in r.get("void_arms", {})])
             if work and good:
-                wb, wc = ([b.get("work") for r in good for b in r.get("blocks", []) if b["arm"] == side and b["value"] is not None]
-                          for side in ("base", "cand"))
+                wb = [b.get("work") for r in good for b in near_base(r.get("blocks", []), c["label"] if many else None)]
+                wc = [b.get("work") for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None and (not many or b["label"] == c["label"])]
                 comp["work"], refusal = guard_work(c["label"], lab, wb, wc)
                 if refusal:
                     for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi"):
@@ -1656,6 +1723,20 @@ def judge_again(out, adapter):
     return v
 
 
+def measured_again(run, adapter):
+    """The run's metric read once more from its log, when the adapter asks for another field than the one it was judged by: the windows stay."""
+    field = adapter["metric"]["field"]
+    if run.get("metric_field", field) == field or not run.get("log") or not os.path.isfile(run["log"]) or run.get("world_t") is None:
+        return run
+    t, run = parse_log_file(run["log"], adapter), dict(run, metric_field=field)
+    again = lambda m: dict(m, **window_metric(t.samples, m["window"][0], m["window"][1], field, all_samples=t.samples))
+    if run.get("blocks"):
+        run["blocks"] = [again(b) for b in run["blocks"]]
+    if (run.get("metric") or {}).get("window"):
+        run["metric"] = again(run["metric"])
+    return run
+
+
 def rejudge(out, adapter):
     plan = json.load(open(os.path.join(out, "plan.json")))
     runs = []
@@ -1663,7 +1744,7 @@ def rejudge(out, adapter):
     for d in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
         p = os.path.join(rd, d, "run.json")
         if os.path.isfile(p):
-            runs.append(json.load(open(p)))
+            runs.append(measured_again(json.load(open(p)), adapter))
     v = judge(plan, runs, adapter)
     v["experiment"]["out"] = os.path.abspath(out)
     return v
