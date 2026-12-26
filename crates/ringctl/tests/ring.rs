@@ -128,3 +128,29 @@ fn idle_cost() {
     println!("pending: {one:.2} ns; frame() with an empty ring: {:.2} ns", t.elapsed().as_secs_f64() * 1e9 / f64::from(n));
     assert_eq!(seen, 0);
 }
+
+/// The tool itself: `list` is answered inside a walk as on the command line.
+#[test]
+fn list_inside_a_walk() {
+    let p = dir("walklist");
+    let s = Server::create(&p, table()).unwrap();
+    let file = p.with_file_name("walk.txt");
+    std::fs::write(&file, "list\nwait seconds 0\nlist  # again\n").unwrap();
+    let run = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_ringctl")).arg("-r").arg(&p).args(args).output().unwrap();
+    let out = run(&["walk", file.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(text.matches("fog\tint\t0..3\t").count(), 2, "{text}");
+    assert!(text.contains("3\tlist\t{\"status\":\"taken\"}"), "{text}");
+    // A command nobody has is still refused, and ends the walk.
+    std::fs::write(&file, "listing\nlist\n").unwrap();
+    let t = std::thread::spawn(move || {
+        for f in 1..400 {
+            serve(&s, f);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let out = run(&["walk", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
+    t.join().unwrap();
+}

@@ -1,6 +1,6 @@
 //! ringctl [-r RING|RUNDIR] [-t SECONDS] list | walk FILE | <command words>
 //! The ring also from MPK_RINGCTL_RING; a folder means its ctl.ring. Exit 0 taken, 1 refused, 2 no answer.
-//! walk: a line of the file is a command, or `wait frames N`, or `wait seconds S`; `#` comments. The first line not taken ends it.
+//! walk: a line of the file is a command, `list`, or `wait frames N`, or `wait seconds S`; `#` comments. The first line not taken ends it.
 
 use ringctl::{Client, Outcome};
 use std::path::PathBuf;
@@ -38,7 +38,16 @@ fn walk(c: &Client, text: &str, limit: Duration) -> u8 {
     println!("step\tcommand\tanswer");
     for (i, line) in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).enumerate() {
         let w: Vec<&str> = line.split_whitespace().collect();
-        let o = if w[0] == "wait" { wait(c, &w[1..], limit) } else { c.send(line, limit) };
+        // `list` is the tool's own, as on the command line: the program knows no such command.
+        let o = match w[0] {
+            "wait" => wait(c, &w[1..], limit),
+            "list" if w.len() == 1 && c.alive() => {
+                print!("{}", c.table());
+                Outcome::Taken("{\"status\":\"taken\"}".into())
+            }
+            "list" if w.len() == 1 => Outcome::NoAnswer("the program is gone".into()),
+            _ => c.send(line, limit),
+        };
         println!("{}\t{line}\t{}", i + 1, o.line());
         if o.code() != 0 {
             return o.code();
