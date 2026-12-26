@@ -1704,7 +1704,7 @@ def judge_again(out, adapter):
             continue
         with open(p) as f:
             old = json.load(f)
-        new, note = measured_again(old, adapter), ""
+        new, note = dict(measured_again(old, adapter)), ""
         if not old.get("log") or not os.path.isfile(old["log"]):
             note = "its log is gone: the first judgement stands"
         elif old.get("world_t") is None:
