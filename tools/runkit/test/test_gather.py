@@ -46,6 +46,11 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.go(job("x", 0), 100, recs, "late", [], 260)[0], "", "between two slots the others get their turn")
         self.assertEqual(self.go(job("x", 0), 300, recs, "late", [], 260)[0], "wait")
 
+    def test_an_open_slot_whose_jobs_do_not_come(self):
+        a, b = job("a", 100, 200, finished_at=220), job("b", 190)
+        go = lambda t: self.go(job("x", 0), 300, [a, b], "b", [], t)[0]
+        self.assertEqual([go(230), go(1400), go(1421)], ["wait", "wait", ""])
+
     def test_priority_and_one_without_room(self):
         a, b = job("a", 100), job("b", 110, priority=5)
         self.assertEqual(self.go(b, 20, [a, b], "a b", [], 120)[0], "go")
@@ -105,6 +110,14 @@ class Live(unittest.TestCase):
             self.assertTrue(r.stdout.startswith("{"), r.stdout + r.stderr)
             return json.loads(r.stdout.splitlines()[0])["id"]
         rec = lambda i: json.load(open(os.path.join(d, "home", "jobs", i + ".json")))
+        # a timing job that waits under an older runkit: alive, first in line, and it never takes a turn here
+        old = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "runkit"])
+        self.addCleanup(old.wait), self.addCleanup(old.kill)
+        os.makedirs(os.path.join(d, "home", "jobs"))
+        t0 = time.time()
+        with open(os.path.join(d, "home", "jobs", "0-old.json"), "w") as f:
+            json.dump({"id": "0-old", "class": "timing", "fit": True, "state": "queued", "queued_at": t0 - 500, "heartbeat": t0 + 90, "waiter": old.pid, "cap_s": 20, "cmd": ["x"], "cwd": d, "kind": "old", "exclusive": True,
+                       "drain_max": 60, "aside": {"since": t0, "ids": []}, "name": "", "started_at": None}, f)
         first = start("auto", "before", 20, "--timeout", "38")
         t = [start("timing", "t%d" % i, 1, "--timeout", "20", "--drain-max", "1") for i in range(3)]
         x = start("auto", "unknown", 1)                                    # no known duration: it waits for the slot to be over

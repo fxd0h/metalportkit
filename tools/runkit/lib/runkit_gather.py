@@ -16,6 +16,11 @@ def asked(r):
     return r.get("asked_at") or r["queued_at"]
 
 
+def known(r):
+    """Does this record come from a runkit that knows slots? A job that waits under an older one never takes its turn here, and must hold nobody."""
+    return bool(r.get("asked_at"))
+
+
 def order(r):
     return (-(r.get("priority") or 0), asked(r), r["id"])
 
@@ -60,6 +65,9 @@ def decide(job, expect_s, records, waiting, others, t, gather_s, patience_s, clo
         return "wait", "first of %d in the quiet slot, which begins by %s or as soon as nothing runs; now %s" % (len(q), clock(due), ", ".join(ids[:4])), ids, due
     if (job.get("priority") or 0) > max(r.get("priority") or 0 for r in q):
         return "", "", [], None
+    seen = max([r.get("finished_at") or r.get("started_at") or 0 for r in s["members"]])
+    if s["begun"] and t > max(seen, s["begun"]) + patience_s > seen:
+        return "", "", [], None                        # open, and none of its jobs came for so long: it must not hold the machine for ever
     if s["begun"]:
         return "wait", "%s is open: nothing else starts before it is done" % head, [q[0]["id"]], None
     if t > due + patience_s > due:

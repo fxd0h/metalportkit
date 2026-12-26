@@ -566,7 +566,7 @@ class Admission(object):
             r = j.d if r["id"] == j["id"] else r
             if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
                 others.append((r, known_left(r, t)))
-            if t - r["queued_at"] > 6 * 3600 or not is_short(r) or r.get("mark_wait"):
+            if t - r["queued_at"] > 6 * 3600 or not runkit_gather.known(r) or not is_short(r) or r.get("mark_wait"):
                 continue
             if r["state"] == "queued" and r["id"] != j["id"] and (now() - (r.get("heartbeat") or 0) > fresh or classify(r, reap=False)[0] != "queued"):
                 continue                # its waiter is gone: it holds nobody
