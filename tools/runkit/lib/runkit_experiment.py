@@ -551,7 +551,21 @@ def guard_effects(registry, pairs, tail, world, until):
     out = []
     for n, spec in pairs:
         v, ok, how = R.eval_effect(spec, s, lines)
-        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how})
+        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how, "shows": "arrived" if R.arrived_only(n, spec) else "acted"})
+    return out
+
+
+def switches_on(registry, env, tail, world):
+    """What every switch that is on in this run showed of itself, also those on by default that no arm sets: {acted, arrived, zero, blind: [names]}.
+    zero = it has a counter and the counter stood still all run; blind = nothing in the registry could show it."""
+    out = {"acted": [], "arrived": [], "zero": [], "blind": []}
+    for n in sorted(registry.by_name):
+        s = registry.get(n)
+        if not s.on(env):
+            continue
+        got = guard_effects(registry, [(n, e) for e in s.effects], tail, world, 1e18)
+        ok = {e["shows"] for e in got if e["ok"]}
+        out["blind" if not got else "acted" if "acted" in ok else "arrived" if ok else "zero"].append(n)
     return out
 
 
@@ -1078,6 +1092,13 @@ class Engine:
         res = self._judge_run(res, tail, mode, env, flips, cand_env)
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
+        if tail is not None and res.get("world_t") is not None:
+            res["switches_on"] = on = switches_on(self.registry, env, tail, res["world_t"])
+            self.log("SWITCHES on in run %d: acted=%d arrived_only=%d zero=%d blind=%d%s" % (idx, *(len(on[k]) for k in ("acted", "arrived", "zero", "blind")), "; ON AND NEVER ACTED: " + " ".join(on["zero"]) if on["zero"] else ""))
+            import runkit_proofs
+            for n in runkit_proofs.made_up(self.a):
+                if n in on["acted"] + on["arrived"] and n in arm["env"]:
+                    self.log("PROOF of %s is made up, and this run shows it for real: runkit-experiment prove %s --good %s --adapter %s" % (n, run_dir, n, self.a.get("_path")))
         self._picture_guard(res, ctx)
         if a.get("alike") and tail is not None and res.get("world_t") is not None:
             t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
@@ -1397,6 +1418,12 @@ def judge(plan, runs, a):
     comps, unknowns, guards = [], [], []
     work = a.get("work")
     runs = drop_unlike(runs, a.get("alike"), base["label"])
+    for arm in plan["arms"]:
+        mine = [r["switches_on"] for r in runs if r["arm"] == arm["label"] and r.get("switches_on")]
+        for k, text in (("zero", "ON AND NEVER ACTED (its counter stood at 0 in every run)"), ("arrived", "arrived only: the log shows the setting, nothing shows that it acted")):
+            names = [n for n in (mine[0][k] if mine else []) if all(n in m[k] for m in mine) and (k == "zero" or n in arm["env"])]
+            if names:
+                guards.append("WARN %s: %s: %s" % (arm["label"], " ".join(names), text))
     held = {}
     for r in runs:
         for x in (r.get("quiet") or {}).get("held_up_by") or []:
@@ -1541,7 +1568,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike") + (("machine",) if r.get("machine") else ())} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + (("machine",) if r.get("machine") else ())} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards

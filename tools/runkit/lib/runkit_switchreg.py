@@ -268,6 +268,12 @@ def dedupe(xs):
     return out
 
 
+def arrived_only(name, spec):
+    """Does this effect only read the setting back ("... NAME=1")? Then it proves that the value arrived, never that the switch acted."""
+    kind, _, rest = spec.partition(":")
+    return kind == "log" and re.search(r"(?<![A-Za-z0-9_])%s\\?=" % re.escape(name), rest) is not None
+
+
 def parse_effect(spec):
     """'stat:F>N' / 'delta:F>N' / 'log:REGEX' -> (kind, field_or_regex, threshold)."""
     kind, _, rest = spec.partition(":")

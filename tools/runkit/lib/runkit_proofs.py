@@ -60,8 +60,33 @@ def refusals(a, registry, guard, tail, world):
         return ["%d GPU error(s), first: %s" % (n, first) if n else ""]
     if world is None:
         return ["the ready event never came: no effect can be read"] * len(registry.get(name).effects)
-    return ["" if e["ok"] else "effect %s is 0 (%s)" % (e["effect"], e["how"]) for e in
-            E.guard_effects(registry, [(name, x) for x in registry.get(name).effects], tail, world, world + float(a["effect_deadline_s"]))]
+    until = world + float(a["effect_deadline_s"])
+    return ["" if e["ok"] else "effect %s is 0 (%s%s)" % (e["effect"], e["how"], elsewhere(e["effect"], tail, world, until)) for e in
+            E.guard_effects(registry, [(name, x) for x in registry.get(name).effects], tail, world, until)]
+
+
+def elsewhere(spec, tail, world, until):
+    """Where the effect is, when it is in the log and not between the ready event and the deadline."""
+    one = lambda lines, samples: E.R.eval_effect(spec, samples, [l for _, _, l in lines])[1]
+    late = next((x[1] for i, x in enumerate(tail.lines) if x[1] is not None and x[1] > until and spec.startswith("log:") and one([x], [])), None)
+    if late is None and not spec.startswith("log:"):
+        late = next((s["t"] for i, s in enumerate(tail.samples) if s["t"] > until and one([], [x for x in tail.samples if world <= x["t"] <= s["t"]])), None)
+    if late is not None:
+        return "; it IS there, but %.0f s after the ready event, and the deadline is %.0f s: too late, not missing" % (late - world, until - world)
+    if spec.startswith("log:") and any(x[1] is not None and x[1] < world and one([x], []) for x in tail.lines):
+        return "; it is there only BEFORE the ready event"
+    return ""
+
+
+MADE = "MADE UP: "
+
+
+def made_up(a):
+    """The switches whose good proof is a made-up line and nothing else."""
+    if not a.get("proofs") or not os.path.isfile(a["proofs"]):
+        return []
+    rows = [r for r in read(a["proofs"]) if r["guard"].startswith("effect:") and r["kind"] == "good"]
+    return sorted({r["guard"][7:] for r in rows if r["note"].startswith(MADE)} - {r["guard"][7:] for r in rows if not r["note"].startswith(MADE)})
 
 
 def check(a, registry, switches):
@@ -106,11 +131,13 @@ def check(a, registry, switches):
         if n["bad"] and refused and not all(refused) and any(refused):
             e = registry.get(g.partition(":")[2]).effects
             why.append("no bad log for %s" % ", ".join(str(x) for x, r in zip(e, refused) if not r))
-        out.append({"guard": g, "ok": not why, "why": "; ".join(why), "good": n["good"], "bad": n["bad"]})
+        s = g.partition(":")[2]
+        out.append({"guard": g, "ok": not why, "why": "; ".join(why), "good": n["good"], "bad": n["bad"], "made_up": sum(r["note"].startswith(MADE) for r in mine),
+                    "arrived_only": g.startswith("effect:") and all(E.R.arrived_only(s, e) for e in registry.get(s).effects)})
     return out
 
 
-def add(a, registry, run, kind, guard, note=""):
+def add(a, registry, run, kind, guard, note="", made=None, after=None):
     """Take a finished run (its folder, or a log) as a proof: the log is copied beside the proofs file and a row is written. -> (row, guards)"""
     path = a.get("proofs")
     if not path:
@@ -132,13 +159,34 @@ def add(a, registry, run, kind, guard, note=""):
     if len(guards) != 1 and guard != "all" or not guards:
         raise E.EngineError("no guard %r; there are: %s" % (guard, ", ".join(known) or "none"), 2)
     rows = read(path) if os.path.isfile(path) else []
-    digest = sha(log)
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
+    if made is not None:                                # a line nobody has seen yet, put into a copy of a real log
+        if not after or guard == "all":
+            raise E.EngineError("--made LINE needs --after REGEX (the line it is put behind) and one guard", 2)
+        with open(log, errors="replace") as f:
+            lines = f.read().split("\n")
+        at = next((i for i, l in enumerate(lines) if re.search(after, E.ANSI.sub("", l))), None)
+        if at is None:
+            raise E.EngineError("--after %s matches no line of %s" % (after, log), 3)
+        lines.insert(at + 1, made)
+        log = os.path.join(d, "made-%s.part" % hashlib.sha256("\n".join(lines).encode()).hexdigest()[:8])
+        with open(log, "w") as f:
+            f.write("\n".join(lines))
+        note = MADE + repr(made)[:120] + (" " + note if note else "")
+    digest = sha(log)
     name = next((r["log"] for r in rows if r["sha256"] == digest), None)
     if name is None:
         name = "%s-%s.log" % (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(run.rstrip("/")).rsplit(".log", 1)[0]), digest[:8])
         shutil.copyfile(log, os.path.join(d, name))
+    if made is not None:
+        os.remove(log)
+    else:                                               # a real log takes the place of a made-up one
+        gone = [r for r in rows if r["guard"] in guards and r["kind"] == kind and r["note"].startswith(MADE)]
+        if gone:
+            rows = [r for r in rows if r not in gone]
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(MAGIC + "\n" + "\t".join(HEADER) + "\n" + "".join("\t".join(r[k] for k in HEADER) + "\n" for r in rows))
     new = [g for g in guards if not any(r["guard"] == g and r["kind"] == kind and r["sha256"] == digest for r in rows)]
     fresh = not os.path.isfile(path)
     with open(path, "a", encoding="utf-8") as f:

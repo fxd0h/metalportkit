@@ -1022,7 +1022,7 @@ class Rehearse(unittest.TestCase):
         write(os.path.join(d, "launch.sh"), LAUNCH % (top, trap, helper))
         write(os.path.join(d, "settings"), "mine\n")
         o = dict(launch=["bash", "{adapter_dir}/launch.sh", d, sys.executable, FAKE, "run"], log="{app_run_dir}/app.log", app_run_dir_regex=r"^FOLDER (\S+)",
-                 put_back={"paths": [os.path.join(d, "settings")]}, control=None, max_run_s=20, world_timeout_s=1.5,
+                 put_back={"paths": [os.path.join(d, "settings")]}, control=None, max_run_s=40, world_timeout_s=15,
                  effect_deadline_s=1.0, window={"end_s": 5.0})                # room for a slow machine: nothing here is about time
         o.update(over)
         adapter(d, **o)
@@ -1066,7 +1066,7 @@ class Rehearse(unittest.TestCase):
         j, s = self.go(self.world("field", metric={"field": "frame_msec"}), "--seconds", "0.3")
         self.assertIn("field frame_msec", j["missing"])
         self.assertIn("frame_ms", s["field frame_msec"]["what"])
-        j, s = self.go(self.world("ready", world_ready="stat:tris>99000000"))
+        j, s = self.go(self.world("ready", world_ready="stat:tris>99000000", world_timeout_s=1.5))
         self.assertIn("world ready", j["missing"])
         self.assertIn("tris went from 0 to", s["world ready"]["what"])
         j, s = self.go(self.world("cond", require=[{"name": "size", "log": "drawn at 640x360"}]), "--seconds", "0.3")
@@ -1329,6 +1329,35 @@ class Proofs(unittest.TestCase):
         self.assertIn("REFUSES the good log still.log", got["effect:APP_LANES"]["why"])
         self.assertEqual(set(self.judged(p)), {"gpu_errors"}, "a switch no arm sets needs none")
         self.assertTrue(all(x["ok"] for x in self.judged(adapter(os.path.join(TEST, "proofs-sound"), gpu_errors={"log": "gpu error"}), ["APP_LANES", "APP_INERT", "APP_TURBO"]).values()))
+
+    def test_late_is_not_missing(self):
+        late = made_up(False).replace("world=0", "world=1").replace("stats t=5.00", "pool: lanes=4\nstats t=5.00")
+        d, p = self.adapter("late", [], [("effect:APP_LANES", "good", "late"), ("effect:APP_LANES", "bad", "none")], extra={"late": late, "none": made_up(False)})
+        why = self.judged(p, ["APP_LANES"])["effect:APP_LANES"]["why"]
+        self.assertIn("it IS there, but 5 s after the ready event", why)
+        self.assertNotIn("IS there", PR.refusals(E.load_adapter(p), R.load(E.load_adapter(p)["registry"]), "effect:APP_LANES", *(lambda t: (t, 0.3))(E.parse_log_file(os.path.join(d, "proofs", "none.log"), E.load_adapter(p))))[0])
+
+    def test_a_made_up_line_is_said_and_gives_way_to_a_real_log(self):
+        d, p = self.adapter("made", [], [("effect:APP_LANES", "bad", "none")], extra={"none": made_up(False)})
+        cli = lambda *a: subprocess.run([sys.executable, BIN, "prove"] + list(a) + ["--adapter", p], capture_output=True, text=True, timeout=60)
+        base = write(os.path.join(d, "base.log"), made_up(False).replace("pool: lanes=0\n", ""))       # the switch says nothing yet
+        self.assertEqual(cli(base, "--good", "APP_LANES", "--made", "pool: lanes=4", "--after", "no such line").returncode, 3)
+        r = cli(base, "--good", "APP_LANES", "--made", "pool: lanes=4", "--after", r"stats t=0\.40")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("1 MADE UP", r.stdout)
+        self.assertEqual(PR.made_up(E.load_adapter(p)), ["APP_LANES"])
+        r = cli(write(os.path.join(d, "real.log"), made_up(True)), "--good", "APP_LANES")
+        self.assertEqual((r.returncode, "MADE UP" in r.stdout, PR.made_up(E.load_adapter(p))), (0, False, []))
+
+    def test_an_effect_that_reads_the_setting_back(self):
+        self.assertTrue(R.arrived_only("APP_X", r"log:settings .*APP_X=([0-9]+)"))
+        self.assertFalse(R.arrived_only("APP_X", r"log:APP_X: ([0-9]+) places") or R.arrived_only("APP_X", r"log:MY_APP_X=([0-9]+)") or R.arrived_only("APP_X", "stat:x_hits"))
+        t = E.Tail("-", {"samples": {"regex": r"stats t=([0-9.]+) (.*)$", "kv": E.DEFAULTS["samples"]["kv"]}})
+        for l in ("settings APP_X=1\n" + made_up(False)).splitlines():
+            t.add(l, 0.0)
+        reg = lambda n, d, e: "%s\t%s\t0\tno\tno\t%s\t-\t-\t-\t-\t-\tLIVE\ttest\t\n" % (n, d, e)
+        f = write(os.path.join(TEST, "arrived.tsv"), REGISTRY.split("APP_FAST")[0] + reg("APP_X", 0, "log:settings .*APP_X=([0-9]+)") + reg("APP_DEFAULT_ON", 1, "stat:turbo_hits") + reg("APP_BLIND", 1, "-") + reg("APP_OFF", 0, "stat:turbo_hits"))
+        self.assertEqual(E.switches_on(R.load(f), {"APP_X": "1"}, t, 0.3), {"acted": [], "arrived": ["APP_X"], "zero": ["APP_DEFAULT_ON"], "blind": ["APP_BLIND"]})
 
     def test_the_window_as_a_place(self):
         a = {"window": {"start_s": 1.0, "end_s": 2.0}, "world_ready": "stat:world>0", "samples": {"regex": r"stats t=([0-9.]+) (.*)$", "kv": E.DEFAULTS["samples"]["kv"]}}

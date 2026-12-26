@@ -49,6 +49,9 @@
   read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
 - The quiet gate of `runkit-experiment` and `runkit-app` says who held a measurement up: `HELD UP for 240 s by cargo in /work/engine: 3.1 cores for 200 s`, by program and
   the repository it works in. `run.json` keeps it (`quiet.held_up_by`), and the verdict sums it up. This needs `runkit-machine`.
+- `runkit-experiment prove --made LINE --after REGEX`: a stand-in proof for an effect no real run has shown yet, marked MADE UP until a real log replaces it. An effect that comes after
+  the deadline is told from one that is missing. An effect that only reads the setting back counts as "arrived only", in `check` and in the verdict.
+- Every run of `runkit-experiment` says which switches that are on, also by default, acted, only arrived, never acted, or have nothing that could show it.
 - `require`: `"where": "started"` or `"window"` says where in the log a condition must hold.
 - `runkit-experiment judge --again DIR`: a series whose guards were wrong and whose data is sound is judged from its logs with the mended adapter. Both verdicts are kept.
 - **One command installs everything on a clean Mac:** `curl ... install.sh | sh` needs no Homebrew, Rust or git. A release carries prebuilt commands (macOS arm64, Linux x86_64), taken only when

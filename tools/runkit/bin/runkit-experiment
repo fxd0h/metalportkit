@@ -32,6 +32,9 @@
       take a finished run as a proof of a guard: a log that `require` NAME, the effect of the switch NAME or gpu_errors must let through
       (--good) or refuse (--bad). Copies the log beside the adapter's "proofs" file, writes the row, judges it. Every guard needs both
       kinds; without them, or when it judges one wrong, `run` starts nothing (exit 78) and says which log and why. With no RUN: judge all proofs
+  runkit-experiment prove RUN_DIR|LOG --good NAME --made LINE --after REGEX --adapter A.json
+      for an effect nobody has seen in a real run yet: LINE goes into a copy of a real log, behind the first line that matches REGEX. The row says
+      MADE UP; the first run that shows the effect says so, and a real --good log takes its place
   runkit-experiment judge --again --adapter A.json DIR  a series whose guards were wrong and whose data is sound: judge it from its logs with the
       mended adapter. The first verdict stays (verdict-N.json), and each run says what it was and what it is
   runkit-experiment judge --adapter A.json DIR          recompute DIR/verdict.json from the run bundles
@@ -149,7 +152,7 @@ def main(a):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds", "--good", "--bad", "--note"), ("--quiet-log", "--all", "--json", "--full", "--again"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds", "--good", "--bad", "--note", "--made", "--after"), ("--quiet-log", "--all", "--json", "--full", "--again"))
     if cmd == "left":
         if len(rest) != 1:
             raise E.EngineError("left takes the --out directory of an experiment")
@@ -199,14 +202,15 @@ def main(a):
         if len(rest) > 1 or len(kinds) != (1 if rest else 0):
             raise E.EngineError("prove takes one run and --good NAME or --bad NAME; alone it judges all proofs")
         if rest:
-            log, guards = PR.add(ad, reg, os.path.abspath(rest[0]), kinds[0], o[kinds[0]], o.get("note", ""))
+            log, guards = PR.add(ad, reg, os.path.abspath(rest[0]), kinds[0], o[kinds[0]], o.get("note", ""), o.get("made"), o.get("after"))
             print("TAKEN %s as a %s log of %s" % (log, kinds[0], ", ".join(guards)))
         rows = PR.read(ad["proofs"]) if ad.get("proofs") and os.path.isfile(ad["proofs"]) else []
         got = PR.check(ad, reg, {r["guard"][7:] for r in rows if r["guard"].startswith("effect:")})
         if rest:
             got = [p for p in got if p["guard"] in guards]
         for p in got:
-            print("PROOF %s %s: %d good, %d bad%s" % ("ok " if p["ok"] else "RED", p["guard"], p["good"], p["bad"], "; " + p["why"] if p["why"] else ""))
+            print("PROOF %s %s: %d good, %d bad%s" % ("ok " if p["ok"] else "RED", p["guard"], p["good"], p["bad"], ("; " + p["why"] if p["why"] else "") + ("; %d MADE UP: replace it with the first real run" % p["made_up"] if p["made_up"] else "") +
+                                                                 ("; ARRIVED ONLY: it reads the setting back, it does not show that the switch acted" if p["arrived_only"] else "")))
         return V.finish("proofs", "PASS" if got and all(p["ok"] for p in got) else "FAIL" if got else "VOID", len(got))
     if cmd == "judge" and o.get("again"):
         if len(rest) != 1:
@@ -259,6 +263,9 @@ def main(a):
         for x in p["arms"]:
             for f in x["findings"]:
                 print("ARM-CHECK %s %s %s: %s" % (x["label"], f["kind"], f["switch"], f["why"]))
+        for x in eng.proofs():
+            if x["ok"] and (x["made_up"] or x["arrived_only"]):
+                print("PROOF weak %s: %s" % (x["guard"], "; ".join(t for t, y in (("its proof is made up", x["made_up"]), ("it shows only that the setting arrived, not that the switch acted", x["arrived_only"])) if y)))
         for x in unproven:
             print("PROOF RED %s: %s" % (x["guard"], x["why"]))
         for w in p["warnings"]:
