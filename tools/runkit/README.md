@@ -234,6 +234,10 @@ registry, a prefixed name in the launch environment missing from it, and an arm 
 and prints `HINT <adapter registry_hint>` naming what to edit; a touched switch with no effect counter gives a WARN line
 naming the code location that reads it (registry column `reader`, else `source`) and the registry file to update.
 
+A job that ends well after its test summaries said that 0 cases ran is **red** (`--cases REGEX` names the count line of
+your own runner; `cases=N` is in the result file). A job that has used under half of a booking of memory after 60 s
+(`[jobs] name_unused_s`), while others wait, says so once in its output.
+
 ### runkit-experiment
 
 Never hand-build an arm's env file and never copy an adapter: use `env`, `check`, the `prebake` hook and `extends`

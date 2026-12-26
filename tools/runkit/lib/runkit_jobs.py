@@ -197,6 +197,7 @@ def make_record(a):
         "fit": fit, "kind": a.get("kind") or a.get("name") or sched.kind_of(a["cmd"]), "need_mb": a.get("need_mb"),
         "force_need": bool(a.get("force_need")), "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
         "priority": a.get("priority") or 0, "relaunch_of": a.get("relaunch_of") or "",
+        "cases_re": a.get("cases_re") or "",
         "idle_min": a["idle_min"] if a.get("idle_min") is not None else conf("jobs", "idle_min", 20.0),
         "kill_idle": bool(a.get("kill_idle")),
         "output_visible": None, "output_at": None, "min_free_mb": a.get("min_free_mb") if a.get("min_free_mb") is not None
@@ -1190,6 +1191,36 @@ def output_signature(targets):
     return sig
 
 
+# ------------------------------------------------------------------ how many cases ran
+# A step that names no test or arm ends well and has run nothing: fourteen green results of one day. The test summaries say how many ran.
+CASE_LINES = (r"^Ran (\d+) tests? in ", r"^test result: \w+\. (\d+) passed; (\d+) failed", r"^=+ (?:(\d+) failed, )?(\d+) passed.* in [0-9.]+s",
+              r"^collected (\d+) items?\b", r"^=+ (no tests ran)\b")
+
+
+def cases_of(text, asked=""):
+    """The cases that ran, as the output's own summaries count them; None = it has no summary. asked: --cases REGEX, one group, the number."""
+    n = None
+    for rx in ([asked] if asked else CASE_LINES):
+        for m in re.finditer(rx, text, re.M):
+            n = (n or 0) + sum(int(x) for x in m.groups() if x and x.isdigit())
+    return 0 if asked and n is None else n
+
+
+def output_of(records, most=4 << 20):
+    """The end of the job's own output, from a Keep record [path, first byte, last byte or None]."""
+    if not records:
+        return None
+    path, start, end = records[0]
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            end = f.tell() if end is None else end
+            f.seek(max(start, end - most))
+            return f.read(end - f.tell()).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 # ------------------------------------------------------------------ the supervisor
 def gpu_restarts(job, outcome, exit_code, reason, ended):
     """Once per job that ran, after its timed part: did the GPU restart meanwhile? A job that runs alone to be measured
@@ -1232,6 +1263,8 @@ def write_json_kv(path, job):
             f.write("%s=%s\n" % (k if k != "rc" else "job_rc", "" if v is None else v))
         for x in job["beside"] or []:
             f.write("beside=%s\n" % x)
+        if job.d.get("cases") is not None:
+            f.write("cases=%d\n" % job["cases"])
         if "gpu_restarts" in job.d:
             n = job["gpu_restarts"]
             f.write("gpu_restarts=%s\ngpu_by=%s\n" % ("not known" if n is None else n, ",".join(job["gpu_by"])))
@@ -1325,6 +1358,7 @@ def _execute(job, foreground, pfx, adm, stop):
     outf = None
     if job["out"]:
         outf = open(job["out"], "ab", buffering=0)
+        out_start = os.fstat(outf.fileno()).st_size
         kw = dict(stdin=subprocess.DEVNULL, stdout=outf, stderr=subprocess.STDOUT)
         keep = None
     else:
@@ -1441,6 +1475,16 @@ def _execute(job, foreground, pfx, adm, stop):
     if s == 0 and hc:
         say(pfx, words)
         return finish(job, "red" if hc == health.EX_RED else "not-judged", hc, words, rc=s)
+    if s == 0:
+        text = output_of(keep.record(True) if keep else [[job["out"], out_start, None]])
+        n = None if text is None else cases_of(text, job["cases_re"])
+        if n is not None:
+            job.set(cases=n)
+        if n == 0:
+            why = ("0 cases ran%s: a step that runs nothing is red, not green. Check the name or filter it was given"
+                   % (" (no line matches --cases %r)" % job["cases_re"] if job["cases_re"] else ""))
+            say(pfx, "job %s %s" % (job["id"], why))
+            return finish(job, "red", health.EX_RED, why, rc=s)
     return finish(job, "ok" if s == 0 else "failed", s, "; ".join(x for x in (gone, words) if x), rc=s)
 
 
@@ -1561,7 +1605,7 @@ class Watch(object):
         self.meter = sched.Meter(pid, job["kind"], wired0)
         self.st = mem.settings()
         self.next_sample = self.next_guard = 0.0
-        self.low, self.low_since, self.told = 0, None, False
+        self.low, self.low_since, self.told, self.named = 0, None, False, False
         self.mach = sched.machine()
         self.flat, self.flat_at, self.settings = 0, time.time(), sched.settings()
         self.count, self.next_count, self.health = health.Counter(pid), 0.0, None
@@ -1600,9 +1644,25 @@ class Watch(object):
                     self.job.beat()
                 self.over()
                 self.give_back(t)
+                self.name_hoarder(t)
             if self.job["fit"]:
                 return self.guard(snap, t)
         return ""
+
+    def name_hoarder(self, t):
+        """One job that books nearly all the memory and uses little holds every other one: it is named once, early, to whoever
+        started it (one day 62 jobs stood 30 min behind such a one)."""
+        v, m = self.job["reserve"], self.meter
+        if self.named or not self.job["fit"] or not v or t - m.t0 < float(conf("jobs", "name_unused_s", 60.0)):
+            return
+        if v["mem"] < 2 * m.peak or v["mem"] - m.peak < 2048 * mem.MIB:
+            return
+        waiting = sum(1 for r in all_recs() if r.get("state") == "queued")
+        if not waiting:
+            return
+        self.named = True
+        say(self.pfx, "job %s booked %d MB and has used at most %d MB after %.0f s, while %d job(s) wait: say less for it (--need-mb %d), "
+            "or its `%s` profile is wrong" % (self.job["id"], v["mem"] // mem.MIB, m.peak // mem.MIB, t - m.t0, waiting, m.peak * 1.3 // mem.MIB, self.job["kind"]))
 
     def over(self):
         v = self.job["reserve"]
@@ -1758,7 +1818,7 @@ def parse_run_opts(argv, usage):
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
              "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
              "--after-mark": ("after_mark", str), "--after": ("after", str), "--after-ok": ("after_only_ok", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
-             "--run-dir": ("run_dir", str), "--power": ("power", str), "--from-mark": ("from_mark", str), "--tail": ("tail", int)}
+             "--run-dir": ("run_dir", str), "--power": ("power", str), "--cases": ("cases_re", str), "--from-mark": ("from_mark", str), "--tail": ("tail", int)}
     several = {"--cond": "cond", "--cond-file": "cond_file", "--path": "path"}
     while i < len(argv):
         x = argv[i]
@@ -1842,6 +1902,8 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    the declared number. A job that uses much less than it declared gives the rest back after 3 minutes
   --cores C        gpu/cpu/timing: cores it will use at most (say it for a build that gets -j C). The job finds its share in
                    MPK_RUNKIT_CORES and MPK_RUNKIT_MEM_MB
+  --cases REGEX    one group, the number of cases that ran (a test step): none found, or 0, and the job is red. Without it the usual
+                   summaries are read (unittest, cargo test, pytest); one that says 0 ran is red too
   --priority P     integer, default 0: when the machine frees up, the highest priority queued job starts first
   --slots N        non-exclusive: up to N jobs of this class run side by side; never beside an exclusive job
   --min-free-mb M  slot jobs wait until M MB are available (default 1024; exclusive jobs: off)
@@ -2288,7 +2350,7 @@ def cmd_relaunch(argv):
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
          "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"), "after_jobs": r.get("after_jobs"), "after_ok": r.get("after_ok"),
-         "force_need": r.get("force_need"), "health_rec": r.get("health")}
+         "force_need": r.get("force_need"), "health_rec": r.get("health"), "cases_re": r.get("cases_re")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0

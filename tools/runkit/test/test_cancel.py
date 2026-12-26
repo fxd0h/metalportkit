@@ -141,5 +141,51 @@ class Keeps(unittest.TestCase):
         self.assertIsNone(J.timing_report([run] + memory, 700), "they wait for another job")
 
 
+class NoCases(unittest.TestCase):
+    """Made from fourteen green results of one day that had run nothing: a wrapper had dropped the name they were given."""
+    setUp, tearDown, rk, start, rec = Cancel.setUp, Cancel.tearDown, Cancel.rk, Cancel.start, Cancel.rec
+
+    def done(self, cmd, *more):
+        j = self.start("check", cmd, *more)
+        self.rk("wait", "--job", j["id"], "--timeout", "60")
+        r = self.rec(j["id"])
+        return r["outcome"], r.get("cases"), r["reason"]
+
+    def test_zero_cases_is_red(self):
+        out, n, why = self.done("echo 'Ran 0 tests in 0.000s'; echo OK")
+        self.assertEqual((out, n), ("red", 0), why)
+        self.assertIn("0 cases ran", why)
+        self.assertEqual(self.done("echo 'test result: ok. 0 passed; 0 failed; 0 ignored'")[:2], ("red", 0))
+        self.assertEqual(self.done("echo 'test result: ok. 0 passed; 0 failed;'; echo 'test result: ok. 3 passed; 0 failed;'")[:2], ("ok", 3))
+        self.assertEqual(self.done("echo built")[:2], ("ok", None))
+        self.assertEqual(self.done("echo built", "--cases", "cases=([0-9]+)")[:2], ("red", 0))
+        self.assertEqual(self.done("echo cases=4", "--cases", "cases=([0-9]+)")[:2], ("ok", 4))
+
+
+class Hoarder(unittest.TestCase):
+    """One job booked nearly all the memory and used little; sixty jobs waited half an hour behind it."""
+
+    def test_named_once_with_the_figures(self):
+        import types, runkit_jobs as J
+        said, gib = [], 1 << 30
+        old = J.say, J.all_recs
+        J.say, J.all_recs = lambda pfx, s: said.append(s), lambda: [{"state": "queued"}, {"state": "queued"}]
+        try:
+            job = {"reserve": {"mem": 100 * gib}, "fit": True, "id": "j1", "kind": "bake"}
+            w = types.SimpleNamespace(job=job, meter=types.SimpleNamespace(peak=3 * gib, t0=0.0), named=False, pfx="")
+            J.Watch.name_hoarder(w, 30.0)
+            self.assertEqual(said, [], "too early to say")
+            J.Watch.name_hoarder(w, 61.0)
+            J.Watch.name_hoarder(w, 70.0)
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("booked 102400 MB and has used at most 3072 MB", said[0])
+            self.assertIn("2 job(s) wait", said[0])
+            w.named, w.meter.peak = False, 60 * gib
+            J.Watch.name_hoarder(w, 90.0)
+            self.assertEqual(len(said), 1, "it uses what it booked")
+        finally:
+            J.say, J.all_recs = old
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
