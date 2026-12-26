@@ -1397,6 +1397,14 @@ def judge(plan, runs, a):
     comps, unknowns, guards = [], [], []
     work = a.get("work")
     runs = drop_unlike(runs, a.get("alike"), base["label"])
+    held = {}
+    for r in runs:
+        for x in (r.get("quiet") or {}).get("held_up_by") or []:
+            k = (x["program"], x["folder"])
+            held[k] = held.get(k, 0.0) + x["seconds"]
+    if held:
+        guards.append("WARN the runs waited %.0f s in all for a quiet machine; among those over the limit: %s" % (sum((r.get("quiet") or {}).get("waited_s") or 0 for r in runs), "; ".join(
+            "%s%s %.0f s" % (k[0], " in " + k[1] if k[1] else "", s) for k, s in sorted(held.items(), key=lambda x: -x[1])[:4])))
     for r in runs:
         if r.get("unlike"):
             guards.append("run %s (%s) dropped, it ran in another state: %s" % (r["idx"], r["arm"], r["unlike"]))

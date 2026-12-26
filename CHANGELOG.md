@@ -45,6 +45,8 @@
 - **May break:** `runkit-experiment run` starts nothing (exit 78) until every guard of the adapter is proven: each `require` entry, `gpu_errors`, and each effect counter
   of a switch that an arm sets needs a log it must let through and one it must refuse (adapter key `proofs`, `runkit-experiment prove RUN --good|--bad NAME`). A condition had
   read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
+- The quiet gate of `runkit-experiment` and `runkit-app` says who held a measurement up: `HELD UP for 240 s by cargo in /work/engine: 3.1 cores for 200 s`, by program and
+  the repository it works in. `run.json` keeps it (`quiet.held_up_by`), and the verdict sums it up. This needs `runkit-machine`.
 - `require`: `"where": "started"` or `"window"` says where in the log a condition must hold.
 - `runkit-experiment judge --again DIR`: a series whose guards were wrong and whose data is sound is judged from its logs with the mended adapter. Both verdicts are kept.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once

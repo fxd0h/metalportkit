@@ -161,11 +161,59 @@ def state_line(s):
         " (%s)" % stuck if stuck else "")
 
 
-def named(why):
-    """The programs behind "gpu 46 > 10" or "cpu 300 > 200", "" when the recorder cannot tell."""
-    d, _ = runkit_machine.users()
-    key = "gpu" if why.startswith("gpu") else "cpu"
-    return runkit_machine.said(d[key + "_users"], key + "_pct") if d else ""
+def folder_of(pid):
+    """Where a process works: the git repository around its working directory, else that directory; "" for / or when it is not known."""
+    if not pid:
+        return ""
+    try:
+        if sys.platform == "darwin":
+            r = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fn", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, errors="replace", timeout=5)
+            d = next((l[1:] for l in r.stdout.splitlines() if l.startswith("n/")), "")
+        else:
+            d = os.readlink("/proc/%d/cwd" % int(pid))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+    up = d
+    while up not in ("", "/"):
+        if os.path.exists(os.path.join(up, ".git")):
+            return up
+        up = os.path.dirname(up)
+    return "" if d == "/" else d
+
+
+class HeldUp:
+    """Who keeps a measurement waiting: for each program and folder, for how long it was among those over the limit, and how much it took."""
+
+    def __init__(self):
+        self.t0, self.rows, self.folders = time.time(), {}, {}
+
+    def add(self, kind, users, seconds, top=4):
+        """One look: the programs on `kind` (cpu, gpu), and how long this look stands for."""
+        d = {}
+        for u in users:
+            pct = float(u.get(kind + "_pct") or 0)
+            if pct < 1:
+                continue
+            pid = u.get("pid")
+            if pid not in self.folders:
+                self.folders[pid] = folder_of(pid)
+            k = (kind, runkit_machine.called(u), self.folders[pid])
+            d[k] = d.get(k, 0.0) + pct
+        for k, pct in sorted(d.items(), key=lambda x: -x[1])[:top]:
+            r = self.rows.setdefault(k, [0.0, 0.0])
+            r[0] += seconds
+            r[1] += pct * seconds
+
+    def table(self):
+        return [{"on": k[0], "program": k[1], "folder": k[2], "seconds": round(v[0], 1), "mean_pct": round(v[1] / v[0], 1) if v[0] else 0.0}
+                for k, v in sorted(self.rows.items(), key=lambda x: -x[1][1])]
+
+    def line(self, n=4):
+        rows = self.table()
+        if not rows:
+            return ""
+        return "HELD UP for %.0f s by %s" % (time.time() - self.t0, "; ".join("%s%s: %s for %.0f s" % (
+            r["program"], " in " + r["folder"] if r["folder"] else "", "%.1f cores" % (r["mean_pct"] / 100) if r["on"] == "cpu" else "%.0f %% of the GPU" % r["mean_pct"], r["seconds"]) for r in rows[:n]))
 
 
 def quiet(q, exes=(), pid_files=(), log=lambda m: None):
@@ -174,10 +222,11 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
     if not q or not float(q.get("window_s") or 0):
         return {"checked": False}
     deadline = time.time() + float(q.get("max_wait_s", 600))
-    said = None
+    said, held, told = None, HeldUp(), time.time()
     while True:
+        look = time.time()
         before = machine_state()                        # outside the window: on a loaded machine it takes longer than one
-        samples, why, t0 = [], "", time.time()
+        samples, why, t0, d, kind = [], "", time.time(), None, ""
         while not samples or time.time() - t0 < float(q["window_s"]):     # a window with no sample proves nothing
             app = running(exes, pid_files) if (exes or pid_files) else []
             s = probe(q.get("probe_argv"))
@@ -191,7 +240,9 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
                 why = "cpu %s > %s" % (s.get("cpu"), q["cpu_max"])
             if why:
                 # the number says that the machine is not quiet, the name says what to close
-                who = named(why) if not app else ""
+                kind = why.split()[0]
+                d = runkit_machine.users()[0] if not app and kind in ("gpu", "cpu") else None
+                who = runkit_machine.said(d[kind + "_users"], kind + "_pct") if d else ""
                 why += " (%s)" % who if who else ""
                 break
             time.sleep(float(q.get("interval_s", 5)))
@@ -204,11 +255,20 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
             said = line
         if not why:
             log("QUIET ok %d samples over %ss" % (len(samples), q["window_s"]))
-            return {"checked": True, "samples": samples, "machine": state}
+            if held.rows:
+                log(held.line())
+            return {"checked": True, "samples": samples, "machine": state, "waited_s": round(look - held.t0, 1), "held_up_by": held.table()[:8]}
         log("QUIET not yet: %s" % why)
         if time.time() > deadline:
-            raise Busy("machine not quiet within %ss: %s" % (q.get("max_wait_s"), why))
+            if d:
+                held.add(kind, d[kind + "_users"], time.time() - look)
+            raise Busy("machine not quiet within %ss: %s%s" % (q.get("max_wait_s"), why, ". " + held.line() if held.rows else ""))
         time.sleep(float(q.get("interval_s", 5)))
+        if d:
+            held.add(kind, d[kind + "_users"], time.time() - look)
+        if held.rows and time.time() - told >= 60:
+            told = time.time()
+            log(held.line())
 
 
 # ---------------------------------------------------------------------------------------------- the lock

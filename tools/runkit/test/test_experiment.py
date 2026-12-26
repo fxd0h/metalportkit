@@ -1377,6 +1377,40 @@ class Proofs(unittest.TestCase):
         self.assertIn("AGAIN run 0 base: VOID -> VOID: the program exited", cli("judge", "--again", out).stdout)
 
 
+
+class HeldUp(unittest.TestCase):
+    """Two busy programs with one name in two folders keep the measurement waiting: the answer must say which one, not only `cpu 300 > 100`."""
+
+    def test_who_and_from_where(self):
+        d = os.path.join(TEST, "held")
+        repo, sub = os.path.join(d, "engine"), os.path.join(d, "engine", "src")
+        os.makedirs(sub)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        other = os.path.join(repo, "sub2")
+        os.makedirs(other)
+        subprocess.run(["git", "init", "-q", other], check=True)
+        a, b = subprocess.Popen(["sleep", "60"], cwd=sub), subprocess.Popen(["sleep", "60"], cwd=other)
+        rows = [{"pid": a.pid, "name": "cc", "owner": "", "cpu_pct": 250.0}, {"pid": b.pid, "name": "cc", "owner": "", "cpu_pct": 50.0}, {"pid": 1, "name": "tiny", "owner": "", "cpu_pct": 0.4}]
+        n = os.path.join(d, "n")
+        probe = write(os.path.join(d, "probe.sh"), 'echo x >> "%s"; [ $(wc -l < "%s") -gt 2 ] && echo "gpu=0 cpu=5" || echo "gpu=0 cpu=300"\n' % (n, n))
+        real, A.runkit_machine.users = A.runkit_machine.users, lambda w=1.0: ({"cpu_users": rows, "gpu_users": []}, "")
+        said = []
+        try:
+            q = {"window_s": 0.1, "interval_s": 0.3, "cpu_max": 100, "max_wait_s": 30, "probe_argv": ["bash", probe]}
+            r = A.quiet(q, log=said.append)
+            self.assertEqual([(x["program"], x["folder"], x["mean_pct"]) for x in r["held_up_by"]], [("cc", os.path.realpath(repo), 250.0), ("cc", os.path.realpath(other), 50.0)])
+            self.assertGreater(r["held_up_by"][0]["seconds"], 0.5)
+            self.assertGreaterEqual(r["waited_s"] + 0.1, r["held_up_by"][0]["seconds"])
+            self.assertTrue(any(l.startswith("HELD UP for") and "cc in %s: 2.5 cores" % os.path.realpath(repo) in l for l in said), said)
+            with self.assertRaises(A.Busy) as x:
+                A.quiet(dict(q, cpu_max=1, max_wait_s=0), log=said.append)
+            self.assertIn("engine: 2.5 cores", str(x.exception))
+            r = A.quiet(dict(q, cpu_max=100), log=said.append)
+            self.assertEqual((r["held_up_by"], len([l for l in said if l.startswith("HELD UP")])), ([], 1), "a quiet machine blames nobody")
+        finally:
+            A.runkit_machine.users = real
+            a.kill(), b.kill(), a.wait(), b.wait()
+
 if __name__ == "__main__":
     os.makedirs(TEST, exist_ok=True)
     unittest.main(verbosity=1)
