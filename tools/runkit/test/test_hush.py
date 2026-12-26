@@ -54,5 +54,18 @@ class Hush(unittest.TestCase):
         self.assertNotIn("T", stat(self.busy))
 
 
+class BeingBorn(unittest.TestCase):
+    """A command issued as the hush froze the session was lost and its caller hung for 37 minutes."""
+
+    def test_a_shell_just_born_is_not_held(self):
+        t = {1: {"ppid": 0, "uid": os.getuid(), "cpu": 0.0, "stat": "S", "name": "agent", "age": 900},
+             2: {"ppid": 1, "uid": os.getuid(), "cpu": 0.0, "stat": "S", "name": "bash", "age": 0},
+             3: {"ppid": 1, "uid": os.getuid(), "cpu": 0.0, "stat": "S", "name": "bash", "age": 30}}
+        self.assertEqual(U.to_hold(t, 1, [], me=999), [3])
+        t[2]["age"] = 2
+        self.assertEqual(U.to_hold(t, 1, [], me=999), [2, 3])
+        self.assertEqual([U.seconds(x) for x in ("00:01", "02:03", "1:00:00", "2-00:00:05")], [1, 123, 3600, 172805])
+
+
 if __name__ == "__main__":
     unittest.main()

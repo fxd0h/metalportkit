@@ -12,13 +12,28 @@ SHELLS = ("sh", "bash", "zsh", "dash")
 SPARE = ("claude", "node", "ssh", "sleep", "caffeinate", "tail", "sudo", "powermetrics", "runkit-machine-bin")
 
 
+# A shell held while it is being born never gives its command back: its caller waits for it for good (one was lost 37 min). Younger than
+# this, nothing is held; the next look takes it.
+BORN_S = 2
+
+
+def seconds(etime):
+    """ps's [[days-]hours:]minutes:seconds."""
+    days, _, rest = etime.rpartition("-")
+    n = 0
+    for x in rest.split(":"):
+        n = n * 60 + int(x)
+    return int(days or 0) * 86400 + n
+
+
 def table():
-    out = subprocess.run(["ps", "-Ao", "pid=,ppid=,uid=,pcpu=,stat=,comm="], stdout=subprocess.PIPE, universal_newlines=True, errors="replace").stdout
+    out = subprocess.run(["ps", "-Ao", "pid=,ppid=,uid=,pcpu=,stat=,etime=,comm="], stdout=subprocess.PIPE, universal_newlines=True, errors="replace").stdout
     t = {}
     for l in out.splitlines():
-        f = l.split(None, 5)
-        if len(f) == 6:
-            t[int(f[0])] = {"ppid": int(f[1]), "uid": int(f[2]), "cpu": float(f[3].replace(",", ".")), "stat": f[4], "name": os.path.basename(f[5]).lstrip("-")}
+        f = l.split(None, 6)
+        if len(f) == 7:
+            t[int(f[0])] = {"ppid": int(f[1]), "uid": int(f[2]), "cpu": float(f[3].replace(",", ".")), "stat": f[4], "age": seconds(f[5]),
+                            "name": os.path.basename(f[6]).lstrip("-")}
     return t
 
 
@@ -59,7 +74,7 @@ def to_hold(t, session, keep, over=5.0, spare=SPARE, me=None, also=()):
         safe |= above(t, k) | below(t, k) | {k}
     safe |= above(t, me or os.getpid())
     uid = os.getuid()
-    return sorted(p for p in ((below(t, session) | (set(also) & set(t))) - safe) if t[p]["uid"] == uid and t[p]["name"] not in spare and "T" not in t[p]["stat"] and "Z" not in t[p]["stat"]
+    return sorted(p for p in ((below(t, session) | (set(also) & set(t))) - safe) if t[p]["uid"] == uid and t[p]["name"] not in spare and "T" not in t[p]["stat"] and "Z" not in t[p]["stat"] and t[p].get("age", BORN_S) >= BORN_S
                   and (t[p]["name"] in SHELLS or t[p]["cpu"] > over))
 
 
