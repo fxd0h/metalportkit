@@ -78,3 +78,21 @@ def decide(base, cand, min_n=3, equiv_pct=1.0, resamples=2000, ci=0.95, seed=1):
                     "SAME": "the whole CI is inside +-%g %% of the base" % equiv_pct,
                     "INCONCLUSIVE": "the CI crosses 0 and leaves the +-%g %% band: more units needed" % equiv_pct}[d])
     return out
+
+
+def settling(points, t0, t1, tol_pct, bin_s=1.0):
+    """Seconds after a change at t0 until a block's value stays inside the noise of the block's end. points: [(t, value)].
+    The value is the median of each `bin_s`; the end is the second half of the block; the noise is how far that half strays from its own median, and at
+    least tol_pct of it. -> None when the block is too short to tell (under 4 bins with a value)."""
+    bins = {}
+    for t, v in points:
+        if t0 <= t < t1:
+            bins.setdefault(int((t - t0) / bin_s), []).append(v)
+    rows = [(k, median(v)) for k, v in sorted(bins.items())]
+    if len(rows) < 4:
+        return None
+    end = [v for _, v in rows[len(rows) // 2:]]
+    ref = median(end)
+    tol = max(max(abs(v - ref) for v in end), abs(ref) * tol_pct / 100.0)
+    out = [k for k, v in rows if abs(v - ref) > tol]
+    return (out[-1] + 1) * bin_s if out else 0.0

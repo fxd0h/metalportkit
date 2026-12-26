@@ -125,8 +125,13 @@ class Base(unittest.TestCase):
     def budget(self):
         self.plain()
         self.run_tool("write", P, "--budget", *self.results("today", "today"))
+        self.itself()
         for n, idea in self.IDEAS.items():
             self.run_tool("write", P, "--room", n, "--idea", idea)
+
+    def itself(self, code=0, says=(), frames=2, tag="self", **measures):
+        m = dict({"mean": 0.001, "ref_error": 0.001}, **measures)
+        return self.run_tool("judge", P, "--self", "--result", *self.results(tag, "today", frames=frames, measures=m), code=code, says=says)
 
     def hand(self, room, form, body=None):
         kernel = self.put("kernels/%s/rooms/%s/%s.metal" % (P, room, form), body or "%s %s" % (room, form))
@@ -296,6 +301,11 @@ class Write(Base):
         self.refused("write", P, "--budget", *self.results("row", "map-row"), says=["never a row of a map"])
         self.refused("write", P, "--budget", *self.results("today", "today", n=1), says=["'n' must be"])
         self.run_tool("write", P, "--budget", *self.results("today", "today"))
+        self.refused("write", P, "--room", "a", "--idea", self.IDEAS["a"], says=["judge is judged", "never run"])
+        self.itself(code=78, says=["refuses today's own program", "normal: mean"], tag="self-red", mean=0.5)
+        self.refused("write", P, "--room", "a", "--idea", self.IDEAS["a"], says=["it was red"])
+        self.itself(code=78, says=["'frames' must be"], tag="self-one", frames=1)
+        self.itself(says=["passes today's program against itself"])
         self.run_tool("write", P, "--room", "a", "--idea", self.IDEAS["a"])
         with open(self.k("rooms", "a", "brief.md")) as f:
             brief = f.read()
@@ -477,6 +487,7 @@ class Mends(Base):
         self.run_tool("write", P, "--budget", *today)
         self.refused("write", P, "--room", "one", "--idea", "share nothing between the threads at all", says=("owes",))
         self.run_tool("price", P, "--from", self.price_report())
+        self.itself()
         self.run_tool("write", P, "--room", "one", "--idea", "share nothing between the threads at all")
         self.assertTrue(os.path.isfile(self.path("outside", "one", "brief.md")))
 

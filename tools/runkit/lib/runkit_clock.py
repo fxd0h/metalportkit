@@ -122,7 +122,5 @@ def state(res):
         out = ["power state not recorded (%s)" % (m.get("unknown") or 'adapter key "machine"')]
     if res.get("screen"):
         out.append(" then ".join(runkit_screen.distinct(res["screen"])))
-    else:
-        out.append("screen not recorded")
     b = res.get("before")
     return ", ".join(out) + ("; in the 10 min before: " + ("; ".join(b[:3]) or "nothing of the queue") if b is not None else "")

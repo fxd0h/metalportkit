@@ -686,6 +686,34 @@ def results_today(k, reports):
     return results(k, reports, "today", True)
 
 
+def self_judge(k, reports):
+    """The judge is judged first: today's program against itself, frame to frame, in every recording. A judge that refuses it refuses every kernel too."""
+    k.require("write")
+    got = results(k, reports, "today", False)
+    lim, _ = limits(k, k.path("goal", "limits.json"))
+    for d in got.values():
+        number(d, "frames", d["file"], 2)
+    red = ["%s, %s: %s" % (n, t, "; ".join(o)) for n, d in sorted(got.items()) for t in FORMS for o in [over(d.get("measures"), lim[t])] if o]
+    k.s["self"] = {"goal": k.s["goal"]["id"], "record": record_id(k), "red": red, "files": {d["file"]: sha(d["file"]) for d in got.values()}}
+    k.note("judge", "today against itself: " + ("RED: " + "; ".join(red) if red else "green on %d recording(s)" % len(got)))
+    k.save()
+    if red:
+        raise Refused(["the judge refuses today's own program against itself: mend the judge or the limits (`goal`) before any room opens"] + red)
+    return ["the judge passes today's program against itself on %d recording(s); next: `write %s --room NAME --idea TEXT`" % (len(got), k.program)]
+
+
+def self_owed(k):
+    """Why the judge is not proven on today's program, or ""."""
+    s = k.s.get("self")
+    if not s:
+        return "it was never run"
+    if changed(s["files"]):
+        return "its reports changed or are gone"
+    if s["goal"] != k.s.get("goal", {}).get("id") or s["record"] != record_id(k):
+        return "the goal pages or the recordings changed since"
+    return "it was red" if s["red"] else ""
+
+
 def room(k, name, idea):
     k.require("write")
     if k.s["price"].get("owed"):
@@ -693,6 +721,8 @@ def room(k, name, idea):
     st = k.s.get("write")
     if not st or not st.get("budget") or st.get("plain") != k.s["plain"]["id"]:
         raise Refused("first the budget: `write %s --budget today.json ...` (after the last plain run)" % k.program)
+    if self_owed(k):
+        raise Refused("first the judge is judged (%s): `judge %s --self --result R...`, today's program against itself, frame to frame" % (self_owed(k), k.program))
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name) or name == "plain":
         raise Usage("room name: letters, digits, _ -; not 'plain'")
     if name in st["rooms"]:
@@ -1071,6 +1101,8 @@ def next_step(k, st, refused):
     if st == "write":
         if not w.get("budget") or w.get("plain") != k.s["plain"]["id"]:
             return "%s write %s --budget today.json..." % (c, h)
+        if self_owed(k):
+            return "%s judge %s --self --result R... (today's program against itself, before a room opens)" % (c, h)
         for n, r in w["rooms"].items():
             owed = [f for f in FORMS if f not in r.get("forms", {})]
             if owed and not r.get("breach"):

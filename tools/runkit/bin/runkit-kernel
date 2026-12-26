@@ -13,6 +13,8 @@
   plain PROGRAM --open | --kernel F --by WHO --session S.jsonl --result R.json...
                                                4: a slow kernel by another hand from the pages alone agrees on every recording
   write PROGRAM --budget today.json...         5: today's form timed on the recordings is the budget
+  judge PROGRAM --self --result R.json...      before a room: today's program against itself, frame to frame ("frames": 2 or more, kernel_sha
+                                               "today"), must pass every form's limits
   write PROGRAM --room NAME --idea TEXT        a closed room, its pages and brief
   write PROGRAM --room NAME --form fast|normal|high --kernel F --session S.jsonl
                                                the hand-in; a path opened outside the room voids it
@@ -43,7 +45,7 @@ def parser():
     ap.add_argument("program", nargs="?")
     for o in ("--config", "--from", "--set", "--scene", "--dir", "--replay", "--told", "--by", "--given", "--session", "--form", "--no-form", "--why", "--room", "--idea", "--verdict"):
         ap.add_argument(o)
-    for o in ("--made-up", "--init", "--open", "--json"):
+    for o in ("--made-up", "--init", "--open", "--json", "--self"):
         ap.add_argument(o, action="store_true")
     for o in ("--result", "--budget"):
         ap.add_argument(o, nargs="+", action="extend")
@@ -126,7 +128,10 @@ def run(a):
         else:
             out = K.room(k, *need(a, "room", "idea"))
     elif c == "judge":
-        if a.no_form:
+        if a.self:
+            need(a, "result")
+            out = K.self_judge(k, a.result)
+        elif a.no_form:
             out = K.waive(k, a.no_form, a.why)
         else:
             need(a, "room", "result")
