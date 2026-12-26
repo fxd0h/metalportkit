@@ -25,6 +25,8 @@
 - Hook `refuse-wide-search.py`: refuses `find` over `/`, a home or `/Volumes` as a whole and names your folders. A line in the rules had not been enough.
 - `runkit-experiment`, adapter key `gpu_alone` (on with `machine`): nothing is launched while another program uses the GPU (75), and a run that had one between launch
   and end is dropped. GPU tools count at any share, other programs above 5 %. Our own tools had held the GPU at two starts of the measured program.
+- `runkit doctor --scripts`: RK010 warns of a guard that asks for a program's name (`pgrep -x NAME`), not for what it does. Such a guard had put every compiler
+  to sleep while shaders were being prepared.
 - Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
 - **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
   begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and
