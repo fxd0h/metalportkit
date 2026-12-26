@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `runkit-passtimes compare --a LOG... --b LOG...`: two programs or two builds, ms a frame by program and by pass size, counts beside each other, the spread of
+  several logs an arm. `runkit-passtimes table LOG`: the tables a timer writes beside its log: what each row costs and waits for, the pairs that run beside each
+  other, the chains of small programs. Both REFUSE (exit 4) a log whose account does not close: lost rows, or more than 3 % of the GPU time in no row. A timer that
+  loses the stamps of a third of its rows still prints a table that looks whole.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
   compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
 - `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.
