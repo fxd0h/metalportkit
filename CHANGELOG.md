@@ -19,6 +19,8 @@
   field's numbers. A run whose log is gone is then void.
 - `runkit-experiment`, `metric` with `"by": "cycles"`: GPU ms times the clock (`"clock": "machine"` or `{"log": REGEX}`). A verdict in ms is refused when the GPU's clock differed by more than
   `clock_max_diff_pct` (3) between the arms. Every run says its power state and what the Mac did in the ten minutes before.
+- `machine`: the other programs' share of the CPU is never more than the machine was busy with besides the run (one core of slack). A row that named 936 % while
+  18 cores were 34 % busy had dropped good runs; the lines of the run now say that the row is false.
 - Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
 - **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
   begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and

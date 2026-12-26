@@ -1290,6 +1290,16 @@ class Series(unittest.TestCase):
         self.assertEqual(K.others_cpu(bad, 18), 200.0)
         self.assertIsNone(K.others_cpu(dict(bad, values={}), 18))
         self.assertEqual(K.others_cpu({"cpu_users": [row("other", 413.0), row("run", 700.0)], "values": {}}, 18), 413.0)
+        # a row that fits the machine but not its busy share is as false: 936 % named, 34 % of 18 cores busy of which the run is 397 %
+        def seen(busy, named, run=397.0):
+            return {"cpu_users": [row("other", named), row("run", run)], "values": {"cpu.busy_pct": {"mean": busy}}}
+        self.assertEqual(K.others_cpu(seen(34.46, 1023.0), 18), 223.3)
+        self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"others_cpu_pct": K.others_cpu(seen(34.46, 1023.0), 18)}), [])
+        self.assertIn("add up to 1023 % of a core but the machine was busy with only 223 %", K.false_count(seen(34.46, 1023.0), 18)[0])
+        # a load that was there stays one, and rows within a core of the share are taken as they are
+        self.assertEqual(K.others_cpu(seen(91.0, 1037.0, 790.0), 18), 848.0)
+        self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"others_cpu_pct": 848.0})[0][:29], "other programs used 848 % of ")
+        self.assertEqual((K.others_cpu(seen(29.7, 238.0, 379.0), 18), K.false_count(seen(29.7, 238.0, 379.0), 18)), (238.0, []))
         # a limit without a recording is not met: not known is not quiet
         self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"unknown": "not built"}), ["the load of other programs is not known (not built)"])
         self.assertEqual(E.crowded({}, {"unknown": "not built"}), [])

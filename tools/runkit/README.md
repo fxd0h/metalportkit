@@ -274,6 +274,7 @@ Verdict guards (off unless the adapter sets them):
   dropped, a run of the base too. `"per": FIELD` reads a running count of the log (`draws=([0-9]+)` so far) as growth per unit of a sample's field (frames).
 - `"machine": {"max_others_cpu_pct": 300, "max_others_gpu_pct": 15}` (100 = one core): a run beside which other programs took more than that in the
   metric window is dropped, with the busiest ones named. Without a recording the load is not known, and the run does not count either.
+  Others' CPU is at most what the machine was busy with besides the run (100 of slack): rows that add up to more are not believed, and the run says so.
 - `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
   must leave as it was. The content of the paths and the output of the commands are written down before the first run
   (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.

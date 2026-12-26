@@ -65,16 +65,37 @@ def stop(p):
 KEEP = ("run.instructions_g_s", "run.cycles_g_s", "run.ipc", "gpu.active_cycles_g_s", "gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
 
 
+SLACK_PCT = 100.0   # one core: how far the programs' rows may pass what the busy share leaves before they are not believed
+
+
+def room_cpu(r, cores):
+    """What the machine's busy share leaves to other programs after the run's own, 100 = one core; None when the share was not recorded."""
+    busy = (r.get("values", {}).get("cpu.busy_pct") or {}).get("mean")
+    if busy is None:
+        return None
+    return round(max(0.0, busy * cores - sum(u["cpu_pct_of_window"] for u in r.get("cpu_users", []) if u["role"] == "run")), 1)
+
+
 def others_cpu(r, cores):
-    """Other programs' part of the CPU, 100 = one core. A row that names more than the machine has is a fault of the accounting (what a program
-    did in all its life, counted when it ended): then the whole machine's busy share less the run's own stands for the sum."""
+    """Other programs' part of the CPU, 100 = one core: the sum of their rows. Others cannot have used more than the machine was busy with besides
+    the run, so rows that add up to more are a fault of the accounting (what a group of processes did in all its life, counted in one interval),
+    and the busy share less the run's own stands for the sum. Without that share, a row of more cores than the machine has makes it unknown."""
     users = r.get("cpu_users", [])
-    if any(u.get("cpu_pct", u["cpu_pct_of_window"]) > 100.0 * cores for u in users if u["role"] == "other"):
-        busy = (r.get("values", {}).get("cpu.busy_pct") or {}).get("mean")
-        if busy is None:
-            return None
-        return round(max(0.0, busy * cores - sum(u["cpu_pct_of_window"] for u in users if u["role"] == "run")), 1)
-    return round(sum(u["cpu_pct_of_window"] for u in users if u["role"] == "other"), 1)
+    named = round(sum(u["cpu_pct_of_window"] for u in users if u["role"] == "other"), 1)
+    room = room_cpu(r, cores)
+    if room is None:
+        return None if any(u.get("cpu_pct", u["cpu_pct_of_window"]) > 100.0 * cores for u in users if u["role"] == "other") else named
+    return room if named > room + SLACK_PCT else named
+
+
+def false_count(r, cores):
+    """The line that says the rows were not believed, or nothing."""
+    named = round(sum(u["cpu_pct_of_window"] for u in r.get("cpu_users", []) if u["role"] == "other"), 1)
+    got = others_cpu(r, cores)
+    if got is None or got == named:
+        return []
+    return ["the rows of other programs add up to %.0f %% of a core but the machine was busy with only %.0f %% besides the run: a row below "
+            "counts what was not done in this window" % (named, got)]
 
 
 def summary(path, start=None, end=None, own=(), cores=None):
@@ -92,7 +113,8 @@ def summary(path, start=None, end=None, own=(), cores=None):
     if not r:
         return {"unknown": (p.stderr.strip() or "no report")[:200]}
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
+    n = cores or os.cpu_count() or 1
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
-            "others_cpu_pct": others_cpu(r, cores or os.cpu_count() or 1),
+            "others_cpu_pct": others_cpu(r, n),
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
-            "lines": [l for l in r["lines"] if not l.startswith("the run itself")]}
+            "lines": false_count(r, n) + [l for l in r["lines"] if not l.startswith("the run itself")]}
