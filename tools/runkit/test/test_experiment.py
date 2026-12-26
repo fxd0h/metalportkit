@@ -972,7 +972,8 @@ class Rehearse(unittest.TestCase):
         write(os.path.join(d, "launch.sh"), LAUNCH % (top, trap, helper))
         write(os.path.join(d, "settings"), "mine\n")
         o = dict(launch=["bash", "{adapter_dir}/launch.sh", d, sys.executable, FAKE, "run"], log="{app_run_dir}/app.log", app_run_dir_regex=r"^FOLDER (\S+)",
-                 put_back={"paths": [os.path.join(d, "settings")]}, control=None, max_run_s=20, world_timeout_s=1.5)
+                 put_back={"paths": [os.path.join(d, "settings")]}, control=None, max_run_s=20, world_timeout_s=1.5,
+                 effect_deadline_s=1.0, window={"end_s": 5.0})                # room for a slow machine: nothing here is about time
         o.update(over)
         adapter(d, **o)
         arms(d, [("base", "-"), ("cand", "APP_LANES=4")])
@@ -986,7 +987,7 @@ class Rehearse(unittest.TestCase):
         return j, {s["step"]: s for s in j["steps"]}
 
     def test_a_sound_adapter_passes_and_says_what_it_did_not_see(self):
-        d = self.world("sound", require=[{"name": "stats", "log": "stats t="}], window={"end_s": 5.0})
+        d = self.world("sound", require=[{"name": "stats", "log": "stats t="}])
         j, s = self.go(d, "--seconds", "0.5")
         self.assertEqual((j["verdict"], j["missing"]), ("PASS", []), j)
         for x in ("launch", "run folder", "log", "samples", "field frame_ms", "world ready", "condition stats", "stop", "put back"):
