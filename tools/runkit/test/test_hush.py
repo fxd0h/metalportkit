@@ -35,6 +35,15 @@ class Hush(unittest.TestCase):
         self.assertIn("T", during[self.busy]); self.assertNotIn("T", during[self.run_]); self.assertNotIn("T", during[self.stranger.pid])
         time.sleep(0.2); self.assertNotIn("T", stat(self.busy))
 
+    def test_also_by_command_line(self):
+        # a busy process outside the session is held only when it is named; the measured run never, even when it is
+        t = U.table()
+        self.assertNotIn(self.stranger.pid, U.to_hold(t, self.s.pid, [self.run_]))
+        got = U.to_hold(t, self.s.pid, [self.run_], also=U.alike("while True: pass"))
+        self.assertIn(self.stranger.pid, got)
+        self.assertNotIn(self.run_, got)
+        self.assertEqual(U.alike(None), set())
+
     def test_a_killed_holder_leaves_nothing_held(self):
         h = subprocess.Popen([sys.executable, "-c", "import sys; sys.path.insert(0,%r); import runkit_hush as U; U.hush(%d,[%d],lambda: False,60,0.2)" % (os.path.join(H, "..", "lib"), self.s.pid, self.run_)])
         for _ in range(50):

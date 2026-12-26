@@ -43,14 +43,23 @@ def above(t, pid):
     return out
 
 
-def to_hold(t, session, keep, over=5.0, spare=SPARE, me=None):
+def alike(pattern):
+    """Processes of this user whose command line matches: work of the session that no longer hangs below it (a compiler started by a cache server)."""
+    if not pattern:
+        return set()
+    rx, uid = re.compile(pattern), os.getuid()
+    out = subprocess.run(["ps", "-Ao", "pid=,uid=,args="], stdout=subprocess.PIPE, universal_newlines=True, errors="replace").stdout
+    return {int(f[0]) for f in (l.split(None, 2) for l in out.splitlines()) if len(f) == 3 and int(f[1]) == uid and rx.search(f[2])}
+
+
+def to_hold(t, session, keep, over=5.0, spare=SPARE, me=None, also=()):
     """Which processes of the session are held: its shells (they start new work) and whatever uses more than `over` % of a core."""
     safe = {session}
     for k in keep:
         safe |= above(t, k) | below(t, k) | {k}
     safe |= above(t, me or os.getpid())
     uid = os.getuid()
-    return sorted(p for p in below(t, session) - safe if t[p]["uid"] == uid and t[p]["name"] not in spare and "T" not in t[p]["stat"] and "Z" not in t[p]["stat"]
+    return sorted(p for p in ((below(t, session) | (set(also) & set(t))) - safe) if t[p]["uid"] == uid and t[p]["name"] not in spare and "T" not in t[p]["stat"] and "Z" not in t[p]["stat"]
                   and (t[p]["name"] in SHELLS or t[p]["cpu"] > over))
 
 
@@ -62,7 +71,7 @@ def send(pids, sig):
             pass
 
 
-def hush(session, keep, until, max_s=120.0, every_s=1.0, over=5.0):
+def hush(session, keep, until, max_s=120.0, every_s=1.0, over=5.0, also_re=None):
     """Holds until until() is true or max_s are over. Returns {pid: name} of what was held."""
     held, r = {}, os.pipe()
     guard = os.fork()
@@ -84,7 +93,7 @@ def hush(session, keep, until, max_s=120.0, every_s=1.0, over=5.0):
         end = time.time() + max_s
         while time.time() < end and not until():
             t = table()
-            new = [p for p in to_hold(t, session, keep, over) if p not in held]
+            new = [p for p in to_hold(t, session, keep, over, also=alike(also_re)) if p not in held]
             if new:
                 os.write(r[1], (" ".join(map(str, new)) + "\n").encode())     # first told to the guard, then held
                 send(new, signal.SIGSTOP)
@@ -107,11 +116,12 @@ def main(argv):
     a.add_argument("--until-re", default=r" MACHINE | RUN \d+ \S+ verdict=")
     a.add_argument("--max", type=float, default=120.0)
     a.add_argument("--while-pid", type=int, required=True, help="ends when this process is gone")
+    a.add_argument("--also-re", help="also hold this user's busy processes whose command line matches (compilers started by a cache server)")
     a.add_argument("--dry", action="store_true", help="only says what would be held now")
     o = a.parse_args(argv)
     if o.dry:
         t = table()
-        for p in to_hold(t, o.session, o.keep + [o.while_pid]):
+        for p in to_hold(t, o.session, o.keep + [o.while_pid], also=alike(o.also_re)):
             print(p, t[p]["cpu"], t[p]["name"])
         return 0
     alive = lambda: o.while_pid in table()
@@ -130,7 +140,7 @@ def main(argv):
     while alive():
         d = fresh()
         if re.search(o.from_re, d) and not re.search(o.until_re, d[re.search(o.from_re, d).start() + 1:]):
-            h = hush(o.session, o.keep + [o.while_pid], lambda: bool(re.search(o.until_re, fresh())) or not alive(), o.max)
+            h = hush(o.session, o.keep + [o.while_pid], lambda: bool(re.search(o.until_re, fresh())) or not alive(), o.max, also_re=o.also_re)
             print("%s HUSH held %d processes: %s" % (time.strftime("%T"), len(h), ", ".join(sorted(set(h.values())))), flush=True)
         time.sleep(0.5)
     return 0
