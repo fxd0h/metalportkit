@@ -1203,6 +1203,18 @@ class Series(unittest.TestCase):
             with self.assertRaises(E.EngineError):
                 E.load_adapter(adapter(os.path.join(TEST, "steady-typo"), alike=[dict({"name": "a", "log": "(x)"}, **bad)]))
 
+    def test_an_effect_said_once_while_loading_counts_as_arrived(self):
+        import types
+        reg = E.R.Registry([], 2)
+        line = lambda t, l: (0, t, l)
+        tail = types.SimpleNamespace(samples=[{"t": 1.0}, {"t": 9.0}], lines=[line(None, "start"), line(2.0, "APP_AA: 3840x2160 made"), line(9.0, "jobs=0"), line(10.0, "jobs=0")])
+        got = E.guard_effects(reg, [("APP_AA", "log:APP_AA: ([0-9]+)x")], tail, 8.0, 20.0)[0]
+        self.assertEqual((got["ok"], got["value"], got["shows"]), (True, 3840, "arrived"))
+        # a counter that stands at 0 in the scene is not saved by what it did while loading, and a line that never came stays missing
+        tail.lines.insert(2, line(3.0, "jobs=7"))
+        self.assertFalse(E.guard_effects(reg, [("APP_JOBS", "log:jobs=([0-9]+)")], tail, 8.0, 20.0)[0]["ok"])
+        self.assertFalse(E.guard_effects(reg, [("APP_X", "log:never ([0-9]+)")], tail, 8.0, 20.0)[0]["ok"])
+
     def test_a_run_beside_busy_programs_does_not_count(self):
         d = os.path.join(TEST, "series-crowded")
         rep = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {}, "gpu_users": [{"role": "other", "gpu_pct_of_window": 4.0}],

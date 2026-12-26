@@ -551,7 +551,12 @@ def guard_effects(registry, pairs, tail, world, until):
     out = []
     for n, spec in pairs:
         v, ok, how = R.eval_effect(spec, s, lines)
-        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how, "shows": "arrived" if R.arrived_only(n, spec) else "acted"})
+        shows = "arrived" if R.arrived_only(n, spec) else "acted"
+        if not ok and how == "no log line matched":          # said once while loading, after the first sample: it is set up, not shown at work in the scene
+            v2, ok2, how2 = R.eval_effect(spec, [], [l for _, t, l in tail.lines if t is not None and t < world])
+            if ok2:
+                v, ok, how, shows = v2, ok2, how2 + ", before the scene", "arrived"
+        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how, "shows": shows})
     return out
 
 
