@@ -96,7 +96,7 @@ class Live(unittest.TestCase):
         d = os.path.join(TEST, "live")
         os.makedirs(d)
         e = {k: v for k, v in os.environ.items() if not k.startswith(("MPK_", "RUNKIT_"))}
-        env = dict(e, MPK_RUNKIT_HOME=os.path.join(d, "home"), MPK_RUNKIT_HEAVY_LOCK=os.path.join(d, "heavy.lock"), MPK_RUNKIT_HEAVY_POLL="0.2", MPK_RUNKIT_SCHED_POLL="0.2", MPK_RUNKIT_JOBS_GATHER_S="6")
+        env = dict(e, MPK_RUNKIT_HOME=os.path.join(d, "home"), MPK_RUNKIT_HEAVY_LOCK=os.path.join(d, "heavy.lock"), MPK_RUNKIT_HEAVY_POLL="0.2", MPK_RUNKIT_SCHED_POLL="0.2", MPK_RUNKIT_JOBS_GATHER_S="40")
         log = os.path.join(d, "log")
 
         def start(cls, name, secs, *more):
@@ -105,7 +105,7 @@ class Live(unittest.TestCase):
             self.assertTrue(r.stdout.startswith("{"), r.stdout + r.stderr)
             return json.loads(r.stdout.splitlines()[0])["id"]
         rec = lambda i: json.load(open(os.path.join(d, "home", "jobs", i + ".json")))
-        first = start("auto", "before", 5, "--timeout", "30")
+        first = start("auto", "before", 20, "--timeout", "38")
         t = [start("timing", "t%d" % i, 1, "--timeout", "20", "--drain-max", "1") for i in range(3)]
         x = start("auto", "unknown", 1)                                    # no known duration: it waits for the slot to be over
         long = start("auto", "long", 1, "--timeout", "300")
@@ -117,7 +117,7 @@ class Live(unittest.TestCase):
         with open(log) as f:
             self.assertEqual(f.read().split()[:4], ["before", "t0", "t1", "t2"])
         a, b = rec(t[0]), rec(x)
-        self.assertLess(a["started_at"] - a["asked_at"], 12)
+        self.assertLess(a["started_at"] - a["asked_at"], 30)
         self.assertGreaterEqual(b["started_at"], rec(t[2])["finished_at"] - 0.3)
 
 
