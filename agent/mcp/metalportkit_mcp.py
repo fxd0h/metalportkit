@@ -68,6 +68,8 @@ def find_tool(name):
 
 def python():
     """The interpreter of the installed commands (it has numpy), else this one."""
+    if sys.prefix != sys.base_prefix:                    # started with the private venv, as `metalportkit setup` registers it
+        return sys.executable
     v = os.path.expanduser("~/.local/share/metalportkit/venv/bin/python")
     return v if os.path.exists(v) else sys.executable
 
@@ -1197,7 +1199,17 @@ def handle(msg):
     return fail(-32601, "method not found: %s" % method)
 
 
+def use_installed_path():
+    """A client starts this server with its own PATH: add what install.sh put aside for the commands (a private Python, zstd)."""
+    lib = os.path.join(root(), "tools", "lib")
+    if os.path.isfile(os.path.join(lib, "mpk_installed.py")):
+        sys.path.append(lib)
+        import mpk_installed
+        mpk_installed.use_path()
+
+
 def main():
+    use_installed_path()
     for line in sys.stdin:
         line = line.strip()
         if not line:

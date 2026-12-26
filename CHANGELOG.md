@@ -51,6 +51,15 @@
   the repository it works in. `run.json` keeps it (`quiet.held_up_by`), and the verdict sums it up. This needs `runkit-machine`.
 - `require`: `"where": "started"` or `"window"` says where in the log a condition must hold.
 - `runkit-experiment judge --again DIR`: a series whose guards were wrong and whose data is sound is judged from its logs with the mended adapter. Both verdicts are kept.
+- **One command installs everything on a clean Mac:** `curl ... install.sh | sh` needs no Homebrew, Rust or git. A release carries prebuilt commands (macOS arm64, Linux x86_64), taken only when
+  they were built from exactly the sources being installed; a missing Python, `zstd` or Rust is fetched as a private copy, pinned and checked. A needed piece that is missing now stops the
+  installer; it no longer goes on with a warning. `--build`, `--client`, `--no-setup` are new. A Rust of yours that is too old is no longer updated: a private one is used.
+- **`metalportkit setup`** connects the skills, the MCP server and the hooks to Claude Code, Codex, Antigravity and OpenCode, and `--remove` takes them out again
+  ([docs/install.md](docs/install.md#coding-agents)). The installer calls it, and `--uninstall` calls `--remove`.
+- `metalportkit doctor` looks at each coding agent: links to nothing, a server that is off or does not answer, hooks that do not run. It names a project where Claude Code has the server in the
+  enabled and in the disabled list. `--client X` makes that agent required. Rust and git are no longer failures when nothing needs them; an installed command that does not start is one.
+- Hooks: one dispatcher for four clients, with a notice at the start of a session. Guards set up by `setup` are off until `hooks.json` configures them. Hooks you wired by hand work as before.
+- `tools/requirements.txt` pins numpy exactly, with hashes.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
   compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
 - `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.

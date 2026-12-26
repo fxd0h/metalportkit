@@ -63,7 +63,10 @@ existing tool when it is the same question about another input; a rare one stays
 
 ## Install (Claude Code)
 
-Put the block of `mcp.example.json` into your project's `.mcp.json`, with your paths, and restart the session. Or:
+## Install
+
+`metalportkit setup` registers it in Claude Code, Codex, Antigravity and OpenCode, with the Python of the private venv; `--allow-jobs` sets `MPK_ALLOW_QUEUE=1`. The variables below that are set
+in the shell where you run it go into the entry. By hand, for one project of Claude Code: put the block of `mcp.example.json` into your project's `.mcp.json`, with your paths, and restart the session. Or:
 
 ```sh
 claude mcp add metalportkit -e MPK_AGENT_HOME=/private/folder -- python3 /ABSOLUTE/PATH/TO/metalportkit/agent/mcp/metalportkit_mcp.py

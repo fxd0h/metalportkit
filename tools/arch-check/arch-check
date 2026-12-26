@@ -218,7 +218,8 @@ def main(argv):
             for rx in (rs_env, py_env) if f.endswith((".rs", ".py")) or "/bin/" in f else ():
                 for m in rx.finditer(t):
                     n = m.group(1)
-                    if not n.startswith("MPK_") and n not in ("HOME", "PATH", "USER", "TMPDIR", "SHELL", "PWD", "CI", "CARGO_TARGET_DIR"):
+                    if not n.startswith("MPK_") and n not in ("HOME", "PATH", "USER", "TMPDIR", "SHELL", "PWD", "CI", "CARGO_TARGET_DIR",
+                                                               "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):  # where the coding agents keep their settings
                         seen.add(n)
             for m in legacy.finditer(t):
                 seen.add(m.group(0))

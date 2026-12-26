@@ -21,9 +21,18 @@ else
   skip "ringtrace-read check" "numpy not installed (pip install numpy)"
 fi
 python3 "$here/framediff/bin/framediff" --help >/dev/null || { echo "FAIL framediff --help (must work without numpy)"; exit 1; }
-suite "doc-check selftest" "$here/doc-check/doc-check" --selftest
-# names in the documents (commands, options, settings, paths, links) and the version, against the source
-[ ! -d "$here/../.git" ] && [ ! -f "$here/../.git" ] || suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
+# checks of the repository itself, in a checkout: an installed copy from a release has no .git, and its machine may have no git
+if [ -e "$here/../.git" ]; then
+  suite "doc-check selftest" "$here/doc-check/doc-check" --selftest
+  # names in the documents (commands, options, settings, paths, links) and the version, against the source
+  suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
+  suite "settings files changed in place (mpk_jsonedit)" python3 "$here/metalportkit/tests/test_jsonedit.py"
+  suite "setup, doctor and hooks for each coding agent" python3 "$here/metalportkit/tests/test_setup.py"
+  # the name of crates/ without git is git's own name for it (compared on a clean checkout only)
+  if [ -z "$(git -C "$here/.." status --porcelain -- crates)" ]; then
+    case "$(python3 "$here/release/crates-tree.py")" in "$(git -C "$here/.." rev-parse HEAD:crates)"-*) ;; *) echo "FAIL crates-tree.py and git name crates/ differently"; exit 1;; esac
+  fi
+fi
 python3 "$here/revfacts/bin/revfacts" --help >/dev/null || { echo "FAIL revfacts --help"; exit 1; }
 python3 -c "import sys; sys.path.insert(0, '$here/lib'); import mpk_config, mpk_digest, mpk_exit; assert mpk_digest.digest128(b'abc') == '3393659aa7a09c205fb9cc9b7cc3f805'" || { echo "FAIL shared python modules"; exit 1; }
 suite "framediff tests without numpy" python3 "$here/framediff/tests/test_nonumpy.py"
@@ -41,7 +50,8 @@ if [ "$(uname)" = Darwin ]; then
   fk="$d/fake-xcode"; mkdir -p "$fk"
   printf '#!/bin/sh\nif [ "$1" = --find ]; then echo /fake/bin/metal; exit 0; fi\necho "error: cannot execute tool metal due to missing Metal Toolchain" >&2; exit 1\n' > "$fk/xcrun"
   printf '#!/bin/sh\ncase "$1" in -version) printf "Xcode 1.0\\nBuild version 1A1\\n";; *) echo "Build Version: 2B2";; esac\n' > "$fk/xcodebuild"
-  chmod +x "$fk/xcrun" "$fk/xcodebuild"
+  printf '#!/bin/sh\necho "%s"\n' "$fk" > "$fk/xcode-select"
+  chmod +x "$fk/xcrun" "$fk/xcodebuild" "$fk/xcode-select"
   out=$(PATH="$fk:$PATH" python3 "$here/metalportkit/bin/metalportkit" doctor) || true
   echo "$out" | grep -q '^warn  *metal-compiler: .*cannot compile a kernel.*missing Metal Toolchain' || { echo "FAIL doctor: a compiler that cannot run is not ok"; exit 1; }
   echo "$out" | grep -q 'fix: xcodebuild -downloadComponent MetalToolchain' || { echo "FAIL doctor: no fix for the missing toolchain"; exit 1; }

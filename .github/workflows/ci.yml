@@ -58,6 +58,19 @@ jobs:
       - name: selftest counts (one source - the summary line each selftest prints)
         if: always()
         run: grep -h -E '^(runkit|labfarm|tools) selftest:' target/selftest-*.log | tee -a "$GITHUB_STEP_SUMMARY"
+  clean-machine:
+    # The one command as a new Mac meets it: a release made of this commit, `curl | sh`, empty HOME, no git, cc, python3, Homebrew or Rust in reach.
+    # On Linux the machine's own Python and zstd are used; the rest is the same.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable   # only to make the release files
+      - run: bash tools/release/build-archive.sh target/dist
+      - run: bash tools/test-clean-machine.sh target/dist
   linux:
     # Platform-neutral crates must build and test on Linux (ARCHITECTURE.md 3.8). Blocking.
     runs-on: ubuntu-latest

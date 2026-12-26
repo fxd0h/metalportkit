@@ -14,11 +14,15 @@ WRAPPERS = {"sudo", "command", "exec", "nice", "nohup", "time", "env", "xargs", 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 
 
+def config_path():
+    return os.environ.get("MPK_HOOKS_CONFIG") or os.path.expanduser("~/.metalportkit-agent/hooks.json")
+
+
 def config():
-    p = os.environ.get("MPK_HOOKS_CONFIG") or os.path.expanduser("~/.metalportkit-agent/hooks.json")
     try:
-        with open(p) as f:
-            return json.load(f)
+        with open(config_path()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
 
