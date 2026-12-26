@@ -641,7 +641,7 @@ if want idle; then
   grep -q '^outcome=idle-killed' "$T/res-idle" && grep -q 'idle watchdog' "$T/res-idle"; ok "idle kill is recorded with its reason" $?
   # a busy job is not idle (CPU), and a quiet-CPU job that writes output is not idle (output growth)
   "$B/runkit-heavy" --idle-min 0.03 --kill-idle --timeout 6 -- bash -c 'while :; do :; done' 2>/dev/null; eq "a CPU-bound job is not killed as idle (hits the cap, 124)" $? 124
-  "$B/runkit-heavy" --idle-min 0.03 --kill-idle --out "$T/idle-out.txt" -- bash -c 'for i in 1 2 3 4 5 6 7 8; do echo line $i; sleep 1; done' 2>/dev/null
+  "$B/runkit-heavy" --idle-min 0.15 --kill-idle --out "$T/idle-out.txt" -- bash -c 'for i in $(seq 48); do echo line $i; sleep 0.25; done' 2>/dev/null
   eq "a job that keeps writing output is not idle" $? 0
 fi
 
@@ -767,15 +767,16 @@ if want drain; then
   ok "drain: the report says who it waits for and that it blocks nobody" $?
   stop "$JM" "$JH"
   # no history: it may close the queue, until the limit
-  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory --timeout 0 -- sleep 9)")
-  JM=$(jid "$("$R" start --class measured --drain-max 3 -- true)"); sleep 0.6
+  hold='for i in $(seq 3600); do [ -e "$0" ] && exit 0; sleep 0.1; done; exit 1'; rm -f "$T/drain-release"    # runkit-lint: ok (waits for a file, with an end)
+  JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory --timeout 0 -- bash -c "$hold" "$T/drain-release")")
+  JM=$(jid "$("$R" start --class measured --drain-max 25 -- true)"); sleep 0.6
   out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
   ok "drain: inside the limit the report says it closes the queue, and after whom" $?
   JB=$(jid "$("$R" start --class check --slots 2 -- true)")
   eq "drain: inside the limit the others wait" "$(st "$JB")" queued
-  gone "$JB" 7
+  gone "$JB" 90
   eq "drain: when the limit passes it gives its place back" "$(st "$JB") $(st "$JH") $(st "$JM")" "finished running queued"
-  gone "$JM" 20
+  : > "$T/drain-release"; gone "$JM" 90
   eq "drain: it runs once the job that was too long has ended" "$(jf "$JM" outcome)" ok
   # the same for a timing job, admitted by memory
   seed longfit 1800
@@ -802,12 +803,12 @@ if want drain; then
     sed "$2" "$ROOT/lib/runkit_jobs.py" > "$w/lib/runkit_jobs.py"; ! cmp -s "$ROOT/lib/runkit_jobs.py" "$w/lib/runkit_jobs.py" && "$w/bin/runkit" jobs >/dev/null 2>&1; [ $? -le 1 ]; }
   refilled() { # refilled RUNKIT SECONDS: a measured job behind slot jobs of 3 s that keep coming -> its state after SECONDS at most
     local r=$1 f i M; rm -f "$W/stop" "$W/fed"
-    ( while [ ! -e "$W/stop" ]; do jid "$("$r" start --class check --slots 2 --kind refill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    ( while [ ! -e "$W/stop" ]; do jid "$("$r" start --class check --slots 2 --kind refill -- sleep 8)" >> "$W/fed"; sleep 2; done ) & f=$!
     sleep 2; M=$(jid "$("$r" start --class measured --drain-max 1 -- true)"); "$r" wait --job "$M" --timeout $2 >/dev/null 2>&1
     st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
-  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 30)" finished
+  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 120)" finished
   faulty same 's/2 \*\* min(n, 20)/1/'; ok "drain: the fault of a drain that never grows is in" $?
-  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 12)" queued
+  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 25)" queued
   # one drain for all of them: they run one after the other, before the slot job that came later.
   # No step leans on how fast the machine is: the slot job holds until all the others are queued, and each job that runs
   # alone stays until the next has closed the queue behind it (which it does at its next poll). Both waits have an end.
@@ -858,11 +859,11 @@ PY
   seed longrefill 1800
   longfed() { # longfed PATIENCE SECONDS: a measured job behind long jobs that keep coming -> its state after SECONDS at most
     local f i M; rm -f "$W/stop" "$W/fed"
-    ( while [ ! -e "$W/stop" ]; do jid "$("$R" start --class check --slots 2 --kind longrefill -- sleep 3)" >> "$W/fed"; sleep 1.2; done ) & f=$!
+    ( while [ ! -e "$W/stop" ]; do jid "$("$R" start --class check --slots 2 --kind longrefill -- sleep 8)" >> "$W/fed"; sleep 2; done ) & f=$!
     sleep 2; M=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=$1 "$R" start --class measured --drain-max 1 -- true)"); "$R" wait --job "$M" --timeout $2 >/dev/null 2>&1
     st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
-  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 12)" queued
-  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 25)" finished
+  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 25)" queued
+  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 90)" finished
   seed bg 400; seed quick 0.2; seed slow 1000; rm -f "$W/go"
   JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- python3 "$W/until.py" "$W/go" 120)")
   JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)")

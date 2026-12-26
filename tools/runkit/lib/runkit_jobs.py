@@ -1651,7 +1651,8 @@ class Watch(object):
         table = sched.procs()
         ids = sched.stop_order([as_running(r, table) for r in live_fit()[1]])
         rank = ids.index(self.job["id"]) if self.job["id"] in ids else 0
-        if any(r.get("outcome") == "wired-guard" and now() - r["finished_at"] < 3.0 for r in all_recs()):
+        gap_s = float(conf("jobs", "guard_gap_s", 3.0))    # the memory of a stopped job has this long to come back
+        if any(r.get("outcome") == "wired-guard" and now() - r["finished_at"] < gap_s for r in all_recs()):
             self.low_since = t              # one has just been stopped: give its memory time to come back
             return ""
         if t - self.low_since >= rank * 4.0:
