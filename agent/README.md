@@ -20,6 +20,7 @@ for Claude Code (Agent Skills, MCP, hooks) but the skills are plain Markdown and
 | `add-a-probe` | you want to see what a function does at run time: one typed ringtrace event per call (`event!` / `pj_record!` / `PJ_RECORD`), then `ringtrace-query.py` (filter, box, group by caller); never log lines |
 | `perf-investigation` | something is slow: find the biggest measured term, account for 85 percent of a slow frame, keep live and replay apart |
 | `measure-honestly` | any benchmark or "no difference" claim: quiet machine, freshness gate, noise from N runs of the unchanged program |
+| `before-you-write-a-script` | a throw-away script around logs, pictures, traces, jobs, branches or requests is about to be written: which tool answers it already |
 | `one-batch-per-train` | several agents want runs on the timing machine: hand over arms, one build, one cache, one batch |
 | `shader-translation-oracle` | checking a translator against a reference interpreter: use the live path, prove the switch changed the program |
 | `reverse-engineering-with-revfacts` | asking what a closed binary does: query the store, batch questions, store negatives |
