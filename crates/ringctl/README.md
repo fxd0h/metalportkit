@@ -23,5 +23,14 @@ In a `runkit-experiment` adapter:
 "control": {"argv": ["ringctl", "-r", "{app_run_dir}", "set", "{assign...}"], "ok_regex": "\"status\":\"taken\"", "frame_regex": "\"acts_from\":(\\d+)"}
 ```
 
+`walk` ends with `walk sent=N answered=N of=N`; the three differ, and the exit is not 0, when an order was refused or not answered. A whole
+list given to every run of an arm, once the program is ready:
+
+```json
+"orders": {"argv": ["ringctl", "-r", "{app_run_dir}", "-t", "10", "walk", "{file}"], "file": "steps.txt", "arms": ["walk"]}
+```
+
+The run lasts until the last order; the first one without an answer ends it at once, VOID. The table is `orders.tsv` in the run's folder.
+
 Tests: `cargo test -p ringctl --release -- --nocapture` (taken and refused, four senders, full ring, long and junk commands, hostile
 cells, a half write, a dead program's file, rights, a link; the cost of an empty ring).

@@ -36,7 +36,10 @@ fn wait(c: &Client, words: &[&str], limit: Duration) -> Outcome {
 
 fn walk(c: &Client, text: &str, limit: Duration) -> u8 {
     println!("step\tcommand\tanswer");
-    for (i, line) in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).enumerate() {
+    let lines: Vec<&str> = text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).collect();
+    // The last line, whatever happened: a list is done when the three are the same.
+    let count = |sent: usize, answered: usize| println!("walk sent={sent} answered={answered} of={}", lines.len());
+    for (i, line) in lines.iter().enumerate() {
         let w: Vec<&str> = line.split_whitespace().collect();
         // `list` is the tool's own, as on the command line: the program knows no such command.
         let o = match w[0] {
@@ -50,10 +53,22 @@ fn walk(c: &Client, text: &str, limit: Duration) -> u8 {
         };
         println!("{}\t{line}\t{}", i + 1, o.line());
         if o.code() != 0 {
+            // Refused is an answer, but the order was not done: it does not count as answered.
+            count(i + 1, i);
             return o.code();
         }
     }
-    0
+    count(lines.len(), lines.len());
+    // A list without an order proves nothing.
+    u8::from(lines.is_empty())
+}
+
+/// Variables that look as if they name a ring but are not the one read (an old name, a wrapper's own): said aloud, or the caller
+/// takes the usage for an answer.
+fn other_names(vars: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    let mut v: Vec<String> = vars.filter(|(k, v)| k != "MPK_RINGCTL_RING" && k.ends_with("RING") && !v.is_empty()).map(|(k, _)| k).collect();
+    v.sort();
+    v
 }
 
 fn main() -> ExitCode {
@@ -69,6 +84,11 @@ fn main() -> ExitCode {
     }
     let Some(ring) = ring.filter(|_| !a.is_empty()) else {
         eprintln!("ringctl [-r RING|RUNDIR] [-t SECONDS] list | walk FILE | <command words>   (MPK_RINGCTL_RING)");
+        if std::env::var_os("MPK_RINGCTL_RING").is_none() {
+            for k in other_names(std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))) {
+                eprintln!("ringctl: {k} is set but not read: the ring's variable is MPK_RINGCTL_RING");
+            }
+        }
         return ExitCode::from(1);
     };
     let mut ring = PathBuf::from(ring);
