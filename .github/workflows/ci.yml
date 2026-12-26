@@ -16,7 +16,7 @@ jobs:
   test:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.85   # oldest Rust: keep equal to workspace rust-version (arch-check reads it)
       - uses: dtolnay/rust-toolchain@stable   # last, so it stays the default
       - name: python dependencies (a failed install fails the job)
@@ -36,7 +36,7 @@ jobs:
     # The script suites need no Rust build, so they run beside `test`. The runkit selftest runs its parts side by side.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: python dependencies (a failed install fails the job)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -62,7 +62,7 @@ jobs:
     # Platform-neutral crates must build and test on Linux (ARCHITECTURE.md 3.8). Blocking.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --workspace --release
       - run: cargo test --workspace --release
