@@ -16,6 +16,12 @@
       (0 or overridden = VOID), scene fingerprint + label, window metric with coverage, evidence bundle per run
       (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
       DIR/plan.json, DIR/verdict.json, DIR/engine.log.
+  runkit-experiment prove RUN_DIR|LOG --good|--bad NAME|all --adapter A.json [--note TEXT]
+      take a finished run as a proof of a guard: a log that `require` NAME, the effect of the switch NAME or gpu_errors must let through
+      (--good) or refuse (--bad). Copies the log beside the adapter's "proofs" file, writes the row, judges it. Every guard needs both
+      kinds; without them, or when it judges one wrong, `run` starts nothing (exit 78) and says which log and why. With no RUN: judge all proofs
+  runkit-experiment judge --again --adapter A.json DIR  a series whose guards were wrong and whose data is sound: judge it from its logs with the
+      mended adapter. The first verdict stays (verdict-N.json), and each run says what it was and what it is
   runkit-experiment judge --adapter A.json DIR          recompute DIR/verdict.json from the run bundles
   runkit-experiment fingerprint --adapter A.json LOG    offline: world-ready time, fingerprint, label and window
       metric of one finished log (no arrival times: an old run can be labelled after the fact)
@@ -41,6 +47,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import mpk_verdict as V  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 
@@ -73,7 +80,7 @@ def main(a):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all", "--json"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--good", "--bad", "--note"), ("--quiet-log", "--all", "--json", "--again"))
     if "adapter" not in o:
         raise E.EngineError("--adapter is required")
     ad = E.load_adapter(o["adapter"])
@@ -110,6 +117,30 @@ def main(a):
             print("EFFECT %s %s value=%s %s (%s)" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"], e["how"]))
         bad += sum(1 for e in eff if not e["ok"])
         return V.finish("effects", "VOID" if bad else "PASS", len(eff), findings=bad, world_t=w)
+    if cmd == "prove":
+        reg = R.load(ad["registry"]) if ad.get("registry") else R.Registry([], 2)
+        kinds = [k for k in ("good", "bad") if o.get(k)]
+        if len(rest) > 1 or len(kinds) != (1 if rest else 0):
+            raise E.EngineError("prove takes one run and --good NAME or --bad NAME; alone it judges all proofs")
+        if rest:
+            log, guards = PR.add(ad, reg, os.path.abspath(rest[0]), kinds[0], o[kinds[0]], o.get("note", ""))
+            print("TAKEN %s as a %s log of %s" % (log, kinds[0], ", ".join(guards)))
+        rows = PR.read(ad["proofs"]) if ad.get("proofs") and os.path.isfile(ad["proofs"]) else []
+        got = PR.check(ad, reg, {r["guard"][7:] for r in rows if r["guard"].startswith("effect:")})
+        if rest:
+            got = [p for p in got if p["guard"] in guards]
+        for p in got:
+            print("PROOF %s %s: %d good, %d bad%s" % ("ok " if p["ok"] else "RED", p["guard"], p["good"], p["bad"], "; " + p["why"] if p["why"] else ""))
+        return V.finish("proofs", "PASS" if got and all(p["ok"] for p in got) else "FAIL" if got else "VOID", len(got))
+    if cmd == "judge" and o.get("again"):
+        if len(rest) != 1:
+            raise E.EngineError("judge takes one experiment directory")
+        v = E.judge_again(rest[0], ad)
+        with open(os.path.join(rest[0], "verdict.json"), "w") as f:
+            json.dump(v, f, indent=1, default=str)
+        for r in v["judged_again"]["runs"]:
+            print("AGAIN run %s %s: %s -> %s%s%s" % (r["idx"], r["arm"], r["was"], r["is"], ": " + "; ".join(r["reasons"]) if r["reasons"] else "", " (%s)" % r["note"] if r["note"] else ""))
+        return summary(v)
     if cmd == "judge":
         if len(rest) != 1:
             raise E.EngineError("judge takes one experiment directory")
@@ -140,16 +171,18 @@ def main(a):
     if cmd == "check":
         out = o.get("out") or os.path.join(os.getcwd(), "scratch", "experiment-check")
         eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
-        p = eng.plan()
+        p, unproven = eng.plan(), [x for x in eng.proofs() if not x["ok"]]
         if o.get("json"):
-            void = any(x["void"] for x in p["arms"])
+            void = any(x["void"] for x in p["arms"]) or bool(unproven)
             print(json.dumps({"format": "runkit.experiment-check", "version": 1, "verdict": "VOID" if void else "PASS", "mode": p["mode"], "differing": p["differing"],
-                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []),
+                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []), "unproven": unproven,
                               "arms": [{"label": x["label"], "void": x["void"], "findings": x["findings"]} for x in p["arms"]]}, default=str))
             return 3 if void else 0
         for x in p["arms"]:
             for f in x["findings"]:
                 print("ARM-CHECK %s %s %s: %s" % (x["label"], f["kind"], f["switch"], f["why"]))
+        for x in unproven:
+            print("PROOF RED %s: %s" % (x["guard"], x["why"]))
         for w in p["warnings"]:
             print("WARN " + w)
         for w in p.get("notes", []):
@@ -158,7 +191,7 @@ def main(a):
             print("HINT " + p["registry_hint"])
         print("MODE %s differing=%s inrun_refused=%s" % (p["mode"], ",".join(p["differing"]) or "-",
                                                          "; ".join(p["inrun_refused"]) or "-"))
-        void = any(x["void"] for x in p["arms"])
+        void = any(x["void"] for x in p["arms"]) or bool(unproven)
         return V.finish("experiment-check", "VOID" if void else "PASS", len(p["arms"]), mode=p["mode"])
     if not o.get("out"):
         raise E.EngineError("--out DIR is required (results never go to a temporary directory)")

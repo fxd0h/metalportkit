@@ -12,6 +12,7 @@
  "metric": {"field": "frame_ms", "unit": "ms"},
  "work": {"field": "draws", "max_diff_pct": 5},
  "gpu_errors": {"log": "command buffer (failed|error)"},
+ "proofs": "proofs/proofs.tsv",
  "window": {"start_s": 20, "end_s": 80},
  "effect_deadline_s": 20,
  "fingerprint": [{"name": "tris", "field": "rt_tris", "at_s": 25}],

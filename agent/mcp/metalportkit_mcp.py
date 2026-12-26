@@ -534,7 +534,10 @@ def check_experiment(a):
     void = [x for x in r["arms"] if x["void"]]
     ans = "The plan is valid: %d arms, mode %s." % (len(r["arms"]), r["mode"]) if not void else "The plan proves nothing as it is: %s." % "; ".join(
         "arm %s: %s" % (x["label"], some(["%s %s" % (f["kind"], f["why"]) for f in x["findings"]], 2)) for x in void)
-    return result(ans, clean(r), next=None if void else "start it with run_job, job_for=timing: runkit-experiment run --adapter A --arms T --out DIR; then read_experiment DIR")
+    if r.get("unproven"):
+        ans += " NOTHING WOULD START: guards of the adapter are not proven: %s." % some(["%s (%s)" % (x["guard"], x["why"]) for x in r["unproven"]], 4, "; ")
+        void = void or True
+    return result(ans, clean(r), next="runkit-experiment prove RUN --good|--bad NAME --adapter A takes a finished run as a proof" if r.get("unproven") else None if void else "start it with run_job, job_for=timing: runkit-experiment run --adapter A --arms T --out DIR; then read_experiment DIR")
 
 
 def read_experiment(a):

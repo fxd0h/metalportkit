@@ -66,7 +66,8 @@ DEFAULTS = {
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
-    "require": [],                      # [{"name", "log": REGEX, "absent": bool}]: what the log of EVERY run must (not) show, else VOID
+    "require": [],                      # [{"name", "log": REGEX, "absent": bool, "where": "log"|"started"|"window"}]: what the log of EVERY run must (not) show, else VOID
+    "proofs": None,                     # TSV of logs whose answer is known: every guard must let its good ones through and refuse its bad ones, else nothing starts (runkit_proofs)
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -112,6 +113,8 @@ def _read_adapter(path, chain):
     here = os.path.dirname(path)
     if a.get("registry"):
         a["registry"] = os.path.join(here, os.path.expanduser(a["registry"]))
+    if a.get("proofs"):
+        a["proofs"] = os.path.join(here, os.path.expanduser(a["proofs"]))
     if a.get("launch"):
         a["_dir"] = here
     base = a.pop("extends", None)
@@ -165,15 +168,16 @@ def _check_guards(a, path):
     if not isinstance(q, list):
         raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}' % path, 2)
     for c in q:
-        if not isinstance(c, dict) or set(c) - {"name", "log", "absent"} or not c.get("name") or not c.get("log") \
+        if not isinstance(c, dict) or set(c) - {"name", "log", "absent", "where"} or c.get("where", "log") not in WHERE or not c.get("name") or not c.get("log") \
                 or not isinstance(c.get("absent", False), bool):
-            raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}, got %r' % (path, c), 2)
+            raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false, "where": "log"|"started"|"window"}, got %r' % (path, c), 2)
         try:
             re.compile(c["log"])
         except re.error as x:
             raise EngineError("adapter %s: require %s: %s" % (path, c["name"], x), 2)
 
 
+WHERE = ("log", "started", "window")     # the whole log | after the ready event | in the metric window
 ARM_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ARM_COLUMNS = ("label", "env", "binary", "note")
@@ -405,6 +409,44 @@ def require_missing(spec, lines):
                 out.append("%s: the log has %r" % (c["name"], hit.strip()[:160]))
         elif hit is None:
             out.append("%s: no log line matches %s" % (c["name"], c["log"]))
+    return out
+
+
+def started_at(tail, spec, world):
+    """The index of the first line that belongs to the started scene: with log:REGEX the ready line itself, for a line has only the time of the sample before it."""
+    if (spec or "").startswith("log:"):
+        rx = re.compile(spec[4:])
+        return next((i for i, x in enumerate(tail.lines) if rx.search(x[2])), len(tail.lines))
+    return next((i for i, x in enumerate(tail.lines) if x[1] is not None and x[1] >= world), len(tail.lines))
+
+
+def guard_require(spec, tail, world, a):
+    """The conditions of `require` that a log does not meet, each read where it must hold. For a run and for a proof."""
+    out = []
+    for c in spec or []:
+        where, lines = c.get("where", "log"), tail.lines
+        if where != "log":
+            if world is None:
+                out.append("%s: the scene never started, so it cannot be read there" % c["name"])
+                continue
+            lines = lines[started_at(tail, a.get("world_ready"), world):]
+        if where == "window":
+            t0, t1 = world + float(a["window"]["start_s"]), world + float(a["window"]["end_s"])
+            lines = [x for x in lines if x[1] is not None and t0 <= x[1] < t1]
+            if not lines:
+                out.append("%s: the log has no line in the window" % c["name"])
+                continue
+        out += [x + ("" if where == "log" else " (looked %s)" % ("after the start of the scene" if where == "started" else "in the window")) for x in require_missing([c], [l for _, _, l in lines])]
+    return out
+
+
+def guard_effects(registry, pairs, tail, world, until):
+    """The effect counters (switch, spec) from the ready event to `until`. For a run at its deadline and for a proof."""
+    s, lines = cut(tail.samples, world, until + 1), [l for _, t, l in tail.lines if t is None or world <= t <= until + 1]
+    out = []
+    for n, spec in pairs:
+        v, ok, how = R.eval_effect(spec, s, lines)
+        out.append({"switch": n, "effect": spec, "value": v, "ok": bool(ok), "how": how})
     return out
 
 
@@ -828,8 +870,7 @@ class Engine:
                         break
                     continue
                 if mode == "abab" and not effects_done and at >= world + float(a["effect_deadline_s"]):
-                    eff = effects(self.registry, touched, env, cut(tail.samples, world, at + 1),
-                                  [l for _, t, l in tail.lines if t is None or t >= world])
+                    eff = guard_effects(self.registry, self.registry.effects_of(touched, env), tail, world, at)
                     res["effects"], effects_done = eff, True
                     for e in eff:
                         self.log("EFFECT %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
@@ -907,7 +948,7 @@ class Engine:
         """The conditions the comparison stands on, read back from what the program says it did, not from what it was given."""
         if not self.a.get("require") or tail is None:
             return
-        res["require_missing"] = require_missing(self.a["require"], [l for _, _, l in tail.lines])
+        res["require_missing"] = guard_require(self.a["require"], tail, res.get("world_t"), self.a)
         for x in res["require_missing"]:
             res["verdict"] = "VOID"
             res["reasons"].append("condition not met: " + x)
@@ -995,7 +1036,22 @@ class Engine:
                                                     fl["reply"].replace("\t", " ").replace("\n", " ")))
 
     # -------------------------------------------------------------- the whole experiment
+    def proofs(self):
+        import runkit_proofs
+        used = {n for arm in self.arms for n in arm["env"] if self.registry.get(n) is not None and self.registry.get(n).on(self.arm_env(arm))}
+        return runkit_proofs.check(self.a, self.registry, used)
+
+    def need_proofs(self):
+        """No guard may judge that was not seen to judge right. Before the lock, before the plan: nothing starts."""
+        bad = [p for p in self.proofs() if not p["ok"]]
+        for p in bad:
+            self.log("PROOF %s: %s" % (p["guard"], p["why"]))
+        if bad:
+            raise EngineError("nothing was started: %d guard(s) of the adapter are not proven: %s. Fix: mend the guard, or take a finished run as a proof: runkit-experiment prove RUN --good|--bad NAME --adapter %s"
+                              % (len(bad), "; ".join("%s (%s)" % (p["guard"], p["why"]) for p in bad), self.a.get("_path")), 78)
+
     def run(self):
+        self.need_proofs()
         plan = self.plan()
         json.dump(plan, open(os.path.join(self.out, "plan.json"), "w"), indent=1)
         for x in plan["arms"]:
@@ -1233,6 +1289,81 @@ def judge(plan, runs, a):
     if guards:
         out["guards"] = guards
     return out
+
+
+GUARD_REASONS = ("condition not met: ", "effect counter 0", "dropped: ")
+
+
+def judge_again(out, adapter):
+    """A series whose guards were wrong and whose data is sound, judged once more with a mended (and proven) adapter from the logs. A run that is VOID for
+    another reason than a guard stays so. The first verdict and the first judgement of each run are kept as they are. -> the new verdict"""
+    import runkit_proofs
+    with open(os.path.join(out, "plan.json")) as f:
+        plan = json.load(f)
+    reg = R.load(adapter["registry"]) if adapter.get("registry") else R.Registry([], 2)
+    bad = [p for p in runkit_proofs.check(adapter, reg, {n for x in plan["arms"] for n in x["env"] if reg.get(n) is not None and reg.get(n).on(x["env"])}) if not p["ok"]]
+    if bad:
+        raise EngineError("not judged again: guards without proof: " + "; ".join("%s (%s)" % (p["guard"], p["why"]) for p in bad), 78)
+    n = 1
+    while os.path.exists(os.path.join(out, "verdict-%d.json" % n)):
+        n += 1
+    runs, rows, rd = [], [], os.path.join(out, "runs")
+    for d in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
+        p = os.path.join(rd, d, "run.json")
+        if not os.path.isfile(p):
+            continue
+        with open(p) as f:
+            old = json.load(f)
+        new, note = dict(old), ""
+        if not old.get("log") or not os.path.isfile(old["log"]):
+            note = "its log is gone: the first judgement stands"
+        elif old.get("world_t") is None:
+            note = "the scene never started: the first judgement stands"
+        else:
+            t, w = parse_log_file(old["log"], adapter), old["world_t"]
+            reasons = [x for x in old["reasons"] if not x.startswith(GUARD_REASONS)]
+            env = R.env_file(os.path.join(rd, d, "arm.env")) if os.path.isfile(os.path.join(rd, d, "arm.env")) else {}
+            arm = next((x for x in plan["arms"] if x["label"] == old["arm"]), {"env": {}})
+            if old["mode"] == "abab":
+                m = window_metric(t.samples, w + float(adapter["window"]["start_s"]), w + float(adapter["window"]["end_s"]), adapter["metric"]["field"])
+                new["metric"] = m
+                reasons = [x for x in reasons if not x.startswith("coverage ")] + (["coverage %.2f < %s" % (m["coverage"], adapter["min_coverage"])] if m["coverage"] < float(adapter["min_coverage"]) else [])
+                if adapter.get("work"):
+                    new["work"] = work_value(t.samples, *m["window"], field=adapter["work"]["field"])
+                new["effects"] = guard_effects(reg, reg.effects_of(list(arm["env"]), env), t, w, w + float(adapter["effect_deadline_s"]))
+                zero = [e for e in new["effects"] if not e["ok"]]
+                if zero:
+                    reasons.append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in zero))
+            else:
+                reasons += [x for x in old["reasons"] if x.startswith("effect counter 0")]          # read block by block in the run
+            new["require_missing"] = guard_require(adapter.get("require"), t, w, adapter)
+            reasons += ["condition not met: " + x for x in new["require_missing"]]
+            if adapter.get("gpu_errors"):
+                lines, lo = [l for _, _, l in t.lines], os.path.join(rd, d, "launcher.out")
+                if os.path.isfile(lo) and lo != old["log"]:
+                    with open(lo, errors="replace") as f:
+                        lines += f.read().splitlines()
+                k, first = gpu_errors(adapter["gpu_errors"], t.samples, lines)
+                new["gpu_errors"] = {"n": k, "first": first}
+                if k:
+                    reasons.append("dropped: %d GPU error(s), first: %s" % (k, first))
+            new["reasons"], new["verdict"] = reasons, "VOID" if reasons else "PASS"
+            new["fingerprint"], new["label"] = fingerprint(t.samples, w, adapter)
+        with open(os.path.join(rd, d, "run-again-%d.json" % n), "w") as f:
+            json.dump(new, f, indent=1, default=str)
+        runs.append(new)
+        rows.append({"idx": old["idx"], "arm": old["arm"], "was": old["verdict"], "was_reasons": old["reasons"], "is": new["verdict"], "reasons": new["reasons"], "note": note})
+    v = judge(plan, runs, adapter)
+    v["experiment"]["out"] = os.path.abspath(out)
+    first = os.path.join(out, "verdict.json")
+    was = None
+    if os.path.isfile(first):
+        with open(first) as f:
+            was = json.load(f)["verdict"]
+        os.rename(first, os.path.join(out, "verdict-%d.json" % n))
+    v["judged_again"] = {"time": time.strftime("%FT%T"), "adapter_sha": sha16(adapter["_path"]), "was": was, "was_file": "verdict-%d.json" % n, "runs": rows}
+    v["unknowns"].append("judged again with a mended adapter, %d run(s) changed; the first verdict (%s) is in verdict-%d.json" % (sum(r["was"] != r["is"] for r in rows), was, n))
+    return v
 
 
 def rejudge(out, adapter):

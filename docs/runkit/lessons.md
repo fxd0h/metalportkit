@@ -247,3 +247,8 @@ On a 24 GB Mac jobs waited ten minutes for memory while the system called 81 % f
 pages leave out the file cache on the active list. File-backed plus anonymous pages equals active plus inactive plus speculative, so file-backed minus inactive
 minus speculative is certainly active. Admission counts half of it: the system does not say which of these pages are dirty or are the code of running programs.
 The guards that stop jobs count as before.
+
+## 45. Prove the guard first (25 Dec)
+A condition on the drawn size matched a line in which the program told of its last start. It refused a good run, and a run at another size would have passed. The condition
+looked right, and no reading of it showed the fault. Two logs did: one it must let through, one it must refuse, in each of which the last start had another size than this one. So the engine asks
+for both before it starts anything, and judges them with the code that judges the run.
