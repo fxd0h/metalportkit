@@ -11,6 +11,6 @@
   "letters": 5,
   "fast_max": 0.8,
   "level_key": "APP_QUALITY",
-  "method_words": ["cascade blend"],
+  "method_words": ["separable blur"],
   "room_allow": ["/usr/", "/bin/", "/System/", "/Applications/Xcode", "/Library/Developer/", "/dev/null"]
 }
