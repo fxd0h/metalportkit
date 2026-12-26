@@ -39,6 +39,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 | `runkit-cache` | One canonical cache directory per key, with a registry. Used by the gate. |
 | `runkit-pending` | A registry of queued jobs whose results nobody has read yet, and a checker: DONE, QUEUED/RUNNING or LOST. |
 | `runkit-stall-watch` | Terminate a job whose output directory has had no file change for N seconds. |
+| `runkit-machine` | What the machine does during a run and which program does it: `record` GPU, CPU, power, clocks, fans, disks and memory beside a command or a pid, `report` a stretch of it (mean, median, p95, worst, and who else used GPU, CPU and disks), `sample` now. No `sudo`, under 0.1 % of one core. In Rust: `cargo build --release -p runkit-tools`; see the [crate](../../crates/runkit-tools/README.md). |
 | `runkit-contention` | Sample the machine while a command runs and say CLEAN or CONTENDED, naming the neighbour. |
 | `runkit-switches` | The switch registry (`runkit.switches 2`: off values, cache class, live flag, effect counters, depends, conflicts, overrides, consequences, forbidden combinations) and its checks (`lint`, `arm`, `gate`, `paths`); the version-1 ledger with conflict rules (`check`); a scan of the source for names used but not listed, or listed but never read (`inventory`). |
 | `runkit-app` | Is the application running (`running`: by process name and pid file, never by command-line text, so a waiter whose command line holds the run command is not the application), and `lock -- COMMAND`: one application at a time, first come first served, never beside a copy started outside the lock, optional quiet-machine wait. The quiet wait (also the one of `runkit-experiment`, which keeps it in `run.json`) reports the power source and mode and the processes stuck exiting (state `?E`) on a `MACHINE` line; it reports them and refuses nothing. The same check is used by the experiment lock and runner, `runkit-heavy` (`busy_exe`) and `runkit-timing` (`busy_exe`). |
@@ -241,7 +242,8 @@ seconds, or a clock time like `2026-01-31T12:00:05.25Z`; group 2 = `key=value` f
 for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lock of `runkit-app`), `registry_source` (the hand-edited file the WARN lines point to when the registry is generated), `app` (`exe`
 process names, `pid_files`: the experiment refuses to start a run beside a running copy; `lock.busy_regex` is retired
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
-`probe_argv` printing `gpu=N cpu=N`), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
+`probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
+run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
 
 Verdict guards (off unless the adapter sets them):

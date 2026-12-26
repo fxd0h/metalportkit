@@ -271,6 +271,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runkit-tools"
+version = "0.4.0"
+dependencies = [
+ "block2",
+ "libc",
+ "mpk-base",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

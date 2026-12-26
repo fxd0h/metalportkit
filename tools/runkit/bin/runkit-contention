@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """runkit-contention: tell whether other work on this machine spoiled a measurement.
 
-  runkit-contention sample [--json]              one row: load1, GPU utilisation (macOS), top foreign processes
+  runkit-contention sample [--json]              one row: load1, GPU utilisation (macOS), top foreign processes; with runkit-machine
+                                                 built, also which programs use the GPU (over --gpu-max %, default 10, is contention)
   runkit-contention step --state FILE --tsv FILE --t0 EPOCH [options]
                                                  ONE sample per call, for a caller that owns the loop (a shell script
                                                  that samples every N s). The streaks live in --state (a small JSON file;
@@ -26,13 +27,14 @@ flag L = load condition, C = hot-process condition), prints one line
 and exits with the command's exit code (or 3 with --strict when CONTENDED and the command succeeded).
 Test hook: --sample-file F (or env MPK_RUNKIT_SAMPLE_FILE) reads the first line `load|gpu|cpu name|cpu name|cpu name` from F
 instead of looking at the machine, so the logic can be tested without load.
-Config [contention]: own_re, foreign_max, cpu_max, sustain, interval."""
+Config [contention]: own_re, foreign_max, cpu_max, gpu_max, sustain, interval."""
 import argparse, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import runkit_config as cfg
+import runkit_machine
 
 def procs(own_re):
     out = subprocess.run(["ps", "-Ao", "pcpu=,args="], capture_output=True, text=True).stdout.splitlines()
@@ -177,6 +179,7 @@ def main():
     ap.add_argument("--own-re", default=cfg.get("contention", "own_re", r"runkit|(^|/)(ps|ioreg)( |$)"))
     ap.add_argument("--foreign-max", type=float, default=float(cfg.get("contention", "foreign_max", 300)))
     ap.add_argument("--cpu-max", type=float, default=float(cfg.get("contention", "cpu_max", 200)))
+    ap.add_argument("--gpu-max", type=float, default=float(cfg.get("contention", "gpu_max", 10)))
     ap.add_argument("--sustain", type=float, default=float(cfg.get("contention", "sustain", 30)))
     ap.add_argument("--interval", type=float, default=float(cfg.get("contention", "interval", 10)))
     ap.add_argument("--tsv")
@@ -193,14 +196,22 @@ def main():
     own = re.compile(a.own_re)
     if cmd == "sample":
         load, gpu, fsum, top = sample(own, a.sample_file)
+        # a sample from a file is a test of the judging: it must not look at this machine
+        seen, why = (None, "the sample comes from a file") if a.sample_file else runkit_machine.users()
+        gpu_users = [u for u in (seen or {}).get("gpu_users", []) if not own.search(u["name"]) and not own.search(u["owner"])]
+        gpu_sum = sum(u["gpu_pct"] for u in gpu_users)
+        if seen and seen["not_available"].get("gpu.procs"):
+            seen, why = None, seen["not_available"]["gpu.procs"]
         if a.json:
             import json
             over = ["other programs use %.0f %% CPU, above %g %%: %s" % (fsum, a.foreign_max, ", ".join("%s %.0f %%" % (n, c) for c, n in top))] if fsum > a.foreign_max else []
             over += ["%s uses %.0f %% CPU, above %g %%" % (top[0][1], top[0][0], a.cpu_max)] if top and top[0][0] > a.cpu_max else []
+            over += ["other programs use %.0f %% of the GPU, above %g %%: %s" % (gpu_sum, a.gpu_max, runkit_machine.said(gpu_users, "gpu_pct"))] if gpu_sum > a.gpu_max else []
             print(json.dumps({"format": "runkit.contention-sample", "version": 1, "load1": load, "gpu_pct": gpu, "foreign_cpu_pct": round(fsum), "over": over,
-                              "top": [{"cpu_pct": c, "name": n} for c, n in top], "foreign_max": a.foreign_max, "cpu_max": a.cpu_max}))
+                              "top": [{"cpu_pct": c, "name": n} for c, n in top], "foreign_max": a.foreign_max, "cpu_max": a.cpu_max, "gpu_max": a.gpu_max,
+                              "gpu_users": gpu_users if seen else None, "gpu_users_unknown": "" if seen else why}))
             return 0
-        print("load1=%s gpu=%s foreign_cpu=%.0f top=%s" % (load, gpu, fsum, "|".join("%.0f %s" % t for t in top)))
+        print("load1=%s gpu=%s foreign_cpu=%.0f top=%s gpu_users=%s" % (load, gpu, fsum, "|".join("%.0f %s" % t for t in top), "|".join("%.0f %s" % t for t in runkit_machine.together(gpu_users, "gpu_pct")) if seen else "?"))
         return 0
     if cmd == "step":
         if not (a.state and a.tsv):

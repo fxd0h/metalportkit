@@ -18,6 +18,7 @@ threshold, format or logic of its own.
 | is this binary and cache current | `is_build_fresh` | `runkit-fresh-gate --dry` |
 | are the built files those of this source; is one on a disk that can go away | `is_build_fresh` | `runkit-fresh-gate --artefacts`, `--media` |
 | did the run go as it should | `is_run_healthy` | `runkit health show`, `check` |
+| which other program used the machine during that run | `what_used_the_machine` | `runkit-machine report` |
 | may these two runs be compared | `can_runs_be_compared` | `runkit-compare runs` |
 | ms without a clock, lost exit codes, large leftovers | `find_traps` | `runkit doctor --report`, `--scripts`, `--dumps` |
 | may these settings go together | `check_switches` | `runkit-switches explain` |
@@ -56,7 +57,7 @@ Results with job output, traces or stored facts carry `_meta.provenance.untruste
 
 ## What the list costs
 
-32 tools with their descriptions and schemas are 31 kB of JSON, about 8,600 tokens (3.6 characters a token, an estimate; it was 25 tools and 6,500). A client that loads tool
+33 tools with their descriptions and schemas are 32 kB of JSON, about 9,000 tokens (3.6 characters a token, an estimate; it was 25 tools and 6,500). A client that loads tool
 definitions when they are needed pays only for the names and the instructions, about 600 tokens. A test keeps both under a limit. A new question goes into an
 existing tool when it is the same question about another input; a rare one stays a command, which `find_command` finds.
 

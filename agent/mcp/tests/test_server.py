@@ -104,8 +104,8 @@ class T(unittest.TestCase):
         self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
         tools = self.idle.rpc("tools/list")["result"]["tools"]
         names = {x["name"] for x in tools}
-        self.assertTrue(18 <= len(names) <= 32, len(names))         # and what the list costs a client that loads it whole:
-        self.assertLess(len(json.dumps(tools)), 32000)
+        self.assertTrue(18 <= len(names) <= 33, len(names))         # and what the list costs a client that loads it whole:
+        self.assertLess(len(json.dumps(tools)), 33500)
         for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
             if n not in ("list_machines", "is_memory_guarded"):
                 self.assertEqual(n in t, n in names, n)
@@ -454,6 +454,27 @@ class T(unittest.TestCase):
         self.says(self.idle.call("is_run_healthy", log=bad, config=rules), "No: traps: 5001, limit 100")
         self.says(self.idle.call("is_run_healthy", log=good, config=rules), "Yes")
         self.fails(self.idle.call("is_run_healthy", run=self.p("guards")), "health.json")
+
+    def test_what_used_the_machine(self):
+        head = {"format": "runkit.machine-report", "version": 1, "file": "x", "about": {"chip": "Chip", "every_s": "5", "least": "a program has a row from 0.5 % of the GPU"},
+                "window": {"seconds": 30.0, "samples": 6}, "words": {}, "not_available": {"fan.rpm": "this machine has no fan"}, "cpu_users": []}
+        value = {"n": 6, "mean": 46.0, "median": 46.0, "p95": 50.0, "worst": 51.0, "unit": "%", "note": ""}
+        def planted(name, users, lines):
+            f = self.write("#!/bin/sh\ncat <<'END'\n%s\nEND\n" % json.dumps(dict(head, values={"gpu.active_pct": value}, gpu_users=users, lines=lines)), "machine", name)
+            os.chmod(f, 0o755)
+            s = Server(dict(self.env, MPK_RUNKIT_MACHINE_BIN=f))
+            self.addCleanup(s.close)
+            return s
+        rec = self.write("# runkit.machine 1\n", "machine", "run1", "machine.tsv")
+        own = {"who": "engine", "name": "engine", "owner": "", "role": "run"}
+        other = {"who": "Browser (page)", "name": "page", "owner": "Browser", "role": "other"}
+        s = planted("busy", [own, other], ["the run itself, engine, used 50 % of the GPU for 30 of 30 s", "Browser (page) used 46 % of the GPU for 12 of 30 s"])
+        r = self.says(s.call("what_used_the_machine", recording=os.path.dirname(rec)), "Browser (page) used 46 % of the GPU for 12 of 30 s", "gpu.active_pct 46")
+        self.assertNotIn("engine", r["answer"])
+        self.assertIn("no fan", r["coverage"])
+        self.says(planted("calm", [own], ["the run itself, engine, used 50 % of the GPU for 30 of 30 s"]).call("what_used_the_machine", recording=rec), "no other program")
+        self.fails(s.call("what_used_the_machine", recording=self.p("machine")), "no recording")
+        self.fails(s.call("what_used_the_machine"), "`recording`")
 
     def test_runs_and_traps(self):
         def run(name, people, x, ms, mhz):

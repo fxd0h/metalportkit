@@ -21,6 +21,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import runkit_machine
+
 MAXCOMLEN = 16   # macOS keeps 16 bytes of a process name; pgrep -x compares against that
 
 
@@ -158,6 +161,13 @@ def state_line(s):
         " (%s)" % stuck if stuck else "")
 
 
+def named(why):
+    """The programs behind "gpu 46 > 10" or "cpu 300 > 200", "" when the recorder cannot tell."""
+    d, _ = runkit_machine.users()
+    key = "gpu" if why.startswith("gpu") else "cpu"
+    return runkit_machine.said(d[key + "_users"], key + "_pct") if d else ""
+
+
 def quiet(q, exes=(), pid_files=(), log=lambda m: None):
     """Wait until the machine is quiet for q['window_s'] (0 = no check). Returns the samples; raises Busy after
     q['max_wait_s']. An unknown GPU reading is not quiet when gpu_max is set (fail closed)."""
@@ -180,6 +190,9 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
             elif q.get("cpu_max") is not None and (s.get("cpu") is None or s["cpu"] > float(q["cpu_max"])):
                 why = "cpu %s > %s" % (s.get("cpu"), q["cpu_max"])
             if why:
+                # the number says that the machine is not quiet, the name says what to close
+                who = named(why) if not app else ""
+                why += " (%s)" % who if who else ""
                 break
             time.sleep(float(q.get("interval_s", 5)))
         state = machine_state()

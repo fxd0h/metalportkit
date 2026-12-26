@@ -239,6 +239,7 @@ class Sanity(unittest.TestCase):
     def test_the_command_compares_by_name_and_says_when_it_did_not(self):
         import contextlib
         import io
+        import json
 
         from framediff import cli
         d = workdir("sanity-cli")
