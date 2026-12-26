@@ -417,6 +417,19 @@ class EndToEnd(unittest.TestCase):
         with open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")) as f:
             self.assertNotIn("APP_QUEUE", f.read())
 
+    def test_inrun_flips_keep_the_frame_the_channel_says_and_need_it(self):
+        for says, decision in (('"acts_from":42', "FASTER"), ("done", "VOID")):
+            d = os.path.join(TEST, "e2e-inrun-frame-" + decision)
+            ctl = write(os.path.join(d, "ctl.py"), "import subprocess, sys\nr = subprocess.run([sys.executable, %r, 'ctl'] + sys.argv[1:], capture_output=True, text=True)\n"
+                        "print(r.stdout.strip() + ' ' + %r); sys.exit(r.returncode)\n" % (FAKE, says))
+            adapter(d, control={"argv": [sys.executable, ctl, "{run_dir}", "{assign...}"], "ok_regex": "^ok ", "frame_regex": '"acts_from":([0-9]+)'}, inrun={"pairs": 3}, min_coverage=0.05)
+            arms(d, [("base", "APP_QUEUE=1"), ("fast", "APP_QUEUE=1 APP_FAST=1")])
+            r, v = experiment(d)
+            self.assertEqual(v["comparisons"][0]["decision"], decision, r.stdout + r.stderr)
+            if decision == "FASTER":
+                with open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")) as f:
+                    self.assertEqual([l.split("\t")[-1].strip() for l in f.read().splitlines()[2:4]], ["42", "42"])
+
     def test_inrun_a_shared_switch_that_never_acts_is_void(self):
         d = os.path.join(TEST, "e2e-inrun-shared")
         adapter(d, inrun={"pairs": 3})
