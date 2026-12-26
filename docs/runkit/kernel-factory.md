@@ -15,6 +15,12 @@ Seven stages. Each one is refused (exit 78) until the one before stands, and a f
 `status [H] [--json]` shows each kernel, its stage and the three forms with cost and picture; `next` says the one thing to do.
 The MCP tool `kernel_status` is the same, read only.
 
+## A price still being proven
+`"leave_out": {"owed": "arms.tsv"}` names the arms file of the run that is still to be done. Stages 2 to 4 and the budget go on; no writer's room
+opens until `price` is run again with the figures. A row that holds other work counts when `others_ms` gives each other program its own time.
+Config `rooms` puts the rooms in another folder (`<rooms>/<name>`, the plain one `<rooms>/<program>-plain`). A report of a replayer that
+reads no clock has `"mhz": null`, `clock_not_measured` and `today_us` (today's form timed in the same run): cost is then `us / today_us`.
+
 ## Quality forms
 - **Normal**: within the Normal limits and cheaper than today's form. The default. It cannot be left out.
 - **Fast**: within the Fast limits and at most `fast_max` (0.8) of Normal's cost. A kernel that failed as Normal and meets both stands as Fast.

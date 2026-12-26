@@ -432,5 +432,62 @@ class History(Base):
         self.run_tool("frobnicate", code=2)
 
 
+
+class Mends(Base):
+    def test_span_with_other_work(self):
+        span = [P, SIB]
+        self.refused("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=3.2), says=("others_ms",))
+        self.refused("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=3.2, others_ms={}), says=("others_ms",))
+        self.refused("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=1.5, others_ms={SIB: 0.9}), says=("0.60 ms",))
+        self.run_tool("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=3.2, others_ms={SIB: 0.2}), says=("3.00 ms",))
+
+    def test_leave_out_owed(self):
+        self.refused("price", P, "--from", self.price_report(leave_out={"owed": "no-such.tsv"}), says=("arms file",))
+        self.put("arms.tsv", "base\nwithout\n")
+        self.run_tool("price", P, "--from", self.price_report(leave_out={"owed": "arms.tsv"}), says=("OWED",))
+        self.add("dusk", "harbour", "--replay", self.replay("dusk"))
+        self.add("noon", "square", "--replay", self.replay("noon"))
+        self.run_tool("goal", P, "--init")
+        with open(self.k("goal", "goal.md")) as f:
+            self.assertIn("not yet measured", f.readline())
+        self.refused("write", P, "--room", "one", "--idea", "share nothing between the threads at all")
+
+    def test_owed_stops_a_room_even_after_the_budget(self):
+        self.put("arms.tsv", "base\n")
+        self.config(rooms="outside")
+        self.run_tool("price", P, "--from", self.price_report(leave_out={"owed": "arms.tsv"}))
+        self.add("dusk", "harbour", "--replay", self.replay("dusk"))
+        self.add("noon", "square", "--replay", self.replay("noon"))
+        self.pages()
+        self.run_tool("goal", P, "--by", "describer")
+        self.run_tool("plain", P, "--open")
+        room = self.path("outside", P + "-plain")
+        self.assertTrue(os.path.isfile(os.path.join(room, "brief.md")))
+        kernel = self.put("outside/%s-plain/plain.metal" % P, "plain kernel")
+        clock = {"mhz": None, "clock_not_measured": "the replayer reads none", "today_us": 1000, "measures": {"mean": 0.001}}
+        res = self.results("plain", sha(kernel), **clock)
+        self.run_tool("plain", P, "--kernel", kernel, "--by", "other", "--session", self.session(room), "--result", *res)
+        today = self.results("today", "today", us=1000, **{k: v for k, v in clock.items()})
+        self.run_tool("write", P, "--budget", *today)
+        self.refused("write", P, "--room", "one", "--idea", "share nothing between the threads at all", says=("owes",))
+        self.run_tool("price", P, "--from", self.price_report())
+        self.run_tool("write", P, "--room", "one", "--idea", "share nothing between the threads at all")
+        self.assertTrue(os.path.isfile(self.path("outside", "one", "brief.md")))
+
+    def test_timing_without_a_clock_needs_today_beside_it(self):
+        self.goal()
+        self.run_tool("plain", P, "--open")
+        kernel = self.put("kernels/%s/rooms/plain/plain.metal" % P, "plain kernel")
+        room = self.k("rooms", "plain")
+        self.run_tool("plain", P, "--kernel", kernel, "--by", "other", "--session", self.session(room), "--result", *self.results("plain", sha(kernel)))
+        bare = self.results("today", "today", mhz=None, clock_not_measured="none here")
+        self.refused("write", P, "--budget", *bare, says=("today_us",))
+
+    def test_a_room_of_another_kernel_or_over_the_state_is_refused(self):
+        self.put("outside/%s-plain/.kernel" % P, SIB + "\n")
+        self.config(rooms="outside")
+        self.goal()
+        self.refused("plain", P, "--open", says=("that of kernel",))
+
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ FORMAT = "runkit.kernel"
 STAGES = ("price", "record", "goal", "plain", "write", "judge", "play")
 FORMS = ("fast", "normal", "high")   # quality levels: every kernel is delivered in these, the player picks
 PAGES = ("What must come out", "Formats", "What may differ", "What the next pass needs")
-DEFAULTS = {"floor_ms": 1.0, "bench_to_play": 0.65, "writers": 2, "letters": 5, "fast_max": 0.8, "level_key": None, "min_n": 3, "clock_pct": 5.0,
+DEFAULTS = {"floor_ms": 1.0, "bench_to_play": 0.65, "writers": 2, "letters": 5, "fast_max": 0.8, "level_key": None, "rooms": None, "min_n": 3, "clock_pct": 5.0,
             "method_words": [], "room_allow": ["/usr/", "/bin/", "/System/", "/Applications/Xcode", "/Library/Developer/", "/dev/null"]}
 # words that tell HOW the original works; a goal page says what must come out
 METHOD = [r"for each", r"loops?", r"iterat\w+", r"step \d", r"first[,]? (?:compute|sample|read|fetch|take)", r"then (?:compute|sample|read|fetch|take)",
@@ -148,6 +148,14 @@ class Kernel:
 
     def path(self, *names):
         return os.path.join(self.dir, *names)
+
+    def room(self, name, *more):
+        """A writer's folder: under the config's 'rooms' when it names one, else beside the state."""
+        base = self.p.d.get("rooms")
+        if not base:
+            return self.path("rooms", name, *more)
+        folder = "%s-plain" % self.program if name == "plain" else name
+        return os.path.join(self.p.where(base), folder, *more)
 
     def note(self, stage, line):
         self.s["history"].append({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "stage": stage, "line": line})
@@ -308,9 +316,14 @@ def price(k, src):
         why.append("timed in scene %r; the scene that decides is %r" % (d.get("scene"), k.p.d["scene"]))
     if d.get("timed") != "as-played":
         why.append("'timed' must be as-played (the game's own settings), got %r" % d.get("timed"))
-    if d.get("programs_in_timed_span") != [k.program]:
-        why.append("the timed span does not hold this program alone ('programs_in_timed_span' = %r): a row of a map with other work in it is no price"
-                   % d.get("programs_in_timed_span"))
+    span, others = d.get("programs_in_timed_span"), d.get("others_ms") or {}
+    if span != [k.program]:
+        rest = [x for x in span or [] if x != k.program]
+        if isinstance(span, list) and k.program in span and rest and all(isinstance(others.get(x), (int, float)) and others[x] >= 0 for x in rest):
+            ms -= sum(others[x] for x in rest)          # the row's other work, each with its own measured time, counted off
+        else:
+            why.append("the timed span does not hold this program alone ('programs_in_timed_span' = %r): a row of a map with other work in it is no price "
+                       "unless 'others_ms' gives every other program its own time" % span)
 
     def evidence(holder, what):
         p = holder.get("log")
@@ -322,8 +335,15 @@ def price(k, src):
 
     evidence(d, "price")
     out = d.get("leave_out")
-    saved = None
-    if not isinstance(out, dict):
+    saved, owed = None, None
+    if isinstance(out, dict) and "owed" in out:
+        plan = out.get("owed")
+        plan = plan if not isinstance(plan, str) or os.path.isabs(plan) else os.path.join(os.path.dirname(os.path.abspath(src)), plan)
+        if not isinstance(plan, str) or not os.path.isfile(plan):
+            why.append("leave_out: 'owed' must name the arms file of the run that is still to be done, got %r" % out.get("owed"))
+        else:
+            owed = os.path.abspath(plan)
+    elif not isinstance(out, dict):
         why.append("no run that leaves the program out ('leave_out': frame_ms_with, frame_ms_without, log)")
     else:
         saved = number(out, "frame_ms_with", "leave_out", 0) - number(out, "frame_ms_without", "leave_out", 0)
@@ -334,7 +354,7 @@ def price(k, src):
         why.insert(0, "it costs %.2f ms as played, under the floor of %g ms: no contract" % (ms, floor))
     like = like_names(k.p, k.program, name)
     k.s["name"] = name
-    k.s["price"] = {"ms": ms, "scene": d.get("scene"), "leave_out_ms": saved, "files": files, "refused": why}
+    k.s["price"] = {"ms": ms, "scene": d.get("scene"), "leave_out_ms": saved, "files": files, "refused": why, "owed": owed}
     k.note("price", "REFUSED: " + "; ".join(why) if why else "%.2f ms in %s" % (ms, d.get("scene")))
     k.save()
     out_lines = []
@@ -343,6 +363,9 @@ def price(k, src):
         out_lines += ["  like: %s (%d program(s), %s)" % (s, n, "%.2f ms" % m if m is not None else "not priced") for s, n, m in like[:8]]
     if why:
         raise Refused(why + out_lines)
+    if owed:
+        return ["price: %.2f ms as played; the run without it is OWED (%s): record, goal, plain and budget go on, no writer's room before it"
+                % (ms, owed)] + out_lines
     return ["price: %.2f ms as played, %.2f ms without it" % (ms, saved)] + out_lines
 
 
@@ -391,7 +414,8 @@ def template(k):
     if os.path.exists(page):
         raise Refused("%s exists: edit it" % page)
     p = k.s["price"]
-    write(page, "%s | %s | %.2f ms as played in %s | a frame without it: %.2f ms shorter\n\n" % (k.program, k.s["name"], p["ms"], p["scene"], p["leave_out_ms"])
+    without = "not yet measured" if p["leave_out_ms"] is None else "%.2f ms shorter" % p["leave_out_ms"]
+    write(page, "%s | %s | %.2f ms as played in %s | a frame without it: %s\n\n" % (k.program, k.s["name"], p["ms"], p["scene"], without)
           + "# Goal\n<what the pass is for in the picture, in two lines>\n\n"
           + "".join("## %s\n<%s>\n\n" % (h, t) for h, t in zip(PAGES, (
               "the result the eye and the next pass need; a formula only where the formula IS the result",
@@ -506,7 +530,10 @@ def results(k, paths, kernel_sha, timed):
         if timed:
             number(d, "us", p, 0.001)
             number(d, "n", p, k.p.d["min_n"])
-            number(d, "mhz", p, 1)
+            if d.get("mhz") is None and d.get("clock_not_measured"):
+                number(d, "today_us", p, 0.001)         # today's form timed in the same run, the two taking turns
+            else:
+                number(d, "mhz", p, 1)
             number(d, "spread_us", p, 0)
             for key in ("limiter", "throughput_pct"):
                 if d.get(key) is None and not d.get("not_measured"):
@@ -585,9 +612,9 @@ def plain(k, kernel, by, reports, session):
     g = k.s["goal"]
     if by.strip().lower() == g["by"].strip().lower():
         raise Refused("the plain kernel is by %s, who wrote the goal pages: another hand, from the pages alone" % by)
-    if os.path.basename(os.path.dirname(os.path.abspath(kernel))) != "plain":
-        raise Refused("the plain kernel lives in its own room: %s" % k.path("rooms", "plain"))
-    calls, found = wall(k, session, k.path("rooms", "plain"))
+    if os.path.dirname(os.path.realpath(kernel)) != os.path.realpath(k.room("plain")):
+        raise Refused("the plain kernel lives in its own room: %s" % k.room("plain"))
+    calls, found = wall(k, session, k.room("plain"))
     if found:
         raise Refused(["the plain kernel's writer left the room: it proves nothing about the pages"] + found[:12])
     ks = sha(kernel)
@@ -608,14 +635,21 @@ def plain(k, kernel, by, reports, session):
 def rooms_init(k):
     """The plain writer's room: the pages, nothing else."""
     k.require("plain")
-    fill_room(k, k.path("rooms", "plain"), "Write a plain, slow, obviously right kernel from these pages alone. No cleverness.")
-    return ["room: %s" % k.path("rooms", "plain")]
+    fill_room(k, k.room("plain"), "Write a plain, slow, obviously right kernel from these pages alone. No cleverness.")
+    return ["room: %s" % k.room("plain")]
 
 
 def fill_room(k, room, brief):
-    if os.path.realpath(room).startswith(os.path.realpath(k.path("judge"))):
+    real = os.path.realpath(room) + os.sep
+    if real.startswith(os.path.realpath(k.path("judge")) + os.sep):
         raise Refused("a room is never in the judge's folder")
+    if (os.path.realpath(k.dir) + os.sep).startswith(real):
+        raise Refused("room %s holds the kernel's state and the judge's pages: a writer must not reach them" % room)
+    mark = os.path.join(room, ".kernel")
+    if os.path.isfile(mark) and text(mark).strip() != k.program:
+        raise Refused("room %s is that of kernel %s" % (room, text(mark).strip()))
     os.makedirs(room, exist_ok=True)
+    write(mark, k.program + "\n")
     for n in pages(k):
         shutil.copyfile(k.path("goal", n), os.path.join(room, n))
     write(os.path.join(room, "brief.md"), "# Brief\n%s\n\nRead only this folder. The original is closed to you in every form; your session record is checked.\n" % brief)
@@ -626,10 +660,10 @@ def budget(k, reports):
     k.require("write")
     got = results_today(k, reports)
     st = k.s.get("write") or {"rooms": {}}
-    st.update(budget={n: {x: d.get(x) for x in ("us", "n", "mhz", "spread_us", "limiter", "throughput_pct", "not_measured")} for n, d in got.items()},
+    st.update(budget={n: {x: d.get(x) for x in ("us", "n", "mhz", "spread_us", "limiter", "throughput_pct", "not_measured", "clock_not_measured")} for n, d in got.items()},
               files={d["file"]: sha(d["file"]) for d in got.values()}, plain=k.s["plain"]["id"])
     k.s["write"] = st
-    k.note("write", "budget: " + ", ".join("%s %.0f us at %.0f MHz" % (n, d["us"], d["mhz"]) for n, d in sorted(got.items())))
+    k.note("write", "budget: " + ", ".join("%s %.0f us at %.0f MHz" % (n, d["us"], d.get("mhz") or 0) for n, d in sorted(got.items())))
     k.save()
     return ["budget set from today's form on the recordings; next: `write %s --room NAME --idea TEXT`" % k.program]
 
@@ -643,6 +677,8 @@ def results_today(k, reports):
 
 def room(k, name, idea):
     k.require("write")
+    if k.s["price"].get("owed"):
+        raise Refused("the price owes the run that leaves the program out (%s): `price` again with its figures before a writer starts" % k.s["price"]["owed"])
     st = k.s.get("write")
     if not st or not st.get("budget") or st.get("plain") != k.s["plain"]["id"]:
         raise Refused("first the budget: `write %s --budget today.json ...` (after the last plain run)" % k.program)
@@ -657,14 +693,14 @@ def room(k, name, idea):
         other = set(re.findall(r"[a-z]{3,}", r["idea"].lower()))
         if len(mine & other) > 0.6 * len(mine | other):
             raise Refused("the idea is that of room %s: each writer begins from a different one" % n)
-    lines = ", ".join("%s: %.0f us at %.0f MHz, limited by %s, throughput %s %%" % (
-        n, b["us"], b["mhz"], b["limiter"] or "not measured", b["throughput_pct"] if b["throughput_pct"] is not None else "not measured")
+    lines = ", ".join("%s: %.0f us %s, limited by %s, throughput %s %%" % (
+        n, b["us"], "at %.0f MHz" % b["mhz"] if b.get("mhz") else "(clock not measured)", b["limiter"] or "not measured", b["throughput_pct"] if b["throughput_pct"] is not None else "not measured")
         for n, b in sorted(st["budget"].items()))
-    fill_room(k, k.path("rooms", name), "Make the goal cheaper than today's form, by any means that keeps the result.\nYour first idea: %s\nToday's cost, to beat: %s.\nHand in three forms, a kernel file each: Fast (at least %d %% cheaper than Normal; say in numbers what is lost), Normal (looks the same as today's), High (better in what is judged: say its cost). Where one makes no sense for this pass, write why." % (idea, lines, round(100 * (1 - k.p.d["fast_max"]))))
+    fill_room(k, k.room(name), "Make the goal cheaper than today's form, by any means that keeps the result.\nYour first idea: %s\nToday's cost, to beat: %s.\nHand in three forms, a kernel file each: Fast (at least %d %% cheaper than Normal; say in numbers what is lost), Normal (looks the same as today's), High (better in what is judged: say its cost). Where one makes no sense for this pass, write why." % (idea, lines, round(100 * (1 - k.p.d["fast_max"]))))
     st["rooms"][name] = {"idea": idea}
     k.note("write", "room %s: %s" % (name, idea))
     k.save()
-    return ["room: %s (brief.md inside)" % k.path("rooms", name)]
+    return ["room: %s (brief.md inside)" % k.room(name)]
 
 
 def hand_in(k, name, form, kernel, session, no_form=None, reason=None):
@@ -686,7 +722,7 @@ def hand_in(k, name, form, kernel, session, no_form=None, reason=None):
     else:
         if form not in FORMS:
             raise Usage("--form fast|normal|high")
-        d = k.path("rooms", name)
+        d = k.room(name)
         if not os.path.realpath(kernel).startswith(os.path.realpath(d) + os.sep):
             raise Refused("the kernel of room %s lies in %s" % (name, d))
         calls, found = wall(k, session, d)
@@ -813,8 +849,14 @@ def judge(k, name, form, reports):
     measures = {}
     for n, d in sorted(got.items()):
         b = st["budget"][n]
-        cycles = abs(d["mhz"] - b["mhz"]) * 100 > k.p.d["clock_pct"] * b["mhz"]
-        ratio = (d["us"] * d["mhz"]) / (b["us"] * b["mhz"]) if cycles else d["us"] / b["us"]
+        paired = not d.get("mhz") or not b.get("mhz")
+        if paired and not d.get("today_us"):
+            raise Refused("%s: no clock here or in the budget: the report needs 'today_us' from the same run" % d["file"])
+        cycles = not paired and abs(d["mhz"] - b["mhz"]) * 100 > k.p.d["clock_pct"] * b["mhz"]
+        if paired:
+            ratio = d["us"] / d["today_us"]
+        else:
+            ratio = (d["us"] * d["mhz"]) / (b["us"] * b["mhz"]) if cycles else d["us"] / b["us"]
         ratios.append(ratio)
         for tier in FORMS:
             fails[tier] += ["%s: %s" % (n, x) for x in over(d.get("measures"), lim[tier])]
@@ -822,7 +864,7 @@ def judge(k, name, form, reports):
             if isinstance(v, (int, float)):
                 measures.setdefault(m, []).append(v)
         rows.append("| %s | %.0f | %.0f | %.0f | %d | %.0f / %.0f | %.3f%s | %s | %s |" % (
-            n, b["us"], d["us"], d["spread_us"], d["n"], b["mhz"], d["mhz"], ratio, " by cycles" if cycles else "",
+            n, b["us"], d["us"], d["spread_us"], d["n"], b["mhz"] or 0, d.get("mhz") or 0, ratio, " by cycles" if cycles else " paired" if paired else "",
             d.get("throughput_pct"), d.get("limiter")))
     bench = statistics.median(ratios)
     letters.append(f["kernel_sha"])
@@ -855,7 +897,7 @@ def judge(k, name, form, reports):
     table = ("| recording | today us | yours us | spread us | n | MHz today / yours | yours / today | throughput %% | limiter |\n|%s\n%s\n" % ("---|" * 9, "\n".join(rows)))
     letter = ("# Round %d, room %s, %s form\n%s. Cost against today's form (median of recordings): %.3f\n\n%s\n## Over the %s limits\n%s\n"
               % (len(letters), name, form, verdict, bench, table, form.capitalize(), "\n".join("- " + x for x in fails[form]) or "- nothing"))
-    out = k.path("rooms", name, "letter-%s-%d.md" % (form, len(letters)))
+    out = k.room(name, "letter-%s-%d.md" % (form, len(letters)))
     write(out, letter)
     k.note("judge", "%s round %d: %s, %.3f of today" % (key, len(letters), verdict, bench))
     k.save()
@@ -1010,7 +1052,7 @@ def next_step(k, st, refused):
     if st == "goal":
         return "%s goal %s %s" % (c, h, "--by WHO" if pages(k) else "--init")
     if st == "plain":
-        if not os.path.isdir(k.path("rooms", "plain")):
+        if not os.path.isdir(k.room("plain")):
             return "%s plain %s --open" % (c, h)
         return "mend the goal pages, then `goal` and `plain` again" if (k.s.get("plain") or {}).get("red") else \
             "%s plain %s --kernel F --by WHO --session S --result R..." % (c, h)
