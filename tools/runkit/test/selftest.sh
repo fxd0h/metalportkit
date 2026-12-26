@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=650
+  DECLARED=651
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1582,6 +1582,7 @@ fi
 
 # ---------------------------------------------------------------- reading: fields of logs, GPU recordings, GPU profiles, pull requests, loose work
 if want reading; then suite "reading tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_reading.py"; fi
+if want gather; then suite "gather tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_gather.py"; fi
 if want cancel; then suite "cancel tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_cancel.py"; fi
 
 # ---------------------------------------------------------------- lessons (parity, windows, stackcheck, liftgaps, trigger, verdict, fingerprint, gpusane)

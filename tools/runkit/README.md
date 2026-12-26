@@ -344,6 +344,13 @@ matching `requeue_glob`) for the marker. `runkit-stall-watch --match ERE --dir-r
 the background or from cron (`--once`). `runkit-cache for BIN` prints the one directory that holds the cache for that
 binary's keys, with exit 3 when none is registered yet and 4 when the registered directory has gone.
 
+### The quiet slot of short timing jobs
+
+A `--class timing` job known to run for at most `[jobs] short_s` seconds (180; from its earlier runs, else from `--timeout`) goes into a slot with the others that ask before it begins. `runkit jobs`
+shows the place and the time. The slot begins when nothing else runs, and is due `[jobs] gather_s` (240) after the first one asked. Until then another job starts only when it is known to end in
+time: give `--timeout`, or it waits. Nothing that runs already is stopped, so a long job started earlier can make the slot later. Jobs that ask after it has begun belong to the next one.
+`gather_s = 0` is the old way (`--drain-max`), which longer timing jobs still use.
+
 ### Job classes: build slots and exclusive measured jobs
 
 `runkit-heavy --class C [--slots N]` is how one host shares its CPU between builds and measurements.

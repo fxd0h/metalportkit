@@ -39,6 +39,7 @@ import runkit_health as health  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
 import runkit_secrets as secrets  # noqa: E402
+import runkit_gather
 import runkit_sched as sched  # noqa: E402
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
@@ -162,6 +163,14 @@ def health_opts(a):
             "power": full(a.get("power")), "paths": [full(p) for p in a.get("path") or []], "from_mark": a.get("from_mark")}
 
 
+def default_cap(cls):
+    """The wall cap of a class when a job names none."""
+    env = cfg.get("caps", cls, None)
+    if env not in (None, ""):
+        return int(float(env))
+    return conf("heavy", "timeout", 3600) if cls == "heavy" else CLASS_CAPS.get(cls, conf("heavy", "timeout", 3600))
+
+
 def make_record(a):
     """a: dict of parsed options -> a fresh queued record (not yet owned by any process)."""
     cls = a.get("cls") or ("check" if a.get("slots") else a.get("default_class") or "heavy")
@@ -181,10 +190,7 @@ def make_record(a):
         drain = max(0.0, conf("jobs", "drain_max_s", 120.0)) or None      # a 0 of the command line stays 0: relaunch keeps it
     cap = a.get("timeout")
     if cap is None:
-        env = cfg.get("caps", cls, None)
-        cap = int(float(env)) if env not in (None, "") else CLASS_CAPS.get(cls, conf("heavy", "timeout", 3600))
-        if cls == "heavy" and env in (None, ""):
-            cap = conf("heavy", "timeout", 3600)
+        cap = default_cap(cls)
     return {
         "id": a.get("id") or new_id(), "name": a.get("name") or "", "owner": a.get("owner") or owner_name(), "cmd": secrets.redact_argv(a["cmd"]), "cwd": os.getcwd(),
         "class": cls, "slots": a.get("slots") or 0, "exclusive": cls == "timing" if fit else not a.get("slots"), "cap_s": cap,
@@ -200,7 +206,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
+        "asked_at": None, "short": None, "no_room": False, "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark") or a.get("after_jobs")),
@@ -546,6 +552,31 @@ class Admission(object):
                   and not (r.get("min_free_mb") and free_mb() < r["min_free_mb"]) and classify(r, reap=False)[0] == "queued"]
         return sorted(others + [j.d], key=lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"]))
 
+    def quiet_slot(self):
+        """(what, why) of runkit_gather for this job. A short timing job writes down once when it asked."""
+        gather_s = float(conf("jobs", "gather_s", 240.0))
+        if not gather_s:
+            return "", ""
+        j, t = self.job, now()
+        if is_short(j.d) and not j["asked_at"]:
+            j.set(asked_at=t)
+        recs, waiting, others = [], set(), []
+        fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+        for r in all_recs():
+            r = j.d if r["id"] == j["id"] else r
+            if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
+                others.append((r, known_left(r, t)))
+            if t - r["queued_at"] > 6 * 3600 or not is_short(r) or r.get("mark_wait"):
+                continue
+            if r["state"] == "queued" and r["id"] != j["id"] and (now() - (r.get("heartbeat") or 0) > fresh or classify(r, reap=False)[0] != "queued"):
+                continue                # its waiter is gone: it holds nobody
+            if r["state"] == "queued" or r.get("started_at"):
+                recs.append(r)
+                if r["state"] == "queued":
+                    waiting.add(r["id"])
+        what, text, ids, start = runkit_gather.decide(j.d, known_s(j.d), recs, waiting, others, t, gather_s, patience_s(), sched.at)
+        return what, sched.Why(text, ids, start) if text else ""
+
     def _give_up_place(self):
         self._drop("gate")
         if self.job["fit"]:
@@ -628,12 +659,24 @@ class Admission(object):
         if why:
             self._drop("gate")      # held back for memory: do not keep others behind a gate this job cannot pass
             return why
-        if j["drain_max"]:
+        what, why = self.quiet_slot()
+        if what == "wait":
+            if is_short(j.d) or j["aside"] or j["held_since"]:
+                if j["aside"] or j["held_since"]:
+                    j.set(aside=None, held_since=None)
+            self._give_up_place()
+            return why
+        if j["drain_max"] and what != "go":
             why = self.stand_aside()
             if why:
                 return why
         if j["fit"]:
-            return self._try_fit()
+            why = self._try_fit()
+            if what == "go":        # held back by the memory of other programs: then its slot must not hold back everybody else
+                stuck = bool(why) and not str(why).startswith(("timing ", "the heavy lock", "the scheduler lock", "an exclusive job"))
+                if stuck != bool(j["no_room"]):
+                    j.set(no_room=stuck)
+            return why
         hp = self.higher_priority_waiter()
         if hp:
             self._drop("gate")      # a waiting exclusive job holds the gate: let the higher-priority job take it
@@ -902,6 +945,32 @@ def timing_line(x):
     return "TIMING %d job(s) that run alone keep %d others waiting, the longest %s: %s. Choice: let them end, or their owner withdraws one: runkit cancel ID" % (
         len(x["timing"]), len(x["waiting"]), mins(x["longest_wait_s"]), "; ".join("%s (%s) of %s, %s %s%s" % (
             r["id"], r["what"], r["owner"] or r["cwd"], r["state"], mins(r["for_s"]), "" if r["left_s"] is None else ", about %s left" % mins(r["left_s"])) for r in x["timing"][:6]))
+
+
+def known_s(r):
+    """How long a job will run at most, as far as it is known: its earlier runs, bounded by its cap; without earlier runs its cap when somebody gave
+    it one (the default cap of a class says nothing). None = not known."""
+    p = sched.profile(r.get("kind") or sched.kind_of(r.get("cmd") or []), sched.machine()) or {}
+    cap = r.get("cap_s") or None
+    if p.get("n") and p.get("seconds") is not None:
+        return min(p["seconds"] * 1.2 + 2, cap or float("inf"))
+    return cap if cap and cap != default_cap(r["class"]) else None
+
+
+def known_left(r, t):
+    e = known_s(r)
+    return None if e is None else max(0.0, r["started_at"] + e - t)
+
+
+def is_short(r):
+    """A timing job that belongs into a quiet slot (runkit_gather): known to run for at most [jobs] short_s seconds. What was found out stays: a job
+    must not leave its slot because its kind got a new longest run meanwhile."""
+    if r.get("class") != "timing" or not r.get("fit"):
+        return False
+    if r.get("short") is None:
+        e = known_s(r)
+        r["short"] = e is not None and e <= float(conf("jobs", "short_s", 180.0))
+    return r["short"]
 
 
 def queue_report(records, t, hold_s, wait_s, aside=1200.0):

@@ -15,6 +15,9 @@
     notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.
   - `[loose] repo, into`: `runkit-loose` runs by itself once a day and at builds, and `runkit jobs` says what is in no build.
   - `runkit outside -- CMD`: a program of somebody else runs in an empty folder outside every repository, without secrets or private words.
+- **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
+  begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and
+  afterwards only what ends before a job that already runs. Before, the first in line stood aside, and each one after it began its patience anew: nine jobs of 20 s waited up to 17 minutes.
 - **May break:** timing jobs have a wall cap of 1800 s (it was 3600): `--timeout S`, or `[caps] timing`.
 - `runkit cancel ID...` withdraws your own queued or running jobs with their whole process tree; the record says who and why. `runkit start --owner`, `MPK_RUNKIT_OWNER`. MCP
   server: `cancel_job`, for jobs of its own session. `runkit jobs` and `list_jobs` say when jobs that run alone keep three or more others waiting.
