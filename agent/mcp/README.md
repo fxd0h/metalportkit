@@ -20,6 +20,7 @@ threshold, format or logic of its own.
 | did the run go as it should | `is_run_healthy` | `runkit health show`, `check` |
 | which other program used the machine during that run | `what_used_the_machine` | `runkit-machine report` |
 | may these two runs be compared | `can_runs_be_compared` | `runkit-compare runs` |
+| change or ask something in a running program | `steer_program` | `ringctl` |
 | ms without a clock, lost exit codes, large leftovers | `find_traps` | `runkit doctor --report`, `--scripts`, `--dumps` |
 | may these settings go together | `check_switches` | `runkit-switches explain` |
 | is my A/B plan valid | `check_experiment` | `runkit-experiment check` |

@@ -15,7 +15,7 @@ when it is listed in the table "same-layer edges" below. There are no cycles.
 |---|---|---|---|
 | L0 | base | `mpk-base` (digest, env lookup, file header, exit codes), `ringtrace` (shared-memory record transport) | std, `libc` |
 | L1 | connection | `probejack`: the one in-process instrumentation API | L0 |
-| L2 | host libraries (linked into the program under test) | `framediff` (output capture and run format), `framediff-metal`, `inputtape`, the macOS input layer, `siltune`, `metalbits`, `cachekey` | L0; L1 only through an optional `probejack` feature |
+| L2 | host libraries (linked into the program under test) | `framediff` (output capture and run format), `framediff-metal`, `inputtape`, the macOS input layer, `siltune`, `metalbits`, `cachekey`, `ringctl` | L0; L1 only through an optional `probejack` feature |
 | L3 | offline libraries (never linked into the program under test) | `rdna2-decode`, `rdna2-oracle`, `revfacts` (store), readers of the L0-L2 formats | L0, L2 format modules (read side) |
 | L4 | tools (processes: Rust binaries, bash, Python) | `ringtrace-tools`, `cachekey-tools` (`cachekey-gate`), `runkit-tools` (`runkit-machine`), `probejack-ctl`, `framediff` tools, `runkit`, `labfarm` (the farm), `inputtape` CLI, `revfacts` CLI | any library (L0-L3); other tools **only as a subprocess** |
 | L5 | agent kit | `agent/` (skills, MCP server, hook examples) | L4 through CLIs and documented files only |
@@ -48,6 +48,7 @@ Hard rules:
 |---|---|---|
 | `mpk-base` | the 128-bit content digest (one algorithm, test vectors in `docs/formats.md`), env lookup with a prefix, env-file parsing, the binary file header (magic + version) helpers, the exit-code constants | know any component, do I/O policy, grow into a utility drawer (new items need a second user first) |
 | `ringtrace` | the 32-byte record, the per-thread rings in shared memory, the producer API, the shared-memory header | give meaning to ids >= 0x100, read config files, judge anything |
+| `ringctl` | the way into a running program: the command and answer rings in shared memory, taken at the program's frame border (`ringctl.h`), and its sender of the same name | carry a path or code in a command, open a socket, know a program's keys (the program publishes them) |
 | `ringtrace-tools` | the collector (drain to the `.rtr.zst` file), the micro bench | interpret application records |
 | `probejack` | **the one entry point for any project**: the only in-process instrumentation API (`pj_*`): events, frame and pass boundaries, GPU times, scalar digests (lane `a` of the `mpk-base` digest), counters, run identity (`identity-<pid>.json`), the control block, record ids 0x0100-0x0FFF, and the capture **sink registry** (`pj_target` forwards to a registered sink) | store payloads itself, depend on `framediff` or any L2 crate, compare, judge, read another tool's registry, keep its own hash |
 | `framediff` | the run directory format and its writer (`Run/FrameWriter/PassWriter`, `fd_*`) for heavy capture frames; the capture sink for `probejack` (feature `probejack`); describing and comparing outputs between runs (pixel and digest differences, sanity, match) | judge timing or noise (GPU times in a run are description only), define its own digest (it uses `mpk-base`), schedule runs |

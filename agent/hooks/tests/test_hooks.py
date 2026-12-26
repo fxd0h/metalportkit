@@ -128,7 +128,7 @@ class T(unittest.TestCase):
         cfg = {"search_roots": ["~/work/app", "~/work/notes"]}
         for bad in ("find / -name x", "find /Users -iname '*.log'", "find ~ -name x 2>/dev/null", 'find "$HOME" -type f', "find %s/ -name x" % home, "find /Volumes -name x",
                     "sudo nice -n 10 find -L / -name x", "timeout 60 find ~/* -name x", "ls; x=$(find / -name y | head -1)", 'echo "$(find / -name y)"', "cd ~ && find . -name x",
-                    "cd / ; find -name x", "bash -c 'find /home/someone -name x'", "find ./src / -name x", "find / -maxdepth 6 -name x"):
+                    "cd / ; find -name x", "bash -c 'find /home/NAME -name x'", "find ./src / -name x", "find / -maxdepth 6 -name x"):
             rc, _, err = hook(f, bad, cfg)
             self.assertEqual(rc, 2, bad)
             self.assertIn("find ~/work/app ~/work/notes -name NAME", err)

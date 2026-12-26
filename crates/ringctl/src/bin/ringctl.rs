@@ -1,5 +1,5 @@
 //! ringctl [-r RING|RUNDIR] [-t SECONDS] list | walk FILE | <command words>
-//! The ring also from RINGCTL_RING; a folder means its ctl.ring. Exit 0 taken, 1 refused, 2 no answer.
+//! The ring also from MPK_RINGCTL_RING; a folder means its ctl.ring. Exit 0 taken, 1 refused, 2 no answer.
 //! walk: a line of the file is a command, or `wait frames N`, or `wait seconds S`; `#` comments. The first line not taken ends it.
 
 use ringctl::{Client, Outcome};
@@ -49,7 +49,7 @@ fn walk(c: &Client, text: &str, limit: Duration) -> u8 {
 
 fn main() -> ExitCode {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
-    let (mut ring, mut limit) = (std::env::var("RINGCTL_RING").ok(), 30.0);
+    let (mut ring, mut limit) = (std::env::var("MPK_RINGCTL_RING").ok(), 30.0);
     while a.len() > 1 && (a[0] == "-r" || a[0] == "-t") {
         if a[0] == "-r" {
             ring = Some(a[1].clone());
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         a.drain(..2);
     }
     let Some(ring) = ring.filter(|_| !a.is_empty()) else {
-        eprintln!("ringctl [-r RING|RUNDIR] [-t SECONDS] list | walk FILE | <command words>   (RINGCTL_RING)");
+        eprintln!("ringctl [-r RING|RUNDIR] [-t SECONDS] list | walk FILE | <command words>   (MPK_RINGCTL_RING)");
         return ExitCode::from(1);
     };
     let mut ring = PathBuf::from(ring);

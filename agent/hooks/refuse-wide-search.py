@@ -14,7 +14,7 @@ def where(path, cwd):
     """The folder a word of the command means."""
     home = os.path.expanduser("~")
     path = re.sub(r"^(~(?=/|$)|\$HOME\b|\$\{HOME\})", lambda m: home, path)
-    path = re.sub(r"(/\*)+/?$", "/", path)                  # `find /Users/x/*` names everything in it
+    path = re.sub(r"(/\*)+/?$", "/", path)                  # `find /Users/NAME/*` names everything in it
     p = os.path.normpath(os.path.join(cwd, path))
     return "/" + p.lstrip("/")
 
