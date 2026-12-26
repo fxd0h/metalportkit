@@ -10,12 +10,24 @@
   runkit-experiment env --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] --out DIR <arm>|--all
       writes DIR/<arm>.env: the EXACT env file that arm launches with (same code as launch, preflight and prebake).
       Any external tool (prebake, cache check, a hand launch) reads this file; nobody rebuilds an env by hand.
+  runkit-experiment rehearse --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F] [--arm LABEL | --all]
+                             [--seconds N | --full] [--json]
+      BEFORE a series: one short run of the base (or of LABEL, or of every arm) through the whole adapter, under the lock, and
+      what is missing: preparation, launch, run folder, log, samples, their fields, world-ready, conditions, effects, stop,
+      what was not put back. No speed is judged and the machine need not be quiet. DIR/rehearsal.json. Exit 0 nothing missing, 1 something is.
+  runkit-experiment rehearse --adapter A.json --from LOG|RUN_DIR [--env-file F] [--json] [VAR=VAL ...]
+      the same for a finished log or run folder: starts nothing; launch, stop and put back are then NOT CHECKED
+  runkit-experiment left DIR [--json]
+      after a series that was stopped or killed: processes of its runs that still live, settings of "put_back" that are not as
+      before, a lock still held, the power state. Changes nothing. Exit 0 nothing left, 1 something is
   runkit-experiment run --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F]
                         [--mode auto|inrun|abab] [--repeats N]
       under one lock: disk budget and quiet-machine gate before every run, launch, world-ready anchor, effect counters
       (0 or overridden = VOID), scene fingerprint + label, window metric with coverage, evidence bundle per run
       (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
-      DIR/plan.json, DIR/verdict.json, DIR/engine.log.
+      DIR/plan.json, DIR/verdict.json, DIR/engine.log. Every arm is prepared again just before each of its runs (preflight,
+      then prebake if that fails). The series ends early after two runs void for one same reason (adapter stop_after_void),
+      or when a run did not put back what "put_back" names; one arm that fails alone is left out and the others go on.
   runkit-experiment judge --adapter A.json DIR          recompute DIR/verdict.json from the run bundles
   runkit-experiment fingerprint --adapter A.json LOG    offline: world-ready time, fingerprint, label and window
       metric of one finished log (no arrival times: an old run can be labelled after the fact)
@@ -35,12 +47,16 @@ Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; ex
 """
 import json
 import os
+import signal
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import mpk_verdict as V  # noqa: E402
+import runkit_app as A  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_left as L  # noqa: E402
+import runkit_rehearse as H  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 
@@ -68,12 +84,69 @@ def summary(v):
     return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
 
 
+def rehearsal(steps, how, o):
+    r = H.report(steps, how)
+    if o.get("out"):
+        with open(os.path.join(o["out"], "rehearsal.json"), "w") as f:
+            json.dump(r, f, indent=1)
+    if o.get("json"):
+        print(json.dumps(r))
+        return V.EXIT[r["verdict"]]
+    for s in steps:
+        print("%-11s %-24s %s%s" % (s["state"], s["step"], s["what"], "\n%-36s -> %s" % ("", s["fix"]) if s.get("fix") else ""))
+    return V.finish("rehearsal", r["verdict"], len(steps), missing=",".join(r["missing"]) or "-", not_checked=len(r["not_checked"]))
+
+
+def left(d, as_json):
+    """What a series left behind, from its state.json and the processes.json of its runs."""
+    sp = os.path.join(d, "state.json")
+    if not os.path.isfile(sp):
+        raise E.EngineError("%s has no state.json: no run of runkit-experiment started there" % d, 3)
+    before, procs, runs = L.read(sp), [], os.path.join(d, "runs")
+    seen = 0
+    for n in sorted(os.listdir(runs)) if os.path.isdir(runs) else []:
+        p = os.path.join(runs, n, "processes.json")
+        if os.path.isfile(p):
+            seen += 1
+            with open(p) as f:
+                procs += L.still(json.load(f))
+    moved = L.moved(before)
+    lock = before.get("lock")
+    held = A.holder(lock) if lock else ""
+    held = held if held.endswith(d) else ""                   # another experiment that holds it now is not a leftover of this one
+    r = {"format": "runkit.experiment-left", "version": 1, "verdict": "FAIL" if procs or moved or held else "PASS", "processes": procs, "not_put_back": moved,
+         "lock": lock, "held_by": held, "power": A.machine_state(), "watched": len(before["paths"]) + len(before["commands"]), "runs_with_processes": seen}
+    if as_json:
+        print(json.dumps(r))
+        return V.EXIT[r["verdict"]]
+    for x in procs:
+        print("PROCESS %d %s (since %s)" % (x["pid"], x["name"], x["start"]))
+    for x in moved:
+        print("NOT PUT BACK " + x)
+    if held:
+        print("LOCK HELD %s by %s" % (lock, held))
+    if not r["watched"]:
+        print("NOTE no path or command was watched (adapter key put_back): moved settings are not known")
+    print("STATE " + A.state_line(r["power"]))
+    return V.finish("left", r["verdict"], len(procs) + len(moved) + bool(held))
+
+
+def stopped(sig, _frame):
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # a second one must not cut the clean-up short
+        signal.signal(s, signal.SIG_IGN)
+    raise E.EngineError("stopped by %s: the program was asked to end and the lock given back; what stayed: runkit-experiment left OUT" % signal.Signals(sig).name, 128 + sig)
+
+
 def main(a):
     if not a or a[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats"), ("--quiet-log", "--all", "--json"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds"), ("--quiet-log", "--all", "--json", "--full"))
+    if cmd == "left":
+        if len(rest) != 1:
+            raise E.EngineError("left takes the --out directory of an experiment")
+        return left(os.path.abspath(rest[0]), o.get("json"))
     if "adapter" not in o:
         raise E.EngineError("--adapter is required")
     ad = E.load_adapter(o["adapter"])
@@ -89,6 +162,9 @@ def main(a):
                                             ad["metric"]["field"])
         print(json.dumps(out))
         return 0 if w is not None else 3
+    if cmd == "rehearse" and o.get("from"):
+        env = R.env_file(o["env-file"]) if o.get("env-file") else {}
+        return rehearsal(H.offline(ad, os.path.abspath(o["from"]), dict(x.split("=", 1) for x in rest if "=" in x), env), o["from"], o)
     if cmd == "effects":
         if not rest:
             raise E.EngineError("effects takes a log file and VAR=VAL ...")
@@ -116,8 +192,10 @@ def main(a):
         v = E.rejudge(rest[0], ad)
         json.dump(v, open(os.path.join(rest[0], "verdict.json"), "w"), indent=1, default=str)
         return summary(v)
-    if cmd not in ("check", "run", "env"):
+    if cmd not in ("check", "run", "env", "rehearse"):
         raise E.EngineError("unknown command %s" % cmd)
+    if "arms" not in o:
+        raise E.EngineError("--arms is required" + (", or --from LOG for a finished run" if cmd == "rehearse" else ""))
     arms = E.load_arms(o["arms"])
     base_env = R.env_file(o["env-file"]) if o.get("env-file") else {}
     mode = o.get("mode", "auto")
@@ -163,7 +241,19 @@ def main(a):
     if not o.get("out"):
         raise E.EngineError("--out DIR is required (results never go to a temporary directory)")
     eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode,
-                   repeats=int(o["repeats"]) if o.get("repeats") else None)
+                   repeats=int(o["repeats"]) if o.get("repeats") else None, echo=not o.get("json"))
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # else the program, its settings and its helpers would stay behind
+        signal.signal(s, stopped)
+    if cmd == "rehearse":
+        steps = []
+        for label in [x["label"] for x in arms] if o.get("all") else [o.get("arm")]:
+            for s in H.live(eng, label, o.get("seconds"), o.get("full")):
+                if o.get("all"):
+                    if s["step"] == "other arms" or (steps and s["step"] in ("arms", "quiet")):
+                        continue
+                    s["step"] = "%s: %s" % (label, s["step"])
+                steps.append(s)
+        return rehearsal(steps, "arm " + (o.get("arm") or arms[0]["label"]) if not o.get("all") else "every arm", o)
     v = eng.run()
     return summary(v)
 

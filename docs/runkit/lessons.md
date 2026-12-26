@@ -247,3 +247,9 @@ On a 24 GB Mac jobs waited ten minutes for memory while the system called 81 % f
 pages leave out the file cache on the active list. File-backed plus anonymous pages equals active plus inactive plus speculative, so file-backed minus inactive
 minus speculative is certainly active. Admission counts half of it: the system does not say which of these pages are dirty or are the code of running programs.
 The guards that stop jobs count as before.
+
+## 42. Rehearse the experiment (25 Dec)
+Two series in one evening gave nothing: every run failed for the same reason. The expression for the run folder began with `^` and the folder was not on the first line
+of the output; and the cache kept the stamp of the last arm prepared, so the arms before it were refused at the start. The static check could not see either, because it
+starts nothing. One short run through the whole adapter shows both in the time of one start: `runkit-experiment rehearse`. A run log you already have shows
+most of it in a second: `rehearse --from LOG`. And a series whose second run is void for the same reason as the first has nothing more to say: it ends there.

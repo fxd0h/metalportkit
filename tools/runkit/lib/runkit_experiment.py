@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
+import runkit_left as L  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 ADAPTER_FORMAT = "runkit.experiment-adapter"
@@ -50,7 +51,7 @@ DEFAULTS = {
     "poll_s": 0.5,
     "max_run_s": 900.0,
     "stop_grace_s": 120.0,
-    "stop_cmd_timeout_s": 60.0,         # bound of the adapter's stop command; a timeout does NOT end the series (see _stop)
+    "stop_cmd_timeout_s": 60.0,         # bound of the adapter's stop command; a timeout makes the run void (see _stop)
     "stop_escalate_wait_s": 120.0,      # after a stop-command timeout: how long the app pid(s) get to exit on their own
     "min_coverage": 0.8,
     "lock": {"path": "", "wait_s": 3600.0},
@@ -67,6 +68,8 @@ DEFAULTS = {
     "require": [],                      # [{"name", "log": REGEX, "absent": bool}]: what the log of EVERY run must (not) show, else VOID
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
+    "put_back": None,                   # {"paths": [...], "argv": [[...]], "may_stay": [names]}: what a run must leave as it was; else the series ends
+    "stop_after_void": 2,               # the series ends after this many runs void for one same reason (0 = never)
     "extends": None,                    # (file level only) path of the adapter this one overlays
     "app_run_dir_regex": None,          # a group in the launcher output naming the program's own run directory
     "binary_names": None,               # {"prefixes": ["APP_"]}: names in the binary must all be in the registry
@@ -159,6 +162,15 @@ def _check_guards(a, path):
                 re.compile(g["log"])
             except re.error as x:
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
+    pb = a.get("put_back")
+    if pb is not None:
+        words = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)
+        if not isinstance(pb, dict) or set(pb) - {"paths", "argv", "may_stay"} or not words(pb.get("paths", [])) or not words(pb.get("may_stay", [])) \
+                or not isinstance(pb.get("argv", []), list) or not all(words(x) and x for x in pb.get("argv", [])):
+            raise EngineError('adapter %s: put_back is {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}' % path, 2)
+    n = a.get("stop_after_void")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise EngineError("adapter %s: stop_after_void is a whole number, 0 = never" % path, 2)
     q = a.get("require") or []
     if not isinstance(q, list):
         raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}' % path, 2)
@@ -497,6 +509,7 @@ class Engine:
         os.makedirs(self.out, exist_ok=True)
         self.logf = open(os.path.join(self.out, "engine.log"), "a")
         self.app_dirs = []
+        self.before, self.last = None, None      # the state the runs must leave as it was; the last run's (tail, context)
 
     def log(self, msg):
         line = "%s %s" % (time.strftime("%T"), msg)
@@ -560,6 +573,24 @@ class Engine:
             return False
         self.log("PREBAKE %s rc=%d (log %s)" % (arm["label"], rc, logp))
         return rc == 0
+
+    def prepare_arm(self, arm, when=""):
+        """Preflight; when it fails and there is a prebake hook, prebake and preflight again. (ok, text)."""
+        ok, txt = self.preflight_arm(arm)
+        self.log("PREFLIGHT %s%s ok=%s %s" % (when, arm["label"], ok, txt[-200:]))
+        if not ok and self.a.get("prebake") and not txt.startswith("binary ") and self.prebake_arm(arm):
+            ok, txt = self.preflight_arm(arm)
+            self.log("PREFLIGHT (after prebake) %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
+        return ok, txt
+
+    def keep_state(self):
+        """Write down what every run must leave as it was (state.json); `left` reads it again, also after the engine was killed."""
+        pb, ctx = self.a.get("put_back") or {}, self.arm_ctx(self.arms[0], "")
+        self.before = L.state([os.path.abspath(os.path.expanduser(x)) for x in expand(pb.get("paths", []), ctx)],
+                              [expand(x, ctx) for x in pb.get("argv", [])])
+        self.before["lock"] = os.path.abspath(os.path.expanduser(self.a["lock"].get("path") or os.path.join(self.out, "experiment.lock")))
+        with open(os.path.join(self.out, "state.json"), "w") as f:
+            json.dump(self.before, f, indent=1)
 
     def preflight_targets(self, mode):
         """Arms whose cache stamp matters: every arm in ABAB, only the base in-run (the candidate is a live flip)."""
@@ -741,7 +772,7 @@ class Engine:
                 txt = open(os.path.join(run_dir, "launcher.out"), errors="replace").read()
             except OSError:
                 txt = ""
-            m = re.search(self.a["app_run_dir_regex"], txt)
+            m = re.search(self.a["app_run_dir_regex"], ANSI.sub("", txt), re.M)
             if not m:
                 return None
             ctx["app_run_dir"] = m.group(1)
@@ -758,7 +789,8 @@ class Engine:
         return bool(ok), (r.stdout + r.stderr).strip()[:300]
 
     def run_one(self, idx, arm, mode, cand_env=None):
-        """One launch. ABAB: the arm for the whole run. In-run: launch as arm (the base), flip to cand_env and back."""
+        """One launch. ABAB: the arm for the whole run. In-run: launch as arm (the base), flip to cand_env and back.
+        The arm is prepared again first: a cache with one stamp holds the setting that was prepared last, not this one's."""
         a = self.a
         run_dir = os.path.join(self.out, "runs", "%02d-%s" % (idx, arm["label"]))
         env = self.arm_env(arm)
@@ -766,6 +798,15 @@ class Engine:
                "env_hash": env_hash(env), "binary_sha": sha16(arm["binary"] or self.binary),
                "binary": arm["binary"] or self.binary, "reasons": [], "verdict": "PASS"}
         res["disk"] = disk_gate(a, self.out, self.app_dirs)
+        self.last = None
+        if a.get("preflight"):
+            ok, txt = self.prepare_arm(arm, "run %d " % idx)
+            if not ok:
+                os.makedirs(run_dir, exist_ok=True)
+                res.update(verdict="VOID", start=time.strftime("%FT%T"), reasons=["not ready before the launch: preflight: %s" % txt])
+                self._write_bundle(run_dir, res, None, [])
+                self.log("RUN %d %s verdict=VOID %s" % (idx, arm["label"], res["reasons"][0]))
+                return res
         res["quiet"] = quiet_gate(a, self.log)
         exes, pf = app_of(a)
         other, t_end = A.running(exes, pf), time.time() + float(a.get("app_exit_wait_s", 120))
@@ -781,7 +822,7 @@ class Engine:
         tail, world, t_wall0 = None, None, time.time()
         win = a["window"]
         touched = [n for n in arm["env"]]
-        schedule, flips, effects_done = [], [], False
+        schedule, flips, effects_done, own = [], [], False, []
         try:
             while True:
                 time.sleep(float(a["poll_s"]))
@@ -811,6 +852,8 @@ class Engine:
                     world = world_t(tail, a.get("world_ready"))
                     if world is not None:
                         self.log("WORLD t=%.2f" % world)
+                        res["world_wall_s"] = round(now - t_wall0, 2)
+                        own = L.tree(p.pid, own)
                         if mode == "inrun":
                             t = world + float(a["inrun"]["warm_s"])
                             for k in range(2 * int(a["inrun"]["pairs"])):
@@ -855,17 +898,32 @@ class Engine:
                     res["reasons"].append("the program exited at t=%.1f before the window ended" % at)
                     break
         finally:
+            own = L.tree(p.pid, own)
+            t_stop = time.time()
             rc, stop_notes = self._stop(p, ctx)
+            res["stop_s"] = round(time.time() - t_stop, 2)
+            left = L.wait_gone(own, (a.get("put_back") or {}).get("may_stay", []))
+            with open(os.path.join(run_dir, "processes.json"), "w") as f:
+                json.dump(own, f)
         if tail is not None:
             tail.poll()
             tail.flush()
-        res["exit"] = rc
+        self.last = (tail, ctx)
+        res["exit"], res["stop_notes"], res["left"] = rc, stop_notes, left
+        for x in left:
+            self.log("LEFT run %d: process %d %s still lives after the stop" % (idx, x["pid"], x["name"]))
+        res["not_put_back"] = L.moved(self.before) if self.before else []
+        for x in res["not_put_back"]:
+            self.log("NOT PUT BACK run %d: %s" % (idx, x))
         for n in stop_notes:
             res["reasons"].append("stop escalated: " + n)
         res["world_t"] = world
         res["wall_s"] = round(time.time() - t_wall0, 2)
         if tail is None or not tail.samples:
-            res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found"))
+            res["reasons"].append("no samples (log %s)" % (res.get("log") or "not found: no launcher line matches app_run_dir_regex"))
+            res["launcher_tail"] = last_lines(os.path.join(run_dir, "launcher.out"), 12)
+            for x in res["launcher_tail"]:
+                self.log("  | " + x)
         res = self._judge_run(res, tail, mode, env, flips, cand_env)
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
@@ -1005,41 +1063,68 @@ class Engine:
             lock.__enter__()
         except A.Busy as x:
             raise EngineError("lock: %s" % x, 75)
+        ended = None
         try:
+            self.keep_state()
             if self.a.get("preflight"):
                 for arm in self.preflight_targets(plan["mode"]):
                     x = next(p for p in plan["arms"] if p["label"] == arm["label"])
                     if x["void"]:
                         continue
-                    ok, txt = self.preflight_arm(arm)
-                    self.log("PREFLIGHT %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
-                    if not ok and self.a.get("prebake") and not txt.startswith("binary "):
-                        if self.prebake_arm(arm):
-                            ok, txt = self.preflight_arm(arm)
-                            self.log("PREFLIGHT (after prebake) %s ok=%s %s" % (arm["label"], ok, txt[-200:]))
+                    ok, txt = self.prepare_arm(arm)
                     if not ok:
                         x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
                         x["void"] = True
             if plan["mode"] == "inrun":
-                n = self.repeats or 1
-                for i in range(n):
-                    runs.append(self.run_one(i, self.arms[0], "inrun", cand_env=self.arms[1]["env"]))
+                todo = [(self.arms[0], "inrun", self.arms[1]["env"])] * (self.repeats or 1)
             else:
-                n = self.repeats or int(self.a["decision"]["min_n"])
-                idx = 0
-                for k in range(n):
+                void = {x["label"] for x in plan["arms"] if x["void"]}
+                todo = []
+                for k in range(self.repeats or int(self.a["decision"]["min_n"])):
                     order = self.arms if k % 2 == 0 else list(reversed(self.arms))   # ABBA..: no fixed position
-                    for arm, x in [(arm, next(p for p in plan["arms"] if p["label"] == arm["label"])) for arm in order]:
-                        if x["void"]:
-                            continue
-                        runs.append(self.run_one(idx, arm, "abab"))
-                        idx += 1
+                    todo += [(arm, "abab", None) for arm in order if arm["label"] not in void]
+            out = set()                                   # arms that will not run again
+            for arm, mode, cand_env in todo:
+                if arm["label"] in out:
+                    continue
+                runs.append(self.run_one(len(runs), arm, mode, cand_env=cand_env))
+                ended = self._go_on(runs, out, len(todo))
+                if ended:
+                    self.log("SERIES ENDED " + ended)
+                    break
         finally:
             lock.__exit__()
-        return self.finish(plan, runs)
+        return self.finish(plan, runs, ended)
 
-    def finish(self, plan, runs):
+    def _go_on(self, runs, out, planned):
+        """After a run: None = go on, else why the series ends. One arm that fails the same way again while another arm has
+        passed is left out (`out`), and the others go on as long as there is a base and a candidate."""
+        r = runs[-1]
+        if r.get("not_put_back"):
+            return "after run %d of %d: it did not put back what it changed, the next run would start from another state: %s" % (
+                len(runs), planned, "; ".join(r["not_put_back"]))
+        limit = int(self.a["stop_after_void"])
+        if r["verdict"] == "PASS" or not limit:
+            return None
+        for why in r["reasons"]:
+            same = [x for x in runs if x["verdict"] != "PASS" and reason_key(why) in map(reason_key, x["reasons"])]
+            if len(same) < limit:
+                continue
+            arms = {x["arm"] for x in same}
+            if len(arms) == 1 and any(x["verdict"] == "PASS" and x["arm"] != r["arm"] for x in runs):
+                out.add(r["arm"])
+                self.log("ARM %s LEFT OUT from here: void %d times for one reason: %s" % (r["arm"], len(same), why))
+                if r["arm"] != self.arms[0]["label"] and any(x["label"] not in out for x in self.arms[1:]):
+                    return None
+            return "after run %d of %d: %d runs void for one same reason: %s" % (len(runs), planned, len(same), why)
+        return None
+
+    def finish(self, plan, runs, ended=None):
         v = judge(plan, runs, self.a)
+        if ended:
+            v["ended_early"] = ended
+            v.setdefault("guards", []).append("series ended " + ended)
+            v["unknowns"].append("series ended " + ended)
         v["experiment"]["out"] = self.out
         json.dump(v, open(os.path.join(self.out, "verdict.json"), "w"), indent=1, default=str)
         for g in v.get("guards", []):
@@ -1058,6 +1143,19 @@ def last_line(path):
     except OSError:
         return "(no output)"
     return lines[-1][:200] if lines else "(no output)"
+
+
+def last_lines(path, n):
+    try:
+        with open(path, errors="replace") as f:
+            return [ANSI.sub("", l.rstrip())[:200] for l in f if l.strip()][-n:]
+    except OSError:
+        return []
+
+
+def reason_key(why):
+    """One reason in two runs: without numbers, paths and what is quoted from the log."""
+    return re.sub(r"0x[0-9a-fA-F]+|-?[0-9]+(\.[0-9]+)?", "#", re.sub(r"(?<![\w.])/[^\s:;,)]+", "PATH", why))
 
 
 def last_before(samples, field, t):
@@ -1092,6 +1190,8 @@ def judge(plan, runs, a):
     for r in runs:
         for x in r.get("require_missing") or []:
             guards.append("run %s (%s) dropped, condition not met: %s" % (r["idx"], r["arm"], x))
+        for x in r.get("left") or []:
+            guards.append("WARN run %s (%s) left a process: %d %s" % (r["idx"], r["arm"], x["pid"], x["name"]))
     dropped = " (%d run(s) dropped for GPU errors)" % len(bad_gpu) if bad_gpu else ""
 
     def guard_work(cand, where, bu, cu):
@@ -1214,7 +1314,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks")} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back")} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards

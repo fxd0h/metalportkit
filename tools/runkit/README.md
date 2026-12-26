@@ -42,7 +42,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
 | `runkit-contention` | Sample the machine while a command runs and say CLEAN or CONTENDED, naming the neighbour. |
 | `runkit-switches` | The switch registry (`runkit.switches 2`: off values, cache class, live flag, effect counters, depends, conflicts, overrides, consequences, forbidden combinations) and its checks (`lint`, `arm`, `gate`, `paths`); the version-1 ledger with conflict rules (`check`); a scan of the source for names used but not listed, or listed but never read (`inventory`). |
 | `runkit-app` | Is the application running (`running`: by process name and pid file, never by command-line text, so a waiter whose command line holds the run command is not the application), and `lock -- COMMAND`: one application at a time, first come first served, never beside a copy started outside the lock, optional quiet-machine wait. The quiet wait (also the one of `runkit-experiment`, which keeps it in `run.json`) reports the power source and mode and the processes stuck exiting (state `?E`) on a `MACHINE` line; it reports them and refuses nothing. The same check is used by the experiment lock and runner, `runkit-heavy` (`busy_exe`) and `runkit-timing` (`busy_exe`). |
-| `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. |
+| `runkit-experiment` | An A/B experiment from an arms table: one lock, disk budget, quiet-machine gate, static switch check, in-run A/B through a live control channel (or ABAB across runs), world-ready anchor, effect counters, scene fingerprint and label, median + bootstrap CI inside one label only, an evidence bundle per run and `verdict.json` with provenance on every number. `rehearse`: one short run, or a finished log, through the whole adapter, and what is missing. `left DIR`: what a stopped series left behind. |
 | `runkit-compare` | Compare N >= 2 runs of the unchanged program and one of the changed one; only differences larger than the run-to-run noise count. `runs A B` compares two runs with their conditions and refuses a verdict when one that is not under test differs ([guards](docs/guards.md)). `logs A B`: the lines only one log has and the values that differ; `logs --runs`: what goes with the bad runs ([lessons](../../docs/runkit/lessons.md), 34). |
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. Rules add phases (anchor events: frames count from the anchor, so runs that load at different paces line up), per-frame alignment with a frame slack, counts compared as rates with a tolerance (per bucket or per phase, per key, and for objects made by counted events), and normalised values (fence values as steps). `--phase P` names only one phase's divergences. `--selftest`. |
 | `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). |
@@ -256,8 +256,29 @@ Verdict guards (off unless the adapter sets them):
   it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
   proof that the program followed it.
 
+- `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
+  must leave as it was. The content of the paths and the output of the commands are written down before the first run
+  (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.
+
 Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
 `judge` on a directory recorded without `work` cannot check it and says so.
+
+**Rehearse before a series.** `runkit-experiment rehearse --adapter A --arms T --out DIR [--binary B] [--env-file E]` makes one
+short run of the base (`--arm LABEL`: of that arm, `--all`: of each) with the engine's own code and says of every step whether it works:
+preparation, launch, run folder, log, samples, each field the adapter names, world-ready, conditions, effects, stop, and what
+was not put back. A step is `OK`, `MISSING` (with the nearest line of the log and what to correct), `WARN` or `NOT CHECKED`; the last is
+never counted as good (a short run does not show that the program lives to the end of the window). Exit 0 when nothing is
+missing, 1 when something is; `DIR/rehearsal.json`. `rehearse --adapter A --from LOG|RUN_DIR [VAR=VAL...]` asks the same of a finished run and starts nothing.
+
+**A series ends early** when `stop_after_void` runs (default 2, 0 = never) are void for one same reason (numbers and paths in the
+reason do not count). When only one arm fails so and another arm has passed, that arm is left out and the others go on. The verdict says so in `ended_early`.
+
+**A cache that holds one setting at a time** needs nothing special: the preflight runs again just before each run, and when it fails the
+`prebake` hook prepares that arm again. An arm that cannot be made ready is a void run without a launch.
+
+**After a stop.** `run` and `rehearse` end their program, wait for its processes and give the lock back when they get TERM, INT or HUP.
+`runkit-experiment left DIR` then says what stayed, also after a kill: processes of the runs that still live, watched settings that are
+not as before, the lock, the power state. It changes nothing.
 
 One source of truth for the env: `runkit-experiment env --adapter A --arms T [--env-file E] [--binary B] <arm>|--all
 --out DIR` writes `DIR/<arm>.env`, byte for byte the file that arm launches with (the engine's own writer is used by

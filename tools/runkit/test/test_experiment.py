@@ -402,7 +402,7 @@ class EndToEnd(unittest.TestCase):
     def test_stop_command_timeout_voids_the_run_and_the_series_continues(self):
         d = os.path.join(TEST, "e2e-stop-timeout")
         adapter(d, stop={"argv": [sys.executable, "-c", "import time; time.sleep(30)"]},
-                stop_cmd_timeout_s=0.5, stop_escalate_wait_s=0.5)
+                stop_cmd_timeout_s=0.5, stop_escalate_wait_s=0.5, stop_after_void=0)   # the rule that ends a series for it is tested in Series
         arms(d, [("base", "-"), ("slow", "APP_SLOW=1")])
         t0 = time.time()
         r, v = experiment(d, extra=["--repeats", "2"])
@@ -944,6 +944,192 @@ class Require(unittest.TestCase):
         t.add("\x1b[2m2026-01-31T23:59:58Z\x1b[0m stats \x1b[3mms\x1b[0m=9", 0)
         t.add("2026-02-01T00:00:03Z stats ms=8", 0)
         self.assertEqual((t.samples[0]["ms"], t.samples[1]["t"] - t.samples[0]["t"]), ("9", 5.0))
+
+
+def cli(*args, **env):
+    r = subprocess.run([sys.executable, BIN] + [str(x) for x in args], capture_output=True, text=True, timeout=120, env=dict(os.environ, **env))
+    return r, (json.loads(r.stdout.splitlines()[-1]) if "--json" in args and r.stdout.startswith("{") else None)
+
+
+LAUNCH = """#!/bin/bash
+# start script of the tests: edits the settings of the program, starts it, puts them back
+D=$1; shift
+%s
+cp "$D/settings" "$D/settings.kept"; echo "moved $APP_LABEL" > "$D/settings"
+%s
+%s
+"$@" > "$D/app.log" 2>&1 & c=$!
+echo "FOLDER $D"
+wait $c
+"""
+
+
+class Rehearse(unittest.TestCase):
+    """Each test plants one fault of an adapter; the rehearsal must name it, and say nothing of the sound one."""
+
+    def world(self, name, top="", trap="trap 'kill $c; mv \"$D/settings.kept\" \"$D/settings\"' EXIT; trap 'exit 143' TERM", helper="", **over):
+        d = os.path.join(TEST, "rehearse-" + name)
+        write(os.path.join(d, "launch.sh"), LAUNCH % (top, trap, helper))
+        write(os.path.join(d, "settings"), "mine\n")
+        o = dict(launch=["bash", "{adapter_dir}/launch.sh", d, sys.executable, FAKE, "run"], log="{app_run_dir}/app.log", app_run_dir_regex=r"^FOLDER (\S+)",
+                 put_back={"paths": [os.path.join(d, "settings")]}, control=None, max_run_s=20, world_timeout_s=1.5)
+        o.update(over)
+        adapter(d, **o)
+        arms(d, [("base", "-"), ("cand", "APP_LANES=4")])
+        return d
+
+    def go(self, d, *more):
+        r, j = cli("rehearse", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"), "--binary", FAKE,
+                   "--out", os.path.join(d, "out"), "--json", *more)
+        self.assertIsNotNone(j, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1 if j["missing"] else 0, r.stderr)
+        return j, {s["step"]: s for s in j["steps"]}
+
+    def test_a_sound_adapter_passes_and_says_what_it_did_not_see(self):
+        d = self.world("sound", require=[{"name": "stats", "log": "stats t="}], window={"end_s": 5.0})
+        j, s = self.go(d, "--seconds", "0.5")
+        self.assertEqual((j["verdict"], j["missing"]), ("PASS", []), j)
+        for x in ("launch", "run folder", "log", "samples", "field frame_ms", "world ready", "condition stats", "stop", "put back"):
+            self.assertEqual(s[x]["state"], "OK", s[x])
+        self.assertEqual(j["not_checked"], ["window", "other arms"])
+        self.assertTrue(os.path.isfile(os.path.join(d, "out", "rehearsal.json")))
+
+    def test_the_folder_line_may_be_anywhere_and_a_wrong_expression_is_named(self):
+        d = self.world("folder", top="echo first line")                   # '^FOLDER' must match a later line too
+        self.assertEqual(self.go(d, "--seconds", "0.3")[1]["run folder"]["state"], "OK")
+        d = self.world("folder2", app_run_dir_regex=r"^FOLDR (\S+)", max_run_s=1.5)
+        j, s = self.go(d)
+        self.assertEqual(s["run folder"]["state"], "MISSING")
+        self.assertIn("run folder", j["missing"])
+
+    def test_a_program_that_ends_at_the_start_shows_its_last_words(self):
+        d = self.world("ends", top="echo 'REFUSED: no such profile'; exit 1")
+        j, s = self.go(d)
+        self.assertIn("launch", j["missing"])
+        self.assertIn("REFUSED: no such profile", s["launch"]["what"])
+
+    def test_samples_fields_world_and_conditions(self):
+        j, s = self.go(self.world("samples", samples={"regex": r"stats T=([0-9.]+) (.*)$"}, max_run_s=1.5))
+        self.assertIn("samples", j["missing"])
+        self.assertIn("the nearest line has 1 of its 1 words: 'stats t=", s["samples"]["what"])
+        j, s = self.go(self.world("field", metric={"field": "frame_msec"}), "--seconds", "0.3")
+        self.assertIn("field frame_msec", j["missing"])
+        self.assertIn("frame_ms", s["field frame_msec"]["what"])
+        j, s = self.go(self.world("ready", world_ready="stat:tris>99000000"))
+        self.assertIn("world ready", j["missing"])
+        self.assertIn("tris went from 0 to", s["world ready"]["what"])
+        j, s = self.go(self.world("cond", require=[{"name": "size", "log": "drawn at 640x360"}]), "--seconds", "0.3")
+        self.assertEqual(j["missing"], ["condition size"])
+
+    def test_an_effect_that_stays_at_zero(self):
+        d = self.world("effect")
+        arms(d, [("base", "-"), ("cand", "APP_INERT=1")])
+        self.assertEqual(self.go(d, "--arm", "cand", "--seconds", "0.3")[0]["missing"], ["effect of APP_INERT"])
+
+    def test_settings_not_put_back_and_a_helper_that_stays(self):
+        d = self.world("left", trap="trap 'kill $c' EXIT; trap 'exit 143' TERM", helper="perl -e 'use POSIX; setsid; sleep 30' > /dev/null 2>&1 &")
+        j, s = self.go(d, "--seconds", "0.3")
+        self.assertEqual(j["missing"], ["put back"])
+        r, l = cli("left", os.path.join(d, "out"), "--json")
+        self.assertEqual((r.returncode, len(l["not_put_back"]), [x["name"] for x in l["processes"]]), (1, 1, ["perl"]), l)
+        os.kill(l["processes"][0]["pid"], 9)
+        write(os.path.join(d, "settings"), "mine\n")
+        r, l = cli("left", os.path.join(d, "out"), "--json")
+        self.assertEqual((r.returncode, l["verdict"]), (0, "PASS"), l)
+
+    def test_a_finished_log_and_a_run_folder(self):
+        d = self.world("done")
+        self.go(d, "--seconds", "0.5")
+        a = os.path.join(d, "adapter.json")
+        for what in (os.path.join(d, "app.log"), os.path.join(d, "out", "runs", "00-base")):
+            r, j = cli("rehearse", "--adapter", a, "--from", what, "--json")
+            self.assertEqual((r.returncode, j["verdict"]), (0, "PASS"), j)
+            self.assertIn("launch", j["not_checked"])
+        log = write(os.path.join(d, "other.log"), "nothing here\n")
+        r, j = cli("rehearse", "--adapter", a, "--from", log, "--json")
+        self.assertEqual((r.returncode, j["missing"]), (1, ["samples"]))
+
+    def test_every_arm(self):
+        j, s = self.go(self.world("all"), "--all", "--seconds", "0.3")
+        self.assertEqual(s["cand: effect of APP_LANES"]["state"], "OK")
+        self.assertEqual(s["base: launch"]["state"], "OK")
+
+
+class Series(unittest.TestCase):
+    """The series ends when going on cannot give anything, and an arm is prepared again before each of its runs."""
+
+    def run_it(self, name, rows, extra=("--mode", "abab"), env=None, **over):
+        d = os.path.join(TEST, "series-" + name)
+        o = dict(decision={"min_n": 2}, window={"start_s": 0.0, "end_s": 0.5}, effect_deadline_s=0.3, fingerprint=[], labels=[{"label": "one", "when": "x>0"}])
+        o.update(over)
+        adapter(d, **o)
+        arms(d, rows)
+        r = subprocess.run([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"),
+                            "--binary", FAKE] + list(extra), capture_output=True, text=True, timeout=120, env=dict(os.environ, **(env or {})))
+        with open(os.path.join(d, "out", "verdict.json")) as f:
+            return r, json.load(f), d
+
+    def test_reason_key(self):
+        k = E.reason_key
+        self.assertEqual(k("the launcher exited (code 1) before any sample: END"), k("the launcher exited (code 0) before any sample: END"))
+        self.assertEqual(k("no log at /a/run-1/x.log"), k("no log at /a/run-22/x.log"))
+        self.assertNotEqual(k("condition not met: size"), k("condition not met: limit"))
+
+    def test_two_runs_void_for_one_reason_end_it(self):
+        rows = [("base", "-"), ("cand", "APP_FAST=1")]
+        r, v, d = self.run_it("ends", rows, launch=["bash", "-c", "echo no such file; exit 1"], decision={"min_n": 4})
+        self.assertEqual((r.returncode, len(v["runs"])), (3, 2), r.stdout)
+        self.assertIn("after run 2 of 8", v["ended_early"])
+        self.assertIn("no such file", r.stdout)
+        r, v, d = self.run_it("never", rows, launch=["bash", "-c", "exit 1"], stop_after_void=0)
+        self.assertEqual((len(v["runs"]), "ended_early" in v), (4, False))
+
+    def test_one_bad_arm_is_left_out_and_the_others_go_on(self):
+        r, v, d = self.run_it("arm", [("base", "-"), ("inert", "APP_INERT=1"), ("fast", "APP_FAST=1")], decision={"min_n": 3})
+        self.assertEqual([x["arm"] for x in v["runs"]], ["base", "inert", "fast", "fast", "inert", "base", "base", "fast"], r.stdout)
+        self.assertNotIn("ended_early", v)
+
+    def test_a_cache_with_one_stamp(self):
+        d = os.path.join(TEST, "series-stamp")
+        hook = write(os.path.join(d, "stamp.sh"), 'S=%s/stamp; want=$(grep APP_ "$2"); case $1 in make) echo "$want" > $S; echo x >> %s/made;; see) [ "$(cat $S 2>/dev/null)" = "$want" ] || { echo "the stamp is of another arm"; exit 1; };; '
+                     'run) [ "$(cat $S)" = "$want" ] || { echo "REFUSED: stamp"; exit 1; }; exec "$3" "$4" run;; esac\n' % (d, d))
+        over = dict(launch=["bash", hook, "run", "{env_file}", sys.executable, FAKE], preflight={"argv": ["bash", hook, "see", "{env_file}"]},
+                    prebake={"argv": ["bash", hook, "make", "{env_file}"]})
+        r, v, d = self.run_it("stamp", [("base", "APP_LANES=4"), ("cand", "APP_FAST=1")], **over)
+        self.assertEqual([x["exit"] is not None and not [y for y in x["reasons"] if "exited" in y] for x in v["runs"]], [True] * 4, r.stdout)
+        del over["prebake"]                                                # nothing can make it ready: no launch at all
+        r, v, d = self.run_it("stamp", [("base", "APP_LANES=4"), ("cand", "APP_FAST=1")], **over)
+        self.assertEqual(r.returncode, 3)
+
+    def test_settings_not_put_back_end_it(self):
+        d = os.path.join(TEST, "series-back")
+        f = write(os.path.join(d, "settings"), "mine\n")
+        r, v, d = self.run_it("back", [("base", "-"), ("cand", "APP_FAST=1")], launch=["bash", "-c", 'echo other > "$0"; exec "$1" "$2" run', f, sys.executable, FAKE], put_back={"paths": [f]})
+        self.assertEqual(len(v["runs"]), 1)
+        self.assertIn("did not put back", v["ended_early"])
+
+    def test_a_stopped_engine_stops_its_program(self):
+        d = os.path.join(TEST, "series-term")
+        adapter(d)
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        p = subprocess.Popen([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"),
+                              "--binary", FAKE, "--mode", "abab"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out = os.path.join(d, "out", "runs", "00-base", "launcher.out")
+        t_end = time.time() + 30
+        while time.time() < t_end and not (os.path.isfile(out) and os.path.getsize(out)):
+            time.sleep(0.05)
+        p.terminate()
+        so, se = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 143, se)
+        r, l = cli("left", os.path.join(d, "out"), "--json")
+        self.assertEqual((r.returncode, l["processes"], l["runs_with_processes"]), (0, [], 1), l)
+
+    def test_typos_are_refused(self):
+        d = os.path.join(TEST, "series-typo")
+        for bad in (dict(put_back={"path": ["x"]}), dict(put_back={"paths": "x"}), dict(put_back={"argv": ["a", "b"]}), dict(stop_after_void=-1), dict(stop_after_void="2")):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, **bad))
+
 
 if __name__ == "__main__":
     os.makedirs(TEST, exist_ok=True)

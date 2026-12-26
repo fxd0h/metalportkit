@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `runkit-experiment rehearse`: before a series, one short run through the whole adapter (or `--from` a finished log, nothing started), and a list of what is
+  missing: preparation, launch, run folder, log, samples, fields, ready event, conditions, effects, stop, settings not put back. In the MCP server: `check_experiment`
+  with `tried_on`, and `read_experiment` on a rehearsal.
+- `runkit-experiment run` ends a series after two runs void for one same reason (adapter `stop_after_void`, 0 = never), and leaves out one arm that fails alone. Twice a
+  series of up to eight runs had failed for one fault of its adapter, every run.
+- `runkit-experiment run` prepares an arm again just before each of its runs (preflight, then the prebake hook when it fails): a cache that holds one setting at a
+  time no longer refuses the arms prepared before the last one. An arm that cannot be made ready is void without a launch.
+- `runkit-experiment`, adapter key `put_back`: files and command outputs a run must leave as they were; a difference ends the series. `runkit-experiment left DIR` says
+  what a stopped or killed series left: processes, settings, lock. `run` ends its program and gives the lock back on TERM, INT and HUP; before, the program stayed.
+- Mended: `^` in `app_run_dir_regex` matched only at the very start of the launcher's output, now at each line.
 - `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
   compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
 - `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.
@@ -18,7 +28,7 @@
   program's path and arguments come from the system now, not from the text of `ps`.
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
-- LESSONS.md: 34 to 40.
+- LESSONS.md: 34 to 42.
 
 ## 0.4.0 (25 December 2026)
 

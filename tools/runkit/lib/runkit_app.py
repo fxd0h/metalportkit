@@ -199,6 +199,21 @@ def quiet(q, exes=(), pid_files=(), log=lambda m: None):
 
 
 # ---------------------------------------------------------------------------------------------- the lock
+def holder(path):
+    """What the holder of a lock wrote about itself ("pid time label"), "" when nobody holds it."""
+    try:
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY)
+    except OSError:
+        return ""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return ""
+    except OSError:
+        return os.read(fd, 1000).decode("utf-8", "replace").strip() or "somebody"
+    finally:
+        os.close(fd)
+
+
 class AppLock:
     """with AppLock(path, exes=..., pid_files=..., wait_s=..., label=...): one holder at a time, first come first served,
     and never while the application runs outside the lock."""

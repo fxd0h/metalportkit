@@ -21,7 +21,10 @@ Name what made AFTER (`--from 'build:...'` or `'experiment:...'`) and give the p
 2. Fresh gate: `runkit-fresh-gate --bin BINARY --cache DIR --env "..."` (exit 78 = refuse). The binary must contain
    every required fix, the cache must belong to the binary's key, and every environment variable must be a known,
    live switch. Never override the gate to "just see".
-3. Write down the expected result and what each outcome decides, before running.
+3. An A/B series: `runkit-experiment rehearse` first, every time the adapter, the program or the start script changed. One short run says what is missing in the
+   whole chain (folder, log, samples, ready event, conditions, effects, what is not put back); `--from LOG` asks it of a run you already have.
+   After a series that was stopped: `runkit-experiment left DIR`.
+4. Write down the expected result and what each outcome decides, before running.
 
 On a Mac that runs GPU jobs, keep the memory watcher running: `runkit memwatch start` (once per machine, with
 `[memwatch] roots` set), and check it with `runkit memwatch status`. A guard around one command protects only that
