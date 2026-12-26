@@ -7,6 +7,8 @@ Used by runkit_experiment (adapter key "put_back") and by `runkit-experiment lef
 import hashlib
 import json
 import os
+import shutil
+import signal
 import subprocess
 import time
 
@@ -133,3 +135,94 @@ def read(path):
     if d.get("format") != FORMAT or d.get("version") != 1:
         raise ValueError("%s is not %s 1" % (path, FORMAT))
     return d
+
+
+# ---------------------------------------------------------------------------------------------- stop
+# A series whose shell was killed leaves the arm's settings in place and the next one is refused. `stop DIR` ends what runs by the
+# launcher's own way and puts back the files that "put_back" names, from the copies taken before the first run.
+RUNNING = "running.json"
+KEEP_MAX = 4 << 20
+
+
+def keep_copies(out, st):
+    """Copy of each watched file of `st` under out/before/, named in st["copies"]. Larger files and directories are not copied."""
+    st["copies"] = {}
+    for i, (p, was) in enumerate(sorted(st["paths"].items())):
+        if was.startswith("file ") and os.path.getsize(p) <= KEEP_MAX:
+            to = os.path.join(out, "before", "%d" % i)
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy2(p, to)
+            st["copies"][p] = to
+    return st
+
+
+def now_running(out, pid, stop_argv, run_dir):
+    tab = procs()
+    d = {"engine": [os.getpid(), tab.get(os.getpid(), {}).get("start")], "launcher": [pid, tab.get(pid, {}).get("start")], "stop": stop_argv,
+         "run_dir": run_dir, "tree": tree(pid)}
+    with open(os.path.join(out, RUNNING), "w") as f:
+        json.dump(d, f)
+
+
+def none_running(out):
+    try:
+        os.remove(os.path.join(out, RUNNING))
+    except OSError:
+        pass
+
+
+def _same(pid, start):
+    return bool(start) and procs().get(pid, {}).get("start") == start
+
+
+def stop(out, wait_s=150.0):
+    """(what was done, what still stands) as two lists of texts."""
+    before = read(os.path.join(out, "state.json"))
+    done, stands = [], []
+    try:
+        with open(os.path.join(out, RUNNING)) as f:
+            run = json.load(f)
+    except (OSError, ValueError):
+        run = None
+    if run and _same(*run["engine"]):
+        os.kill(run["engine"][0], signal.SIGTERM)          # the engine stops its launch and puts back by itself
+        t = time.time() + wait_s
+        while _same(*run["engine"]) and time.time() < t:
+            time.sleep(0.2)
+        done.append("asked the running engine (pid %d) to end" % run["engine"][0])
+        if _same(*run["engine"]):
+            stands.append("the engine (pid %d) still runs after %.0f s" % (run["engine"][0], wait_s))
+            return done, stands
+    if run:
+        pid = run["launcher"][0]
+        live = still(run["tree"] + tree(pid)) if _same(*run["launcher"]) else still(run["tree"])
+        if live:
+            if run.get("stop"):
+                done.append("the launcher's stop command: " + ask(run["stop"])[:200])
+                live = wait_gone(live, wait_s=min(wait_s, 60.0))
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                for x in live:
+                    try:
+                        os.kill(x["pid"], sig)
+                        done.append("%s to %d %s" % (signal.Signals(sig).name, x["pid"], x["name"]))
+                    except OSError:
+                        pass
+                live = wait_gone(live, wait_s=10.0)
+            stands += ["process %d %s lives" % (x["pid"], x["name"]) for x in live]
+    for p, was in sorted(before["paths"].items()):
+        if path_state(p) == was:
+            continue
+        copy = before.get("copies", {}).get(p)
+        if copy:
+            shutil.copy2(copy, p)
+            done.append("put back " + p)
+        elif was == "not there" and os.path.isfile(p):
+            aside = os.path.join(out, "put-aside")
+            os.makedirs(aside, exist_ok=True)
+            to = os.path.join(aside, "%d-%s" % (int(time.time()), os.path.basename(p)))
+            shutil.move(p, to)
+            done.append("moved %s (not there before the series) to %s" % (p, to))
+    stands += moved(before)
+    if not stands:
+        none_running(out)
+    return done, stands

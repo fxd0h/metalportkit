@@ -986,6 +986,7 @@ class Engine:
         self.before = L.state([os.path.abspath(os.path.expanduser(x)) for x in expand(pb.get("paths", []), ctx)],
                               [expand(x, ctx) for x in pb.get("argv", [])])
         self.before["lock"] = os.path.abspath(os.path.expanduser(self.a["lock"].get("path") or os.path.join(self.out, "experiment.lock")))
+        L.keep_copies(self.out, self.before)
         with open(os.path.join(self.out, "state.json"), "w") as f:
             json.dump(self.before, f, indent=1)
 
@@ -1256,6 +1257,7 @@ class Engine:
         res["before"] = CK.before(self.ran)
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
+        L.now_running(self.out, p.pid, expand(a["stop"]["argv"], ctx) if a.get("stop") else None, run_dir)
         tail, world, t_wall0 = None, None, time.time()
         rec, rec_why, t_world = None, "", None
         if a.get("machine") is not None:
@@ -1360,6 +1362,8 @@ class Engine:
                 rec_why = runkit_machine.stop(rec)
             res["stop_s"] = round(time.time() - t_stop, 2)
             left = L.wait_gone(own, (a.get("put_back") or {}).get("may_stay", []))
+            if not left:
+                L.none_running(self.out)
             with open(os.path.join(run_dir, "processes.json"), "w") as f:
                 json.dump(own, f)
         if a.get("machine") is not None:            # beside the result, for the reader; what drops a run for it is said by the adapter (crowded, gpu_alone)

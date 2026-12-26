@@ -1132,6 +1132,37 @@ class HeldBack(unittest.TestCase):
             os.environ.update(old)
 
 
+class Stop(unittest.TestCase):
+    """Made from a real loss: a series stopped by killing its shell left the arm's settings in the copy, and the next one was refused."""
+
+    def test_stop_after_a_killed_engine(self):
+        d = os.path.join(TEST, "stop")
+        kept, made = write(os.path.join(d, "settings"), "as the user had it\n"), os.path.join(d, "settings.arm")
+        adapter(d, put_back={"paths": [kept, made]}, window={"start_s": 0.1, "end_s": 60.0})
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        out = os.path.join(d, "out")
+        p = subprocess.Popen([sys.executable, BIN, "run", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"),
+                              "--out", out, "--binary", FAKE, "--mode", "abab"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        running = os.path.join(out, "running.json")
+        t = time.time() + 60
+        while not os.path.exists(running) and time.time() < t:
+            time.sleep(0.05)
+        with open(running) as f:
+            program = json.load(f)["launcher"][0]
+        p.kill()                        # nothing of the engine's clean-up runs
+        p.wait()
+        write(kept, "the arm's\n")
+        write(made, "the arm's\n")
+        r = subprocess.run([sys.executable, BIN, "stop", out], capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(kept) as f:
+            self.assertEqual(f.read(), "as the user had it\n")
+        self.assertFalse(os.path.exists(made))
+        self.assertIn("put-aside", r.stdout)
+        with self.assertRaises(OSError):
+            os.kill(program, 0)
+
+
 class Require(unittest.TestCase):
     """What a comparison stands on is read back from the log of every run."""
 

@@ -23,6 +23,9 @@ runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F]
       what was not put back. No speed is judged and the machine need not be quiet. DIR/rehearsal.json. Exit 0 nothing missing, 1 something is.
   runkit-experiment rehearse --adapter A.json --from LOG|RUN_DIR [--env-file F] [--json] [VAR=VAL ...]
       the same for a finished log or run folder: starts nothing; launch, stop and put back are then NOT CHECKED
+  runkit-experiment stop DIR
+      end what a series in DIR left running (the engine if it lives, else the adapter's stop command, then signals) and put back the files
+      that "put_back" names from the copies taken before the first run. Exit 0 all as before, 1 something is not.
   runkit-experiment left DIR [--json]
       after a series that was stopped or killed: processes of its runs that still live, settings of "put_back" that are not as
       before, a lock still held, the power state. Changes nothing. Exit 0 nothing left, 1 something is
@@ -180,6 +183,18 @@ def main(a):
         if len(rest) != 1:
             raise E.EngineError("left takes the --out directory of an experiment")
         return left(os.path.abspath(rest[0]), o.get("json"))
+    if cmd == "stop":
+        if len(rest) != 1:
+            raise E.EngineError("stop takes the --out directory of an experiment")
+        try:
+            done, stands = L.stop(os.path.abspath(rest[0]))
+        except (OSError, ValueError) as x:
+            raise E.EngineError("stop: %s" % x)
+        for x in done:
+            print("STOP " + x)
+        for x in stands:
+            print("STILL " + x)
+        return V.finish("stop", "FAIL" if stands else "PASS", len(stands))
     if "adapter" not in o:
         raise E.EngineError("--adapter is required")
     ad = E.load_adapter(o["adapter"])
