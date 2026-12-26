@@ -357,6 +357,7 @@ end must equal the label at the start (a scene fork during the A/B = VOID). Deci
 median per arm, bootstrap CI of the difference, FASTER / SLOWER / SAME / INCONCLUSIVE, judged per label; a candidate
 with no label holding `min_n` runs on both sides is VOID ("cross-label comparison refused"). Every number in
 `verdict.json` carries binary sha, env hash, label, n, coverage and its source. Bundle per run in `DIR/runs/NN-label/`:
+`compilers` in `run.json` and `verdict.json` names every compiler that ran beside a run and the processes that started it.
 `run.json`, `samples.tsv`, `flips.tsv`, `launch.json`, `arm.env`, `reproduce.sh`, `launcher.out`. Also `check`
 (no run), `env`, `judge DIR` (recompute the verdict from the bundles), `fingerprint LOG` and `effects LOG VAR=VAL`
 (label or effect-check a finished log offline). `judge` with an adapter that names another metric field reads that field from the logs, in the same windows. Tests: `test/test_experiment.py` (fake program `test/fake-app.py`).

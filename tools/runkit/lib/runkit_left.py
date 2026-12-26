@@ -53,6 +53,30 @@ def tree(root, known=()):
     return [{"pid": p, "start": tab[p]["start"], "name": tab[p]["name"]} for p in sorted(got) if p in tab]
 
 
+# MTLCompilerService is left out: the measured program itself has it compile.
+COMPILERS = {"cargo", "rustc", "clang", "clang++", "cc", "c++", "gcc", "g++", "swiftc", "swift-frontend", "metal", "metallib", "ld", "ninja", "make", "xcodebuild"}
+
+
+def compilers(own=()):
+    """["rustc, started by cargo < bash (pid N)"]: every compiler that runs now and is not of the launch `own`, with who started it.
+    A build on a machine that is being measured comes in by some door; the name of the parent says which."""
+    tab, mine, out = procs(), {x["pid"] for x in own}, []
+    for pid, v in sorted(tab.items()):
+        if v["name"] not in COMPILERS or pid in mine:
+            continue
+        chain, p = [], v["ppid"]
+        while p in tab and p > 1 and len(chain) < 4:
+            if tab[p]["name"] not in COMPILERS:
+                chain.append("%s (pid %d)" % (tab[p]["name"], p))
+                if len(chain) >= 2:
+                    break
+            p = tab[p]["ppid"]
+        said = "%s, started by %s" % (v["name"], " < ".join(chain) or "a process that has ended")
+        if said not in out:
+            out.append(said)
+    return out
+
+
 def ancestors(pid):
     tab, out = procs(), set()
     while pid in tab and pid > 1 and pid not in out:

@@ -1163,6 +1163,23 @@ class Stop(unittest.TestCase):
             os.kill(program, 0)
 
 
+class Compilers(unittest.TestCase):
+    """Builds reached a measured machine three times in one day, each by another door: the report must say which."""
+
+    def test_the_parent_is_named(self):
+        tab = {10: ("make", 1, "launchd"), 20: ("bash", 1, ""), 21: ("cargo", 20, ""), 22: ("rustc", 21, ""), 30: ("rustc", 1, ""), 40: ("game", 1, "")}
+        fake = {pid: {"name": n, "ppid": pp, "pgid": pid, "start": "x"} for pid, (n, pp, _) in tab.items()}
+        old, E.L.procs = E.L.procs, lambda: fake
+        try:
+            got = E.L.compilers([{"pid": 10}])
+        finally:
+            E.L.procs = old
+        self.assertIn("rustc, started by bash (pid 20)", got)
+        self.assertIn("cargo, started by bash (pid 20)", got)
+        self.assertIn("rustc, started by a process that has ended", got)
+        self.assertEqual(len(got), 3, got)
+
+
 class Require(unittest.TestCase):
     """What a comparison stands on is read back from the log of every run."""
 

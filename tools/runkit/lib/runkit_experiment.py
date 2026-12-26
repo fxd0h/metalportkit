@@ -1265,12 +1265,18 @@ class Engine:
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done, own = [], [], False, []
-        seen, ready_wall = {}, None
+        seen, ready_wall, looked_at = {}, None, 0.0
         sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
         try:
             while True:
                 time.sleep(float(a["poll_s"]))
                 now = time.time()
+                if now - looked_at >= 5.0:
+                    looked_at = now
+                    for x in L.compilers(L.tree(p.pid, own)):
+                        if x not in res.setdefault("compilers", []) and len(res["compilers"]) < 20:
+                            res["compilers"].append(x)
+                            self.log("COMPILER beside run %d: %s" % (idx, x))
                 if tail is None:
                     lp = self._log_path(ctx, run_dir)
                     if lp:
@@ -1971,7 +1977,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same") if r.get(k))} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers") if r.get(k))} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     findings = []
