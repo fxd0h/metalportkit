@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-experiment`, adapter key `require`: conditions that the log of every run must show (or must not). A run that does not is dropped. Two programs were once
+  compared with generated frames and a frame limit on in one of them only; the settings looked right, the logs said otherwise.
+- `runkit-experiment` reads clock times (`2026-01-31T12:00:05.25Z`) as the program time of a sample.
 - `runkit-compare logs A B`: why did this start die and that one live. The first lines that only one log has and the values that differ, without times, addresses, ids
   and counts. `--runs --bad RE PATH...` sorts many runs into good and bad and names the values that go with bad, with the chance of such a split by luck.
 - `runkit-fingerprint source PATH...`: a key over source files that a changed comment or blank line does not move (Rust, the C family, shell, Python).
