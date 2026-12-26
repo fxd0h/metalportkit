@@ -31,7 +31,7 @@ if [ "$mode" = install ]; then
     name="$(basename "$f")"; dest="$bin/$name"
     run=""
     if [ -n "$py" ] && head -n1 "$f" | grep -q python; then run="\"$py\" "; fi
-    if [ -n "$run" ] || [ -n "$py" ] && [ -n "$first$last" ]; then
+    if [ -n "$run" ] || { [ -n "$py" ] && [ -n "$first$last" ]; }; then
       if [ "$dry" = 1 ]; then echo "would: write wrapper $dest -> $run$f"; continue; fi
       [ -e "$dest" ] && [ ! -L "$dest" ] && ! grep -q "$marker" "$dest" && { echo "skip $dest: exists and is not ours" >&2; continue; }
       new="$dest.mpk-new.$$"

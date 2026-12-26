@@ -103,7 +103,9 @@ need_compiler() {
     ask "open that dialog now (xcode-select --install)?" && xcode-select --install >/dev/null 2>&1 || true
     die "command line tools are missing: finish  xcode-select --install  and run this script again"
   fi
-  real cc && real make || { [ "$dry" = 1 ] && { say "DRY RUN: would stop here: no C compiler"; return 0; }; die "$1 needs a C compiler and make: apt install build-essential  (or: dnf groupinstall 'Development Tools')"; }
+  if real cc && real make; then return 0; fi
+  if [ "$dry" = 1 ]; then say "DRY RUN: would stop here: no C compiler"; return 0; fi
+  die "$1 needs a C compiler and make: apt install build-essential  (or: dnf groupinstall 'Development Tools')"
 }
 
 # ---- the release that fits these sources ------------------------------------------------------------------------------
@@ -388,7 +390,7 @@ main() {
   # ---- tools. A machine without its own python3 gets the venv's first on the PATH of the commands; a private zstd goes last
   first=""; last=""
   python_ok python3 || first="$venv/bin"
-  [ "$zstdbin" = "$share/bin/zstd" ] || [ -x "$share/bin/zstd" ] && last="$share/bin"
+  [ ! -x "$share/bin/zstd" ] || last="$share/bin"
   say "installing the bash and Python tools into $prefix/bin"
   if [ "$dry" = 1 ]; then [ ! -f "$src/tools/install.sh" ] || bash "$src/tools/install.sh" --prefix "$prefix" --python "$vpy" --dry-run
   else
