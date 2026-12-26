@@ -21,6 +21,8 @@ opens until `price` is run again with the figures. A row that holds other work c
 Config `rooms` puts the rooms in another folder (`<rooms>/<name>`, the plain one `<rooms>/<program>-plain`). A report of a replayer that
 reads no clock has `"mhz": null`, `clock_not_measured` and `today_us` (today's form timed in the same run): cost is then `us / today_us`.
 
+`room_files` lists files copied into every room (bindings, the submit command, the rules).
+
 ## Quality forms
 - **Normal**: within the Normal limits and cheaper than today's form. The default. It cannot be left out.
 - **Fast**: within the Fast limits and at most `fast_max` (0.8) of Normal's cost. A kernel that failed as Normal and meets both stands as Fast.

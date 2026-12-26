@@ -489,5 +489,13 @@ class Mends(Base):
         self.goal()
         self.refused("plain", P, "--open", says=("that of kernel",))
 
+    def test_room_files(self):
+        self.goal()
+        self.config(room_files=["bindings.h"])
+        self.refused("plain", P, "--open", says=("no file",))
+        self.put("bindings.h", "bindings\n")
+        self.run_tool("plain", P, "--open")
+        self.assertTrue(os.path.isfile(self.k("rooms", "plain", "bindings.h")))
+
 if __name__ == "__main__":
     unittest.main()

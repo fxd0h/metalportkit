@@ -11,7 +11,7 @@ FORMAT = "runkit.kernel"
 STAGES = ("price", "record", "goal", "plain", "write", "judge", "play")
 FORMS = ("fast", "normal", "high")   # quality levels: every kernel is delivered in these, the player picks
 PAGES = ("What must come out", "Formats", "What may differ", "What the next pass needs")
-DEFAULTS = {"floor_ms": 1.0, "bench_to_play": 0.65, "writers": 2, "letters": 5, "fast_max": 0.8, "level_key": None, "rooms": None, "min_n": 3, "clock_pct": 5.0,
+DEFAULTS = {"floor_ms": 1.0, "bench_to_play": 0.65, "writers": 2, "letters": 5, "fast_max": 0.8, "level_key": None, "rooms": None, "room_files": [], "min_n": 3, "clock_pct": 5.0,
             "method_words": [], "room_allow": ["/usr/", "/bin/", "/System/", "/Applications/Xcode", "/Library/Developer/", "/dev/null"]}
 # words that tell HOW the original works; a goal page says what must come out
 METHOD = [r"for each", r"loops?", r"iterat\w+", r"step \d", r"first[,]? (?:compute|sample|read|fetch|take)", r"then (?:compute|sample|read|fetch|take)",
@@ -652,6 +652,11 @@ def fill_room(k, room, brief):
     write(mark, k.program + "\n")
     for n in pages(k):
         shutil.copyfile(k.path("goal", n), os.path.join(room, n))
+    for f in k.p.d["room_files"]:        # what every writer of this project needs: the bindings, the submit command, the rules
+        src = k.p.where(f)
+        if not os.path.isfile(src):
+            raise Refused("config: room_files: no file %s" % src)
+        shutil.copy(src, os.path.join(room, os.path.basename(src)))
     write(os.path.join(room, "brief.md"), "# Brief\n%s\n\nRead only this folder. The original is closed to you in every form; your session record is checked.\n" % brief)
 
 
