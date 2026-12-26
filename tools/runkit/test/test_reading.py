@@ -76,6 +76,14 @@ class Fields(unittest.TestCase):
         self.assertEqual([(g["group"], g["logs"], g["fields"]["gpu_ms"]["median"]) for g in j["groups"]], [("base", 1, 10.0), ("cand", 1, 8.0)])
         self.assertIn("effect counter 0", j["left_out"][0]["why"])
 
+    def test_a_measuring_that_disturbs_is_not_compared_with_a_plain_run(self):
+        plain, timer, timer2 = (write(log(x, extra=e), "disturb", n, "app.log") for x, e, n in ((20, "", "a-1"), (26, "timer on disturbs=order,cost:4%\n", "b-1"), (27, "timer on disturbs=cost:5%,order\n", "c-1")))
+        r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", plain, timer)
+        self.assertEqual((r.returncode, j["groups"], j["compared"]), (78, [], []))
+        self.assertIn("cost,order", j["refused"])
+        r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", timer, timer2)
+        self.assertEqual((r.returncode, len(j["compared"])), (0, 1), "made in the same way")
+
     def test_wrong_use(self):
         p = write(log(20), "use", "x.log")
         for a in (["--field", "a b", p], ["--field", "x", "--where", "x~1", p], ["--field", "x"], ["--field", "x", "--line", "(", p], ["--field", "frame_ms", "--base", "nope", p]):
@@ -343,6 +351,53 @@ class Loose(unittest.TestCase):
         j = go("runkit-loose", "--repo", d, "--into", "build", "--into", "changed", "--into", "forgotten", "--json")[1]
         self.assertEqual((j["branches"], j["worktrees"][0]["new"]), ([], 1))
         self.assertEqual(go("runkit-loose", "--repo", d, "--into", "nope")[0].returncode, 3)
+        # by itself: `runkit jobs` starts the look, and the next one says it
+        import time
+        cf = write('[loose]\nrepo = "%s"\ninto = "build"\n' % d, "loose.toml")
+        e = dict({k: v for k, v in os.environ.items() if not k.startswith(("MPK_", "RUNKIT_"))}, MPK_RUNKIT_HOME=os.path.join(TEST, "loose-home"), MPK_RUNKIT_CONFIG=cf)
+        jobs = lambda: subprocess.run([sys.executable, os.path.join(BIN, "runkit"), "jobs"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, env=e).stdout
+        self.assertIn("LOOSE not looked at yet", jobs())
+        for _ in range(100):
+            if os.path.exists(os.path.join(TEST, "loose-home", "loose.json")):
+                break
+            time.sleep(0.1)
+        self.assertIn("LOOSE 2 branch(es) and 1 worktree(s) hold work that is not in build", jobs())
+
+
+class Outside(unittest.TestCase):
+    def test_a_program_of_somebody_else_sees_nothing_of_ours(self):
+        repo = os.path.join(TEST, "private")
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        secret, free = write("the secretgame notes\n", "private", "notes.md"), write("a question\n", "private", "question.txt")
+        e = dict(os.environ, MPK_RUNKIT_HOME=os.path.join(TEST, "home-out"), OUR_ROOT=repo, OUR_TOKEN="x1y2")
+
+        def run(*a):
+            return subprocess.run([sys.executable, os.path.join(BIN, "runkit"), "outside"] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=e, cwd=repo)
+        r = run("--", "cat", "notes.md")
+        self.assertEqual(r.returncode, 78)
+        self.assertIn("inside the repository", r.stderr)
+        self.assertEqual(run("--word", "secretgame", "--", "echo", "about SecretGame").returncode, 78)
+        self.assertEqual(run("--word", "secretgame", "--give", secret, "--", "true").returncode, 78)
+        self.assertEqual(run("--", "sh", "-c", "cat %s" % secret).returncode, 78, "a path inside the text of a shell")
+        if repo_top(TEST):                               # the tests' folder lies in this repository: such a home is refused too
+            r = run("--", "true")
+            self.assertEqual(r.returncode, 78)
+            self.assertIn("lies inside the repository", r.stderr)
+        # the same with a home that counts as outside
+        drive = ("import sys; sys.path[:0] = %r; import runkit_outside as O; real, home = O.repo_of, %r; O.repo_of = lambda p: None if O.os.path.realpath(p).startswith(home) else real(p); sys.exit(O.main(sys.argv[1:]))"
+                 % ([os.path.join(HERE, "..", "lib"), os.path.join(HERE, "..", "..", "lib")], os.path.realpath(e["MPK_RUNKIT_HOME"])))
+        r = subprocess.run([sys.executable, "-c", drive, "--word", "secretgame", "--give", free, "--", "sh", "-c", "pwd; ls; env; exit 5"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=e, cwd=repo)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("question.txt", r.stdout.split())
+        self.assertNotIn("notes.md", r.stdout)
+        for x in ("OUR_ROOT", "OUR_TOKEN", "x1y2", repo + "\n"):
+            self.assertNotIn(x, r.stdout)
+        self.assertIn("OUR_ROOT", r.stderr)
+
+
+def repo_top(p):
+    r = subprocess.run(["git", "-C", p, "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True)
+    return r.stdout.strip()
 
 
 if __name__ == "__main__":

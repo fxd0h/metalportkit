@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Guards, each made from a mistake that cost a measurement or an evening, and each with a test that makes the mistake again:
+  - `runkit start --after ID`, `--after-ok ID`: steps are chained by the id of the job before; with `--after-ok` the next one is refused when that one failed. A name that is no
+    job is an error at once. Hook `refuse-waiting-loops.py` refuses a loop that waits by looking for a process name.
+  - `runkit-experiment`, adapter key `alike`: numbers the log gives of the machine or the program (cores, clock, power). A run unlike the runs of the base is dropped.
+  - A log that says `disturbs=WHAT` was made by a measuring that changes what it measures: `runkit-compare fields` refuses to compare it with a plain run (78).
+  - `revfacts withdraw ID --why TEXT --by ID`: a claim that no longer holds is shown only with what holds now. `revfacts tried WORDS --notes DIR`: was this tried, from the store and from
+    notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.
+  - `[loose] repo, into`: `runkit-loose` runs by itself once a day and at builds, and `runkit jobs` says what is in no build.
+  - `runkit outside -- CMD`: a program of somebody else runs in an empty folder outside every repository, without secrets or private words.
+- **May break:** timing jobs have a wall cap of 1800 s (it was 3600): `--timeout S`, or `[caps] timing`.
 - `runkit cancel ID...` withdraws your own queued or running jobs with their whole process tree; the record says who and why. `runkit start --owner`, `MPK_RUNKIT_OWNER`. MCP
   server: `cancel_job`, for jobs of its own session. `runkit jobs` and `list_jobs` say when jobs that run alone keep three or more others waiting.
 - `runkit-gpucap profile` gives what the GPU really did, for each encoder: executed instructions, time, what limited it, and the mean of 92 hardware counters (M5

@@ -1,6 +1,6 @@
 # Claude Code hooks for metalportkit work
 
-Four `PreToolUse` hooks for the Bash tool. A hook is a script the harness runs before a tool call; it can allow
+`PreToolUse` hooks: five for the Bash tool, one for the tool that starts sub-agents. A hook is a script the harness runs before a tool call; it can allow
 the call, block it (exit 2, message back to the model) or ask the user. They enforce, in the harness, rules that
 prompts only suggest. Python 3 standard library only.
 
@@ -9,6 +9,8 @@ prompts only suggest. Python 3 standard library only.
 | `block-rm.py` | stops `rm`, `rmdir`, `unlink`, `shred`, `find -delete`, `find -exec rm`, `git clean -f`, also behind `sudo`, `nice`, `env`, `xargs`, `sh -c` | block; suggests moving files to a discard folder |
 | `fresh-gate-before-run.py` | for a command matching `run_pattern`, runs `runkit-fresh-gate --wrap -- COMMAND` first | block when the gate refuses, fails, or is missing |
 | `refuse-heavy-while-timing.py` | a build, test or big copy while the timing lock or batch hold is held | block; suggests `runkit-heavy --` (commands that already use it pass) |
+| `refuse-waiting-loops.py` | a loop with `sleep` that waits by looking for a process name (`pgrep`, `ps` with `grep`) | block; names `runkit start --after-ok ID` and `runkit wait` |
+| `refuse-untried-brief.py` | (Agent, Task) a brief of `brief_min_chars` (1500) or more without a line `Tried before:` | block; names `revfacts tried` |
 | `warn-machine-role.py` | a job of a class the target machine's role forbids (build or analysis on a timing machine, a timing job on a build machine) | ask the user, or block with `role_mode: "block"` |
 
 ## Install

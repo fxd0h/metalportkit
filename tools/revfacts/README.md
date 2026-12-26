@@ -37,6 +37,14 @@ revfacts import-tsv symbols names.tsv ; revfacts export-tsv facts
 
 Imports are idempotent: importing the same file again writes nothing.
 
+### Was this tried, and does it still hold
+```sh
+revfacts tried half size shadows --notes ~/notes          # facts, negatives, and per note the LAST line that holds every word; exit 1 = nothing found
+revfacts withdraw 12ab34cd56ef --why "a build ran beside it" --by 98fe76dc54ba
+```
+A withdrawn fact stays readable, but every search shows why it was withdrawn and the fact that holds now, at the end of a chain of corrections. `MPK_REVFACTS_NOTES`
+(folders or files separated by `:`) is read each time. Notes are searched by words: another word for the same thing is not found.
+
 ## Dependencies
 
 revfacts needs nothing beyond Python. **Adding, querying and TSV import work standalone.** One part needs an external tool:

@@ -99,6 +99,8 @@ def queue():
             [] if q["fit"] else [_title(x) for x in out["running"] if q["exclusive"] or x["exclusive"] or x["class"] == q["class"]]
     out["holders_too_long"] = [J.report_line(x) for x in J.current_report()]
     keep = J.timing_report([(r, J.classify(r, reap=False)[0]) for r in J.all_recs()], J.now())
+    import runkit_loosewatch
+    out["loose_work"] = runkit_loosewatch.line() or None
     out["timing_keeps_waiting"] = J.timing_line(keep) if keep else None
     rc, txt, err = _tool("runkit-pending", "check", "--json")
     try:

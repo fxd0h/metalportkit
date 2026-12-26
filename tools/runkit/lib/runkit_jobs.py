@@ -2475,6 +2475,10 @@ def cmd_jobs(argv):
             x = timing_report([(r, classify(r, reap=False)[0]) for r in all_recs()], now())
             if x:
                 print(timing_line(x))
+            import runkit_loosewatch
+            line = runkit_loosewatch.line()
+            if line:
+                print(line)
             line = room_line()
             if line:
                 print(line)

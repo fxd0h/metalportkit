@@ -354,6 +354,8 @@ def list_jobs(a):
         bits.append("%d more wait" % (len(q["queued"]) - 3))
     if q.get("timing_keeps_waiting"):
         bits.append(q["timing_keeps_waiting"])
+    if q.get("loose_work"):
+        bits.append(q["loose_work"])
     if q["lost"]:
         bits.append("%d LOST (will never finish): %s" % (len(q["lost"]), some(map(nm, q["lost"]), 2)))
     unread = [x for x in q.get("results_not_read") or [] if x["state"] != "QUEUED/RUNNING"]
@@ -584,7 +586,9 @@ def what_do_logs_say(a):
             args += [f, a[k]]
     if a.get("adapter"):
         args += ["--adapter", path_of(a, "adapter")]
-    r = run_json("runkit-compare", args + list(a.get("logs") or []), ok=(0, 3), timeout=110, fix="runkit-compare fields -h says what each option takes")
+    r = run_json("runkit-compare", args + list(a.get("logs") or []), ok=(0, 3, 78), timeout=110, fix="runkit-compare fields -h says what each option takes")
+    if r["refused"]:
+        return result("Not comparable: %s." % r["refused"], {"logs": r["logs"]}, next="compare runs made in the same way; an order or a ranking read from a disturbed log is not that of the plain program", untrusted=True)
     left = "; ".join("%s: %s" % (os.path.basename(os.path.dirname(x["log"])) + "/" + os.path.basename(x["log"]), x["why"]) for x in r["left_out"][:3])
     if not r["groups"]:
         return result("Nothing can be said: %s." % (left or "no log"), {"left_out": r["left_out"]}, untrusted=True)

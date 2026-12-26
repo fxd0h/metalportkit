@@ -1109,6 +1109,19 @@ class Series(unittest.TestCase):
         self.assertEqual(len(v["runs"]), 1)
         self.assertIn("did not put back", v["ended_early"])
 
+    def test_a_run_in_another_state_of_the_machine_does_not_count(self):
+        # what each run logs of the machine: 18 cores, and in the second one 12 for a part of the window
+        d = os.path.join(TEST, "series-alike")
+        n = os.path.join(d, "n")
+        sh = write(os.path.join(d, "cores.sh"), 'echo x >> "%s"; N=$(wc -l < "%s"); { while :; do echo "cores 18 of 18"; [ $N = 2 ] && echo "cores 12 of 18"; sleep 0.05; done; } & k=$!; trap "kill $k" EXIT; trap "exit 143" TERM; "$1" "$2" run & wait $!\n' % (n, n))
+        over = dict(launch=["bash", sh, sys.executable, FAKE], alike=[{"name": "cores", "log": r"cores ([0-9]+) of", "max_diff_pct": 0}], decision={"min_n": 1})
+        r, v, _ = self.run_it("alike", [("base", "-"), ("cand", "APP_FAST=1")], extra=("--mode", "abab", "--repeats", "2"), **over)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID", "PASS", "PASS"], r.stdout)
+        self.assertIn("another state: cores was 12 to 18, in the runs of the base 18", r.stdout)
+        for bad in ([{"name": "a"}], [{"name": "a", "log": "x"}], [{"name": "a", "log": "(x)", "field": "y"}]):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(os.path.join(TEST, "alike-typo"), alike=bad))
+
     def test_a_run_with_a_broken_picture_does_not_count(self):
         try:
             import numpy  # noqa: F401

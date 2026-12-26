@@ -15,10 +15,12 @@
       --require RE   a log without such a line is left out and named; --forbid RE: a log with one
       --group RE     group 1 of RE on the path is the group; default: the arm of a run folder, else all logs are one group
       --base NAME    the group the others are compared with (default: the first)
+A log that holds `disturbs=WHAT` (a timer or probe that changes the order or the cost of what it measures, for example disturbs=order,cost:4%) is
+compared only with logs that say the same, and never with a plain run: refused, exit 78. --disturbed-ok REASON shows the medians, not the comparison.
 One log is one unit: its median. A group shows the median of its logs and their lowest and highest. Two groups are compared from two logs a
 side on: beyond = every log of one side is above every log of the other; this says that they are apart, not that it is proven
 (with n logs a side the chance of that by luck is printed). A judged A/B is `runkit-experiment`.
-Exit: 0 answered | 2 usage | 3 nothing to answer from (no log, no sample, a field in none)."""
+Exit: 0 answered | 78 refused | 2 usage | 3 nothing to answer from (no log, no sample, a field in none)."""
 import glob, json, math, os, re, sys
 
 import runkit_experiment as E
@@ -41,7 +43,7 @@ def options(a):
         k = a[i][2:]
         if a[i] == "--json":
             o["json"] = True
-        elif a[i].startswith("--") and k in ("field", "line", "where", "require", "forbid", "adapter", "group", "base", "after", "window", "last"):
+        elif a[i].startswith("--") and k in ("field", "line", "where", "require", "forbid", "adapter", "group", "base", "after", "window", "last", "disturbed-ok"):
             i += 1
             if i >= len(a):
                 raise Usage("--%s needs a value" % k)
@@ -124,6 +126,16 @@ def samples(lines, names, rxs):
         t = E.program_time(next(x for x in m.groups() if x).replace(",", ".")) if m else None
         out.append((t, dict(carried, **got)))
     return out
+
+
+def disturbs(log):
+    """What the log says that its own measuring changed, as a set of words ("" = it says nothing)."""
+    out = set()
+    with open(log, errors="replace") as f:
+        for l in f:
+            for m in re.findall(r"\bdisturbs=([\w:.,%+-]+)", l) if "disturbs=" in l else ():
+                out |= {x.split(":")[0] for x in m.split(",") if x and x not in ("none", "nothing")}
+    return ",".join(sorted(out))
 
 
 def read(log, o, names, ad):
@@ -211,7 +223,7 @@ def answer(o, paths):
         if why:
             left.append({"log": name, "group": arm, "why": why})
             continue
-        r = {"log": name, "group": arm, "samples": len(rows), "median": {}, "low": {}, "high": {}}
+        r = {"log": name, "group": arm, "samples": len(rows), "disturbs": disturbs(log), "median": {}, "low": {}, "high": {}}
         for f, spec in fields:
             v = [x for x in (value(row, spec) for row in rows) if x is not None]
             if v:
@@ -235,8 +247,13 @@ def answer(o, paths):
             if v:
                 row["fields"][f] = {"median": median(v), "low": min(v), "high": max(v), "logs": len(v)}
         groups.append(row)
+    said = sorted({r["disturbs"] for r in logs})
+    refused = None
+    if len(said) > 1:
+        refused = "some logs were made by a measuring that changes what it measures (%s), others not or in another way: %s" % (
+            "; ".join(x for x in said if x), "; ".join("%s: %s" % (os.path.basename(os.path.dirname(r["log"])) + "/" + os.path.basename(r["log"]), r["disturbs"] or "nothing") for r in logs[:6]))
     pairs = []
-    for g in groups[1:]:
+    for g in groups[1:] if not refused else []:
         for f, _ in fields:
             b, c = groups[0]["fields"].get(f), g["fields"].get(f)
             if not b or not c:
@@ -248,7 +265,7 @@ def answer(o, paths):
                 p["apart"] = "beyond" if c["low"] > b["high"] or c["high"] < b["low"] else "inside the spread"
                 p["by_luck"] = 2.0 / math.comb(b["logs"] + c["logs"], b["logs"])
             pairs.append(p)
-    return {"format": "runkit.compare-fields", "version": 1, "groups": groups, "compared": pairs, "logs": logs, "left_out": left}
+    return {"format": "runkit.compare-fields", "version": 1, "refused": refused, "groups": groups if not refused or o.get("disturbed-ok") else [], "compared": pairs, "logs": logs, "left_out": left}
 
 
 def main(a):
@@ -267,6 +284,9 @@ def main(a):
     except E.EngineError as x:
         print("runkit-compare fields: %s" % x, file=sys.stderr)
         return x.code
+    if r["refused"] and not o.get("disturbed-ok"):
+        print(json.dumps(r) if o.get("json") else "REFUSED " + r["refused"])
+        return 78
     if o.get("json"):
         print(json.dumps(r))
         return 0 if r["groups"] else 3

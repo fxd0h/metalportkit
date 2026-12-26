@@ -8,6 +8,7 @@
   runkit jobs   [--all] [--json] [--ack-lost]                      queued / running / lost / finished
   runkit jobs relaunch ID                                          run a job again from its RECORDED command, cwd and env
   runkit cancel ID... [--why TEXT]                                 withdraw your own queued or running jobs, whole process tree
+  runkit outside [--give FILE] -- CMD...       run a program of somebody else in an empty folder outside every repository
   runkit quiet  [--json]                       may a measured run start here now, and if not, what is in the way
   runkit plan   [--for timing|gpu|cpu] -- CMD  which class and slots CMD should be queued with, and why
   runkit queue  [--json]                       what runs, what waits and why, what was lost, what ended in the last hour
@@ -110,12 +111,18 @@ def main(argv):
         sys.stdout.write(__doc__ + "\n")
         return 0 if len(argv) >= 2 else 2
     c, rest = argv[1], argv[2:]
+    if c in ("start", "run", "jobs", "queue"):
+        import runkit_loosewatch
+        runkit_loosewatch.tick(build=c in ("start", "run") and "build" in rest[:8])
     if c == "start":
         return J.cmd_start(rest)
     if c == "wait":
         return J.cmd_wait(rest)
     if c == "jobs":
         return J.cmd_jobs(rest)
+    if c == "outside":
+        import runkit_outside
+        return runkit_outside.main(rest)
     if c == "cancel":
         import runkit_cancel
         return runkit_cancel.main(rest)

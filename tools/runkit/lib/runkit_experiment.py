@@ -69,6 +69,7 @@ DEFAULTS = {
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
     "picture": None,                    # {"shots": PATH, "against_base": bool, "differs": "warn"|"void", "set": [NAME=VALUE]}: a run whose pictures are broken is dropped
+    "alike": [],                        # [{"name", "log": REGEX with one number | "field": NAME, "max_diff_pct": N}]: state of the machine or program in the window; a run unlike the base's is dropped
     "put_back": None,                   # {"paths": [...], "argv": [[...]], "may_stay": [names]}: what a run must leave as it was; else the series ends
     "stop_after_void": 2,               # the series ends after this many runs void for one same reason (0 = never)
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -163,6 +164,16 @@ def _check_guards(a, path):
                 re.compile(g["log"])
             except re.error as x:
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
+    al = a.get("alike") or []
+    for c in al if isinstance(al, list) else [None]:
+        if not isinstance(c, dict) or set(c) - {"name", "log", "field", "max_diff_pct"} or not c.get("name") or bool(c.get("log")) == bool(c.get("field")) \
+                or isinstance(c.get("max_diff_pct", 0), bool) or not isinstance(c.get("max_diff_pct", 0), (int, float)):
+            raise EngineError('adapter %s: alike is a list of {"name": TEXT, "log": REGEX or "field": NAME, "max_diff_pct": N}, got %r' % (path, c), 2)
+        try:
+            if c.get("log") and re.compile(c["log"]).groups != 1:
+                raise EngineError("adapter %s: alike %s: log needs one group, the number" % (path, c["name"]), 2)
+        except re.error as x:
+            raise EngineError("adapter %s: alike %s: %s" % (path, c["name"], x), 2)
     pc = a.get("picture")
     if pc is not None and (not isinstance(pc, dict) or set(pc) - {"shots", "against_base", "differs", "set"} or not pc.get("shots") or pc.get("differs", "warn") not in ("warn", "void")
                            or not isinstance(pc.get("against_base", False), bool) or not isinstance(pc.get("set", []), list)):
@@ -421,6 +432,43 @@ def require_missing(spec, lines):
         elif hit is None:
             out.append("%s: no log line matches %s" % (c["name"], c["log"]))
     return out
+
+
+def alike_values(spec, tail, t0, t1):
+    """{name: median of the number in the window, or None}. The lowest value counts too: cores that were taken for a part of the window were taken."""
+    out = {}
+    for c in spec:
+        if c.get("field"):
+            v = [R.num(s.get(c["field"])) for s in cut(tail.samples, t0, t1)]
+        else:
+            rx = re.compile(c["log"])
+            v = [R.num(m.group(1)) for _, t, l in tail.lines if t is not None and t0 <= t < t1 for m in [rx.search(l)] if m]
+        v = [x for x in v if x is not None]
+        out[c["name"]] = {"median": D.median(v), "low": min(v), "high": max(v)} if v else None
+    return out
+
+
+def drop_unlike(runs, spec, base):
+    """The runs, with those VOID that ran in another state than the good runs of the base (its median)."""
+    runs = [dict(r, reasons=list(r["reasons"])) for r in runs]
+    for c in spec or []:
+        val = lambda r: (r.get("alike") or {}).get(c["name"])
+        ref = [val(r)["median"] for r in runs if r["arm"] == base and r["verdict"] == "PASS" and val(r)]
+        for r in runs:
+            if r["verdict"] != "PASS":
+                continue
+            v, why = val(r), None
+            if not v or not ref:
+                why = "%s is not known for this run or for the base" % c["name"]
+            else:
+                m = D.median(ref)
+                off = max(abs(x - m) for x in v.values())
+                if off > abs(m) * float(c.get("max_diff_pct", 0)) / 100.0:
+                    why = "%s was %g to %g, in the runs of the base %g" % (c["name"], v["low"], v["high"], m)
+            if why:
+                r["verdict"], r["unlike"] = "VOID", why
+                r["reasons"].append("ran in another state: " + why)
+    return runs
 
 
 def at_value(samples, field, t):
@@ -934,6 +982,9 @@ class Engine:
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
         self._picture_guard(res, ctx)
+        if a.get("alike") and tail is not None and res.get("world_t") is not None:
+            t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
+            res["alike"] = alike_values(a["alike"], tail, *((t0, t1) if mode == "abab" else (res["world_t"], 1e18)))
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
@@ -1224,6 +1275,10 @@ def judge(plan, runs, a):
     base = plan["arms"][0]
     comps, unknowns, guards = [], [], []
     work = a.get("work")
+    runs = drop_unlike(runs, a.get("alike"), base["label"])
+    for r in runs:
+        if r.get("unlike"):
+            guards.append("run %s (%s) dropped, it ran in another state: %s" % (r["idx"], r["arm"], r["unlike"]))
     bad_gpu = [r for r in runs if (r.get("gpu_errors") or {}).get("n")]
     for r in bad_gpu:
         guards.append("run %s (%s) dropped: %d GPU error(s)" % (r["idx"], r["arm"], r["gpu_errors"]["n"]))
@@ -1357,7 +1412,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture")} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike")} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards
