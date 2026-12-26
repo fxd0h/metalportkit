@@ -5,6 +5,7 @@ import time
 
 import runkit_decide as D
 import runkit_machine
+import runkit_screen
 
 
 def spec_problem(m):
@@ -119,5 +120,9 @@ def state(res):
         out.append("pressure " + (", ".join("%s %s" % kv for kv in sorted(p.items())) if isinstance(p, dict) else str(p)))
     if not out:
         out = ["power state not recorded (%s)" % (m.get("unknown") or 'adapter key "machine"')]
+    if res.get("screen"):
+        out.append(" then ".join(runkit_screen.distinct(res["screen"])))
+    else:
+        out.append("screen not recorded")
     b = res.get("before")
     return ", ".join(out) + ("; in the 10 min before: " + ("; ".join(b[:3]) or "nothing of the queue") if b is not None else "")

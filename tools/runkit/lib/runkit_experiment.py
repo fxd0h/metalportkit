@@ -33,6 +33,7 @@ import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
+import runkit_screen  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 ADAPTER_FORMAT = "runkit.experiment-adapter"
@@ -66,6 +67,7 @@ DEFAULTS = {
     "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
+    "screen": None,                     # "on": a lit, unlocked screen from start to end, else no start and VOID; "any" or left out: it runs and the verdict warns
     "held_back": None,                  # {"gpu_busy_pct" (60), "power_under_pct" (70), "clock_under_pct" (95), "usual": {"system_w","gpu_mhz"}, "min_earlier" (3)}: a run of a busy GPU in the fast mode far under the usual power and clock is VOID; on with `machine`, false = off
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
@@ -207,6 +209,8 @@ def _check_guards(a, path):
         raise EngineError('adapter %s: gpu_alone is {"max_pct": N, "ok": [PROGRAM...], "tools": [PROGRAM...]}, or false' % path, 2)
     if ga and a.get("machine") is None:
         raise EngineError('adapter %s: gpu_alone needs the recorder (adapter key "machine")' % path, 2)
+    if a.get("screen") not in (None, "on", "any"):
+        raise EngineError('adapter %s: screen is "on" or "any"' % path, 2)
     hb = a.get("held_back")
     if hb is not None and hb is not False and (not isinstance(hb, dict) or set(hb) - set(runkit_machine.HELD_BACK)
                                                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for k, v in hb.items() if k != "usual")
@@ -1242,6 +1246,15 @@ class Engine:
                 self.log("RUN %d %s verdict=VOID %s" % (idx, arm["label"], res["reasons"][0]))
                 return res
         res["quiet"] = quiet_gate(a, self.log)
+        if a.get("screen") == "on":
+            now = runkit_screen.read()
+            if not runkit_screen.lit(now):
+                os.makedirs(run_dir, exist_ok=True)
+                res.update(verdict="VOID", start=time.strftime("%FT%T"), screen={"start": now, "changes": [], "end": now})
+                res["reasons"] = [runkit_screen.judged(res["screen"], "on")[0] + "; not launched"]
+                self._write_bundle(run_dir, res, None, [])
+                self.log("RUN %d %s verdict=VOID %s" % (idx, arm["label"], res["reasons"][0]))
+                return res
         exes, pf = app_of(a)
         other, t_end = A.running(exes, pf), time.time() + float(a.get("app_exit_wait_s", 120))
         while other and time.time() < t_end:          # the previous run may still be exiting
@@ -1255,6 +1268,7 @@ class Engine:
         self.log("HUSH-WINDOW %.0f" % self.window_s(mode, cands))
         res["start"] = time.strftime("%FT%T")
         res["before"] = CK.before(self.ran)
+        screen = runkit_screen.Watch(self.log)
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
         tail, world, t_wall0 = None, None, time.time()
@@ -1361,6 +1375,7 @@ class Engine:
                     break
         finally:
             own = L.tree(p.pid, own)
+            res["screen"] = screen.stop()
             t_stop = time.time()
             rc, stop_notes = self._stop(p, ctx)
             self.ran = (t_wall0, time.time())
@@ -1411,6 +1426,11 @@ class Engine:
         why = CK.attach(res, a["metric"], tail, os.path.join(run_dir, "machine.tsv") if rec and not rec_why else None,
                         (lambda t: t_world + (t - world)) if t_world else None, exes + list((a.get("machine") or {}).get("own") or []))
         self._void(res, [why] if why else [])
+        why, warning = runkit_screen.judged(res["screen"], a.get("screen"))
+        self._void(res, [why] if why else [])
+        if warning:
+            res.setdefault("warnings", []).append(warning)
+            self.log("WARNING run %s: %s" % (idx, warning))
         self.log("STATE run %d %s" % (idx, CK.state(res)))
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
@@ -1661,6 +1681,10 @@ class Engine:
 
     def run(self):
         self.need_proofs()
+        if self.a.get("screen") == "on":
+            now = runkit_screen.read()
+            if not runkit_screen.lit(now):
+                raise EngineError("nothing was started: the adapter asks for a lit, unlocked screen: %s" % runkit_screen.words(now), 75)
         plan = self.plan()
         json.dump(plan, open(os.path.join(self.out, "plan.json"), "w"), indent=1)
         for x in plan["arms"]:
@@ -1822,6 +1846,7 @@ def judge(plan, runs, a):
     if held:
         guards.append("WARN the runs waited %.0f s in all for a quiet machine; among those over the limit: %s" % (sum((r.get("quiet") or {}).get("waited_s") or 0 for r in runs), "; ".join(
             "%s%s %.0f s" % (k[0], " in " + k[1] if k[1] else "", s) for k, s in sorted(held.items(), key=lambda x: -x[1])[:4])))
+    guards += runkit_screen.lines(runs, a.get("screen"))
     for r in runs:
         if r.get("unlike"):
             guards.append("run %s (%s) dropped, it ran in another state: %s" % (r["idx"], r["arm"], r["unlike"]))
@@ -1977,7 +2002,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers") if r.get(k))} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers", "screen") if r.get(k))} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     findings = []
@@ -2055,6 +2080,8 @@ def judge_again(out, adapter):
                 new["warnings"] = [warning] if warning else []
             else:
                 reasons += [x for x in old["reasons"] if x.startswith("effect counter 0")]          # read block by block in the run
+            why_screen = runkit_screen.judged(old.get("screen"), adapter.get("screen"))[0]
+            reasons = [x for x in reasons if not x.startswith(runkit_screen.NOT_READ)] + ([why_screen] if why_screen else [])
             new["require_missing"] = guard_require(adapter.get("require"), t, w, adapter)
             reasons += ["condition not met: " + x for x in new["require_missing"]]
             new["same"] = same_values(adapter.get("require"), t, w, adapter)

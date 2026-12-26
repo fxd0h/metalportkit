@@ -29,6 +29,8 @@ import runkit_criteria as C  # noqa: E402
 import runkit_experiment as E  # noqa: E402
 import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
+import runkit_runs  # noqa: E402
+import runkit_screen as S  # noqa: E402
 
 BIN = os.path.join(ROOT, "bin", "runkit-experiment")
 SWB = os.path.join(ROOT, "bin", "runkit-switches")
@@ -36,6 +38,11 @@ APPB = os.path.join(ROOT, "bin", "runkit-app")
 FAKE = os.path.join(HERE, "fake-app.py")
 TEST = os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.join(ROOT, "..", "..", "target", "mpk-test"),
                     "experiment-%d" % os.getpid())
+# the engine looks at the screen of the machine: the tests give it a lit one, whatever this machine's is now
+os.makedirs(TEST, exist_ok=True)
+with open(os.path.join(TEST, "screen.json"), "w") as f:
+    json.dump({"users": [{"kCGSSessionOnConsoleKey": True}], "displays": [[0, 3840, 2160, 60.0]]}, f)
+os.environ["MPK_RUNKIT_SCREEN"] = os.path.join(TEST, "screen.json")
 
 REGISTRY = """# runkit.switches 2
 name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
@@ -1130,6 +1137,123 @@ class HeldBack(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(old)
+
+
+def screen_file(path, locked=False, asleep=0, displays=None):
+    """An injected answer of the two screen sources (MPK_RUNKIT_SCREEN)."""
+    u = {"kCGSSessionOnConsoleKey": True}
+    if locked:
+        u["CGSSessionScreenIsLocked"] = True
+    return write(path, json.dumps({"users": [u], "displays": [[asleep, 3840, 2160, 60.0]] if displays is None else displays}))
+
+
+class Screen(unittest.TestCase):
+    LIT = {"locked": False, "display": "on", "displays": [[3840, 2160, 60.0]]}
+    DARK = {"locked": True, "display": "off", "displays": [[3840, 2160, 60.0]]}
+
+    def rec(self, *s):
+        return {"start": s[0], "changes": [{"t": 1, "state": x} for x in s[1:-1]], "end": s[-1]}
+
+    def test_read_from_a_given_file(self):
+        d = os.path.join(TEST, "screen-read")
+        old = os.environ.get("MPK_RUNKIT_SCREEN")
+        try:
+            os.environ["MPK_RUNKIT_SCREEN"] = screen_file(os.path.join(d, "s.json"))
+            self.assertEqual(S.read(), self.LIT)
+            self.assertEqual(S.words(S.read()), "screen unlocked, display on, 1 display(s) 3840x2160@60 Hz")
+            screen_file(os.path.join(d, "s.json"), locked=True, asleep=1)
+            self.assertEqual(S.read(), self.DARK)
+            for text in ('{"users": null, "displays": null}', '{"users": [], "displays": []}', "not json", '{"users": [{}]}'):
+                write(os.path.join(d, "s.json"), text)
+                self.assertEqual(S.words(S.read()), "screen lock not read, display not read", text)
+            os.environ["MPK_RUNKIT_SCREEN"] = os.path.join(d, "none")
+            self.assertFalse(S.lit(S.read()))
+        finally:
+            os.environ.pop("MPK_RUNKIT_SCREEN")
+            if old is not None:
+                os.environ["MPK_RUNKIT_SCREEN"] = old
+
+    def test_the_real_sources_answer_in_the_same_shape(self):
+        old = os.environ.pop("MPK_RUNKIT_SCREEN", None)
+        try:
+            s = S.read()
+            self.assertEqual(set(s), {"locked", "display", "displays"})
+            self.assertIn(s["display"], ("on", "off", None))
+            if sys.platform == "darwin":
+                self.assertTrue(S.console_users(), "IOConsoleUsers was not read")
+                self.assertIn(s["locked"], (True, False))
+        finally:
+            if old is not None:
+                os.environ["MPK_RUNKIT_SCREEN"] = old
+
+    def test_judged(self):
+        lit, dark, unread = self.LIT, self.DARK, S.screen_of({})
+        for spec in ("on", "any", None):
+            self.assertEqual(S.judged(self.rec(lit, lit), spec), ("", ""), spec)
+        for bad in (dark, unread, dict(lit, locked=True), dict(lit, display="off")):
+            self.assertIn("asks for a lit, unlocked screen", S.judged(self.rec(lit, bad, lit), "on")[0])
+        self.assertIn("changed during the run", S.judged(self.rec(lit, dict(lit, displays=[[1920, 1080, 60.0]])), "on")[0])
+        for spec in ("any", None):
+            why, warn = S.judged(self.rec(dark, dark), spec)
+            self.assertEqual(why, "")
+            self.assertIn("dark screen only", warn)
+            self.assertIn("not known to hold", S.judged(self.rec(unread, unread), spec)[1])
+        self.assertIn("not recorded", S.judged(None, "on")[0])
+        self.assertEqual(S.judged(None, None), ("", ""))
+
+    def test_a_change_between_the_looks_is_kept(self):
+        seen, said = [self.LIT, self.DARK], []
+
+        def look():
+            return seen.pop(0) if seen else self.LIT
+        w = S.Watch(said.append, every_s=0.01, look=look)
+        t_end = time.time() + 10
+        while len(w.rec["changes"]) < 2 and time.time() < t_end:
+            time.sleep(0.01)
+        rec = w.stop()
+        self.assertEqual([c["state"] for c in rec["changes"]], [self.DARK, self.LIT])
+        self.assertIn("display off", said[0])
+        quiet = S.Watch(said.append, every_s=60, look=lambda: self.LIT).stop()
+        self.assertEqual(quiet["changes"], [])
+
+    def test_runs_with_different_screens_are_loud(self):
+        runs = [{"idx": 0, "screen": self.rec(self.LIT, self.LIT)}, {"idx": 1, "screen": self.rec(self.DARK, self.DARK)}]
+        self.assertIn("DIFFERENT SCREENS", S.lines(runs, None)[0])
+        self.assertEqual(S.lines([runs[0], dict(runs[0], idx=1)], None), [])
+        a = {"conds": {"X": "0"}, "screen": "lit"}
+        why = runkit_runs.compare(a, dict(a, conds={"X": "1"}, screen="dark"), {"X"}, None)["why"]
+        self.assertIn("THE SCREEN DIFFERS: lit against dark", why)
+        self.assertEqual(runkit_runs.compare(a, dict(a, conds={"X": "1"}), {"X"}, None)["why"], [])
+
+    def test_end_to_end(self):
+        d = os.path.join(TEST, "screen-run")
+        lit = screen_file(os.path.join(d, "lit.json"))
+        dark = screen_file(os.path.join(d, "dark.json"), locked=True, asleep=1)
+        now = os.path.join(d, "now.json")
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+
+        def go(spec, start, launch=None):
+            screen_file(now) if start == lit else screen_file(now, locked=True, asleep=1)
+            adapter(d, **dict({"screen": spec, "decision": {"min_n": 1}}, **({"launch": launch} if launch else {})))
+            return experiment(d, extra=["--repeats", "1", "--mode", "abab"], env={"MPK_RUNKIT_SCREEN": now})
+
+        r, v = go("on", lit)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+        self.assertIn("screen unlocked, display on", [x for x in r.stdout.splitlines() if "STATE run 0" in x][0])
+        with open(os.path.join(d, "out", "runs", "00-base", "run.json")) as f:
+            self.assertEqual(json.load(f)["screen"]["end"]["display"], "on")
+        r, v = go("on", dark)
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("nothing was started", r.stdout + r.stderr)
+        r, v = go("any", dark)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+        self.assertTrue([x for x in v["unknowns"] if "dark screen only" in x], v["unknowns"])
+        swap = [sys.executable, "-c", "import os, shutil, sys; shutil.copy(%r, %r); os.execv(sys.executable, [sys.executable, %r, 'run'])" % (dark, now, FAKE)]
+        r, v = go("on", lit, swap)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
+        self.assertIn("changed during the run", " ".join(v["runs"][0]["reasons"]))
+        with self.assertRaises(E.EngineError):
+            E.load_adapter(adapter(d, screen="lit"))
 
 
 class Stop(unittest.TestCase):

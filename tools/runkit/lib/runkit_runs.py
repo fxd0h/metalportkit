@@ -3,6 +3,7 @@ a report for milliseconds without their clock (`runkit doctor --report`)."""
 import fnmatch, json, os, re, sys
 
 import runkit_health as health
+import runkit_screen
 
 REFUSED = 78
 CLOCK_PCT = 5.0
@@ -37,6 +38,9 @@ def compare(a, b, tested, conf):
         why.insert(0, "the scene differs: %s against %s" % (a.get("scene") or "none", b.get("scene") or "none"))
     if a.get("machine") != b.get("machine"):
         why.append("the machine differs: %s against %s" % (a.get("machine"), b.get("machine")))
+    sa, sb = a.get("screen"), b.get("screen")
+    if (sa or sb) and sa != sb:
+        why.insert(0, "THE SCREEN DIFFERS: %s against %s" % (sa or "not recorded", sb or "not recorded"))
     if not ca or not cb:
         why.append("no condition was recorded in %s" % " and ".join(n for n, c in (("A", ca), ("B", cb)) if not c))
     for t in tested:
@@ -89,6 +93,15 @@ def show(d):
     print("COMPARE-RUNS verdict=%s differ=%d reasons=%d" % (d["verdict"], len(d["differ"]), len(d["why"])))
 
 
+def screen_of_run(d):
+    """{"screen": words} from the run.json of runkit-experiment beside the health.json, else {}."""
+    try:
+        with open(os.path.join(d, "run.json")) as f:
+            return {"screen": " then ".join(runkit_screen.distinct(json.load(f)["screen"]))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def main(argv):
     """runs [--json] [--config FILE] --under-test NAME[,NAME] A B"""
     try:
@@ -97,6 +110,8 @@ def main(argv):
             raise health.BadConfig("runs needs two run directories, A (before) and B (after)")
         try:
             a, b = health.read_run(pos[0]), health.read_run(pos[1])
+            for d, r in ((pos[0], a), (pos[1], b)):
+                r.update(screen_of_run(d))
         except (OSError, ValueError) as e:
             sys.stderr.write("runkit-compare runs: %s\n" % e)
             return 3

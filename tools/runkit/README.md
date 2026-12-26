@@ -294,6 +294,11 @@ Verdict guards (off unless the adapter sets them):
   `"machine"`, `false` = off): a run with the GPU busy, in the fast power mode, without thermal pressure, whose watts and clock are both far under the usual
   is VOID, "the machine was held back". The usual is the adapter's, else the median of the earlier runs of the same adapter (`power-usual.jsonl` in the state
   directory; with fewer than `min_earlier` nothing is judged). `run.json` and `verdict.json` hold `power`: the watts of each supply, system and GPU watts, clock.
+- `"screen": "on"` or `"any"` (left out = `any`): every run records at its start, its end and when it changes between (a look every 10 s; a shorter change can be
+  missed) whether the session is locked, whether the displays are on, how many there are and their size and refresh rate: `run.json` `screen` and the `STATE run`
+  line. `on`: no start with a locked session, a dark display or one of the two not read, and a run in which that happens or anything changes is VOID. `any`: the run
+  counts, and the verdict warns that absolute speeds hold for a dark screen only. Runs with different screens get a loud line, in a series and in
+  `runkit-compare runs`. Nothing wakes or unlocks the machine. `MPK_RUNKIT_SCREEN`: a JSON file with the two answers instead (the tests).
 - `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
   must leave as it was. The content of the paths and the output of the commands are written down before the first run
   (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.
