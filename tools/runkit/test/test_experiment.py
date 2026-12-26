@@ -1091,6 +1091,47 @@ class NoSampleLines(unittest.TestCase):
         self.assertIn("samples.regex", why)
 
 
+class HeldBack(unittest.TestCase):
+    """The numbers of one real pair of runs: the same scene at 30 W of GPU and 1486 MHz, then at 16 W and 1300 MHz, pressure nominal."""
+
+    def res(self, system_w, gpu_w, mhz, pressure=None, busy=92.0, mode="high"):
+        return {"idx": 1, "verdict": "PASS", "reasons": [], "machine": {"mean": {"power.system_w": system_w, "power.gpu_w": gpu_w, "gpu.mhz": mhz, "gpu.active_pct": busy},
+                "thermal_pressure": pressure or {"nominal": 100}, "power_mode": {mode: 100}}}
+
+    def judged(self, res, spec=None, name="a.json"):
+        eng = types.SimpleNamespace(a={"held_back": spec, "_path": name}, log=lambda s: None, _void=E.Engine._void)
+        E.Engine._power_guard(eng, res)
+        return res
+
+    def test_half_power_is_void_with_the_supplies(self):
+        d = os.path.join(TEST, "held")
+        plist = write(os.path.join(d, "ioreg.plist"), '''<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array><dict>
+<key>AppleRawAdapterDetails</key><array><dict><key>Watts</key><integer>140</integer></dict><dict><key>Watts</key><integer>96</integer></dict></array>
+</dict></array></plist>''')
+        old = dict(os.environ)
+        os.environ.update(MPK_RUNKIT_HOME=os.path.join(d, "home"), MPK_RUNKIT_SUPPLIES=plist)
+        try:
+            self.assertEqual(self.judged(self.res(66, 16, 1300))["verdict"], "PASS")          # no usual yet: nothing is claimed
+            for _ in range(3):
+                self.assertEqual(self.judged(self.res(128, 31, 1486))["verdict"], "PASS")
+            bad = self.judged(self.res(66, 16, 1300))
+            self.assertEqual(bad["verdict"], "VOID", bad)
+            self.assertIn("the machine was held back", bad["reasons"][0])
+            self.assertIn("supplies 140+96 W", bad["reasons"][0])
+            self.assertEqual(bad["power"]["supplies_w"], [140, 96])
+            for ok in (self.res(66, 16, 1300, pressure={"heavy": 60, "nominal": 40}), self.res(66, 16, 1300, busy=30.0),
+                       self.res(66, 16, 1300, mode="automatic"), self.res(66, 16, 1486), self.res(120, 29, 1300)):
+                self.assertEqual(self.judged(ok)["verdict"], "PASS", ok)
+            self.assertEqual(self.judged(self.res(66, 16, 1300), spec=False)["verdict"], "PASS")
+            usual = {"usual": {"system_w": 130, "gpu_mhz": 1500}}
+            self.assertEqual(self.judged(self.res(66, 16, 1300), spec=usual, name="other.json")["verdict"], "VOID")
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, held_back={"usal": 1}))
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
 class Require(unittest.TestCase):
     """What a comparison stands on is read back from the log of every run."""
 

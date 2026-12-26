@@ -4,7 +4,7 @@ the judging.
 users(window_s)      the programs on GPU, CPU and disks over window_s seconds, or None with the reason
 said(rows, key)      "Browser (gpu-process) 31 %, ..." for a message
 Without the recorder's binary, or where it gives nothing, the answer is a reason and the caller goes on as before."""
-import json, os, subprocess
+import json, os, plistlib, subprocess
 
 BIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "runkit-machine")
 
@@ -139,4 +139,82 @@ def summary(path, start=None, end=None, own=(), cores=None):
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
             "others_cpu_pct": others_cpu(r, n), "gpu_others": others,
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
+            "power_mode": r["words"].get("power.mode"),
             "lines": false_count(r, n) + [l for l in r["lines"] if not l.startswith("the run itself")]}
+
+
+# ---------------------------------------------------------------------------------------------- held back
+# Adapter key `held_back` (on with `machine`, false = off). A Mac can run at half its power with the fast mode set and no thermal pressure (the charger,
+# another supply, the system's own budget): every time of such a run is wrong and nothing else says so.
+HELD_BACK = {"gpu_busy_pct": 60.0, "power_under_pct": 70.0, "clock_under_pct": 95.0, "usual": None, "min_earlier": 3}
+
+
+def supplies():
+    """The watts of each power supply the Mac says it has, [] on battery, None where it cannot be asked. MPK_RUNKIT_SUPPLIES: a file with that answer."""
+    try:
+        given = os.environ.get("MPK_RUNKIT_SUPPLIES")
+        raw = open(given, "rb").read() if given else subprocess.run(["ioreg", "-a", "-r", "-n", "AppleSmartBattery"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                                  stderr=subprocess.DEVNULL, timeout=10).stdout
+        d = plistlib.loads(raw)[0]
+        return [a["Watts"] for a in d.get("AppleRawAdapterDetails") or [] if a.get("Watts")]
+    except (OSError, ValueError, IndexError, KeyError, subprocess.TimeoutExpired, plistlib.InvalidFileException):
+        return None
+
+
+def power_of(m):
+    """The power state of a recording's summary, as a report gives it."""
+    v, mode = m.get("mean") or {}, m.get("power_mode")
+    return {"mode": max(mode, key=mode.get) if isinstance(mode, dict) and mode else mode, "system_w": v.get("power.system_w"), "gpu_w": v.get("power.gpu_w"),
+            "gpu_mhz": v.get("gpu.mhz"), "gpu_busy_pct": v.get("gpu.active_pct"), "pressure": m.get("thermal_pressure")}
+
+
+def _calm(p):
+    """No thermal pressure: nine readings in ten say nominal. None recorded = not known, and nothing is claimed."""
+    if isinstance(p, str):
+        return p == "nominal"
+    return bool(p) and p.get("nominal", 0) >= 0.9 * sum(p.values())
+
+
+def busy_and_calm(pw, spec):
+    s = dict(HELD_BACK, **(spec or {}))
+    return "high" in str(pw.get("mode") or "") and (pw.get("gpu_busy_pct") or 0) >= s["gpu_busy_pct"] and _calm(pw.get("pressure"))
+
+
+def held_back(pw, spec, earlier):
+    """Why the machine was held back in this run, or "". pw: power_of(); earlier: power_of() of earlier runs of the same experiment that were not.
+    The usual is the adapter's (`usual`: {"system_w" or "gpu_w", "gpu_mhz"}), else the median of at least `min_earlier` earlier runs."""
+    s = dict(HELD_BACK, **(spec or {}))
+    if not busy_and_calm(pw, spec):
+        return ""
+    watts = "system_w" if pw.get("system_w") else "gpu_w"
+    usual = {}
+    for k in (watts, "gpu_mhz"):
+        vals = sorted(e[k] for e in earlier if e.get(k))
+        usual[k] = (s["usual"] or {}).get(k) or (vals[len(vals) // 2] if len(vals) >= s["min_earlier"] else None)
+    w, c = pw.get(watts), pw.get("gpu_mhz")
+    if not (w and c and usual[watts] and usual["gpu_mhz"]):
+        return ""
+    if w < usual[watts] * s["power_under_pct"] / 100.0 and c < usual["gpu_mhz"] * s["clock_under_pct"] / 100.0:
+        return ("the machine was held back: GPU busy %.0f %% in the fast power mode without thermal pressure, yet %.0f W (%s, usual %.0f) and %.0f MHz (usual %.0f); "
+                "supplies %s W. Look at the chargers and what else feeds or draws power, then run again"
+                % (pw["gpu_busy_pct"], w, "system" if watts == "system_w" else "GPU", usual[watts], c, usual["gpu_mhz"],
+                   "+".join("%g" % x for x in pw["supplies_w"]) if pw.get("supplies_w") else "not known"))
+    return ""
+
+
+def usual_rows(path, key):
+    """The earlier power states kept for one experiment."""
+    try:
+        with open(path) as f:
+            return [r["power"] for r in map(json.loads, f) if r.get("key") == key][-20:]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+def usual_add(path, key, pw):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(json.dumps({"key": key, "power": pw}) + "\n")
+    except OSError:
+        pass

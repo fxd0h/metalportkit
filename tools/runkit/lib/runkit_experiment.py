@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_clock as CK  # noqa: E402
+import runkit_config  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_left as L  # noqa: E402
@@ -65,6 +66,7 @@ DEFAULTS = {
     "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
+    "held_back": None,                  # {"gpu_busy_pct" (60), "power_under_pct" (70), "clock_under_pct" (95), "usual": {"system_w","gpu_mhz"}, "min_earlier" (3)}: a run of a busy GPU in the fast mode far under the usual power and clock is VOID; on with `machine`, false = off
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -205,6 +207,11 @@ def _check_guards(a, path):
         raise EngineError('adapter %s: gpu_alone is {"max_pct": N, "ok": [PROGRAM...], "tools": [PROGRAM...]}, or false' % path, 2)
     if ga and a.get("machine") is None:
         raise EngineError('adapter %s: gpu_alone needs the recorder (adapter key "machine")' % path, 2)
+    hb = a.get("held_back")
+    if hb is not None and hb is not False and (not isinstance(hb, dict) or set(hb) - set(runkit_machine.HELD_BACK)
+                                               or any(isinstance(v, bool) or not isinstance(v, (int, float)) for k, v in hb.items() if k != "usual")
+                                               or not isinstance(hb.get("usual") or {}, dict) or set(hb.get("usual") or {}) - {"system_w", "gpu_w", "gpu_mhz"}):
+        raise EngineError('adapter %s: held_back is {"gpu_busy_pct": N, "power_under_pct": N, "clock_under_pct": N, "usual": {"system_w": N, "gpu_mhz": N}, "min_earlier": N}, or false' % path, 2)
     cm = a.get("criteria_may")
     if cm is not None and (not isinstance(cm, dict) or set(cm) - set(C.SET) or not all(isinstance(v, dict) and len(v) == 1 and set(v) <= {"max", "min"} and isinstance(list(v.values())[0], (int, float)) for v in cm.values())):
         raise EngineError('adapter %s: criteria_may is {KEY: {"max": N} | {"min": N}} with the keys a criteria file may set (%s)' % (path, ", ".join(sorted(C.SET))), 2)
@@ -1387,11 +1394,31 @@ class Engine:
             res["report"] = reported(a, tail, res, mode)
         if a.get("machine") is not None and res.get("world_t") is not None:
             self._void(res, crowded(a["machine"], res["machine"].get("window") or res["machine"]))
+        if a.get("machine") is not None and res.get("world_t") is not None:
+            self._power_guard(res)
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    def _power_guard(self, res):
+        """The power state goes on the run; a run of a machine that was held back does not count (adapter key held_back)."""
+        spec = self.a.get("held_back")
+        m = res["machine"].get("window") or res["machine"]
+        if "unknown" in m:
+            return
+        res["power"] = pw = dict(runkit_machine.power_of(m), supplies_w=runkit_machine.supplies())
+        self.log("POWER run %s mode=%s supplies=%s W system=%s W GPU=%s W %s MHz GPU busy=%s %%" % (res.get("idx"), pw["mode"], "+".join("%g" % x for x in pw["supplies_w"] or []) or "?",
+                 *("?" if pw[k] is None else "%.0f" % pw[k] for k in ("system_w", "gpu_w", "gpu_mhz", "gpu_busy_pct"))))
+        if spec is False:
+            return
+        path, key = os.path.join(runkit_config.home(), "power-usual.jsonl"), self.a.get("_path") or ""
+        why = runkit_machine.held_back(pw, spec, runkit_machine.usual_rows(path, key))
+        if why:
+            self._void(res, [why])
+        elif runkit_machine.busy_and_calm(pw, spec) and res["verdict"] == "PASS":
+            runkit_machine.usual_add(path, key, pw)
 
     def _effects_said(self, res, got):
         """Put what the effect counters say on the run; true when it drops the run."""
