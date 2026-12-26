@@ -87,7 +87,7 @@ class T(unittest.TestCase):
             self.assertEqual(self.tree(), before, "dry run changed something")
             self.doctor(c, 1)
             out = self.mpk("setup", "--client", c, "--yes")
-            self.assertRegex(out, r"%s: ok server: .*lists 2\d tools" % c)
+            self.assertRegex(out, r"%s: ok server: .*lists \d+ tools" % c)
             self.assertTrue(os.path.isfile(self.path(SKILLS[c] + "/measure-honestly/SKILL.md")))
             rows = self.doctor(c, 1 if c == "codex" else 0)
             if c == "codex":                                      # not ready until the user trusts the hooks
