@@ -19,7 +19,7 @@ says EVEN copylate "GPU ends the frame" && says UNEVEN copylate "copy to the scr
 says UNEVEN gpubeat "GPU ends the frame" || fail "gpubeat: the GPU's ends are uneven" "$(tail -3 "$d/gpubeat.txt")"
 grep -Eq 'mean 27.8 a second, felt 19.[0-9], 100 % of neighbours' "$d/gpubeat.txt" || fail "the mean hides it, felt does not" "$(sed -n 2p "$d/gpubeat.txt")"
 python3 "$here/ringtrace-frames.py" "$d/copylate.rtr.zst" --line 101 > "$d/line.txt"
-[ "$(grep -c 'ENDS (heard' "$d/line.txt")" = 10 ] && [ "$(grep -c 'copy ENDS' "$d/line.txt")" = 10 ] || fail "time line of ten frames" "$(cat "$d/line.txt")"
+[ "$(grep -c 'GPU .* ENDS (heard' "$d/line.txt")" = 20 ] && [ "$(grep -c 'copy ENDS' "$d/line.txt")" = 10 ] || fail "time line of ten frames" "$(cat "$d/line.txt")"
 python3 "$here/tests/make_typed_trace.py" "$d/other.rtr.zst"
 rc=0; python3 "$here/ringtrace-frames.py" "$d/other.rtr.zst" > "$d/other.txt" || rc=$?
 [ $rc = 3 ] && grep -q "CANNOT READ: no frame_present" "$d/other.txt" || fail "a file without the events exits 3" "$rc $(cat "$d/other.txt")"

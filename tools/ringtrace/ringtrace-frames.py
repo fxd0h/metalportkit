@@ -27,13 +27,14 @@ _spec.loader.exec_module(rq)
 
 STEPS = [("start0", "program's frame counter 0"), ("start1", "program's frame counter 1"), ("commit0", "first commit"), ("entry", "present entered"),
          ("commit1", "last commit"), ("gpu0", "GPU starts the frame"), ("gpu1", "GPU ends the frame"), ("heard", "CPU hears of the end"),
-         ("copy1", "copy to the screen ends"), ("got", "present got its slot"), ("ret", "present returned")]
+         ("copy1", "copy to the screen ends"), ("cheard", "CPU hears of the copy's end"), ("got", "present got its slot"), ("ret", "present returned")]
 SPANS = [("wait", "present waits for a slot", "entry", "got"), ("send", "first commit to last commit", "commit0", "commit1"),
          ("gpu", "GPU, first start to last end", "gpu0", "gpu1"), ("busy", "GPU busy with the frame", None, None),
          ("queue", "last commit to GPU end", "commit1", "gpu1"), ("overlap", "next frame's work began before this end", None, None),
          ("idle", "GPU idle before the frame", None, None), ("cwait", "GPU end to copy sent", "gpu1", "copyc"),
          ("late", "GPU end to copy's start", "gpu1", "copy0"), ("clen", "copy, start to end", "copy0", "copy1"),
-         ("back", "copy's end to a present that got the slot", None, None), ("hear", "GPU end to CPU hears", "gpu1", "heard")]
+         ("chear", "copy's end to CPU hears", "copy1", "cheard"),
+         ("back", "CPU hears of a copy to a present that got it", None, None), ("hear", "GPU end to CPU hears", "gpu1", "heard")]
 
 
 def share(iv, gap):
@@ -88,7 +89,7 @@ def frames_of(ev):
         if i is None or not b > a > 0:
             continue
         if kind == 2:
-            lo("copyc", i, c); lo("copy0", i, a); hi("copy1", i, b)
+            lo("copyc", i, c); lo("copy0", i, a); hi("copy1", i, b); hi("cheard", i, seen)
             continue
         t["n"][i] += 1
         lo("commit0", i, c); hi("commit1", i, c); lo("gpu0", i, a); hi("gpu1", i, b); hi("heard", i, seen)
@@ -100,8 +101,8 @@ def frames_of(ev):
     nxt = np.r_[t["gpu0"][1:], np.nan]
     spans["overlap"] = np.maximum(0, t["gpu1"] - nxt) / 1e6
     spans["idle"] = np.r_[np.nan, np.maximum(0, t["gpu0"][1:] - t["gpu1"][:-1]) / 1e6]
-    # the present that waited got the slot of the copy that ended last before it
-    done = np.sort(t["copy1"][~np.isnan(t["copy1"])])
+    # the present that waited got the slot of the copy whose end was heard last before it
+    done = np.sort(t["cheard"][~np.isnan(t["cheard"])])
     at = np.searchsorted(done, t["got"], side="right") - 1
     spans["back"] = np.where((at >= 0) & (spans["wait"] > 0.5) & (len(done) > 0), (t["got"] - done[np.maximum(at, 0)] if len(done) else np.nan) / 1e6, np.nan)
     return no, t, spans
@@ -195,7 +196,7 @@ def line(no, t, ev, first, count, out):
                  (ms("got"), "CPU", f, "got slot %d after %.1f ms" % (t["slot"][k], (t["got"][k] - t["entry"][k]) / 1e6)),
                  (ms("ret"), "CPU", f, "present returned" + ("" if k == i else ", %.1f ms after the last" % ((t["ret"][k] - t["ret"][k - 1]) / 1e6))),
                  (ms("gpu0"), "GPU", f, "begins"), (ms("gpu1"), "GPU", f, "ENDS (heard %.1f ms later)" % ((t["heard"][k] - t["gpu1"][k]) / 1e6)),
-                 (ms("copyc"), "CPU", f, "copy sent"), (ms("copy0"), "GPU", f, "copy begins"), (ms("copy1"), "GPU", f, "copy ENDS")]
+                 (ms("copyc"), "CPU", f, "copy sent"), (ms("copy0"), "GPU", f, "copy begins"), (ms("copy1"), "GPU", f, "copy ENDS (heard %.1f ms later)" % ((t["cheard"][k] - t["copy1"][k]) / 1e6))]
     if "frame_start" in ev:
         s = ev["frame_start"]
         hi = np.nanmax([t["ret"][j - 1], t["gpu1"][j - 1]])
