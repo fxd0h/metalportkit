@@ -206,7 +206,7 @@ def live(eng, label=None, seconds=None, full=False):
             except E.EngineError as x:
                 add("quiet", WARN, "%s; a series would wait up to %ss for each run" % (x, real["quiet"].get("max_wait_s")), "close what is running, or correct the limits in `quiet`")
         eng.keep_state()
-        res = eng.run_one(0, arm, "inrun" if inrun else "abab", cand_env=eng.arms[1]["env"] if inrun else None)
+        res = eng.run_one(0, arm, "inrun" if inrun else "abab", cands=[(x["label"], {k: v for k, v in x["env"].items() if k in plan["differing"]}) for x in eng.arms[1:]] if inrun else None)
         others = [x for x in eng.arms if x is not arm] if a.get("preflight") and not inrun else []
         prep = {}
         if others and eng.last:                                          # one after the other, then the first again: a cache with one stamp shows here

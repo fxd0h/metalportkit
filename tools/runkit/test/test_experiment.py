@@ -38,6 +38,7 @@ TEST = os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.join(ROOT, "..", "
 REGISTRY = """# runkit.switches 2
 name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
 APP_FAST\t0\t\tno\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tfaster frames
+APP_WAKES\t0\t\tno\tyes\tdelta:inert_hits\t-\t-\t-\t-\t-\tLIVE\ttest\tlive, never acts
 APP_SLOW\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tslower frames, not live
 APP_TURBO\t0\t\tno\tno\tstat:turbo_hits\tAPP_QUEUE=1\t-\t-\t-\t-\tLIVE\ttest\tneeds the queue
 APP_QUEUE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
@@ -99,7 +100,7 @@ def made_up(good, extra=""):
 def proofs(d, rows=None, **logs):
     """A proofs file with one good and one bad log for every guard the tests use; `rows`: only these (guard, kind, log name)."""
     logs = logs or {"good": made_up(True, "drawn at 640x360\n"), "bad": made_up(False).replace("world=1", "world=0")}
-    rows = rows or [(g, k, k) for g in ("effect:APP_TURBO", "effect:APP_INERT", "effect:APP_LANES", "effect:APP_NEW", "gpu_errors", "require:four lanes", "require:size", "require:stats") for k in ("good", "bad")]
+    rows = rows or [(g, k, k) for g in ("effect:APP_WAKES", "effect:APP_TURBO", "effect:APP_INERT", "effect:APP_LANES", "effect:APP_NEW", "gpu_errors", "require:four lanes", "require:size", "require:stats") for k in ("good", "bad")]
     for n, text in logs.items():
         write(os.path.join(d, "proofs", n + ".log"), text)
     return write(os.path.join(d, "proofs", "proofs.tsv"), "# runkit.proofs 1\nguard\tkind\tlog\tsha256\tnote\n" + "".join(
@@ -368,6 +369,58 @@ class EndToEnd(unittest.TestCase):
                             capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0)
         self.assertEqual(json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]["decision"], "FASTER")
+
+    def test_inrun_many_candidates_in_one_start(self):
+        d = os.path.join(TEST, "e2e-inrun-many")
+        adapter(d, inrun={"pairs": 3})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1"), ("same", "APP_FAST=0"), ("inert", "APP_WAKES=1")])
+        r, v = experiment(d)
+        self.assertEqual(v["experiment"]["mode"], "inrun", r.stdout + r.stderr)
+        self.assertEqual(len(v["runs"]), 1)
+        got = {c["cand"]: c for c in v["comparisons"]}
+        self.assertEqual(got["fast"]["decision"], "FASTER", r.stdout)
+        self.assertNotIn(got["same"]["decision"], ("FASTER", "SLOWER", "VOID"), r.stdout)
+        self.assertEqual(got["fast"]["n_cand"], 3)
+        self.assertEqual(got["fast"]["beside_base"]["n"], 3)
+        self.assertLess(got["fast"]["beside_base"]["high_pct"], 0)
+        # the switch that never acts takes its own arm out, not the run
+        self.assertEqual(got["inert"]["decision"], "VOID")
+        self.assertIn("effect counter 0", got["inert"]["why"])
+        flips = [x.split("\t") for x in open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")).read().splitlines()[2:]]
+        with open(os.path.join(d, "out", "runs", "00-base", "run.json")) as f:
+            order = [b["label"] for b in json.load(f)["blocks"]]
+        self.assertEqual(order, ["base", "fast", "base", "same", "base", "inert", "base", "inert", "base", "same", "base", "fast", "base", "fast", "base", "same", "base", "inert", "base"])
+        # every side names every switch, so nothing of the one before stays
+        self.assertTrue(all("APP_FAST=" in x[3] and "APP_WAKES=" in x[3] for x in flips), flips)
+        # another field, from the same run: read from the log, not the first one's numbers
+        a = json.load(open(os.path.join(d, "adapter.json")))
+        a["metric"] = {"field": "draws", "unit": "1"}
+        write(os.path.join(d, "draws.json"), json.dumps(a))
+        subprocess.run([sys.executable, BIN, "judge", "--adapter", os.path.join(d, "draws.json"), os.path.join(d, "out")], capture_output=True, text=True)
+        c = json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]
+        self.assertGreater(c["median_base"], 500)
+
+    def test_inrun_one_refused_candidate_leaves_the_others(self):
+        d = os.path.join(TEST, "e2e-inrun-refused")
+        ctl = write(os.path.join(d, "ctl.py"), "import os, sys\nif 'APP_WAKES=1' in sys.argv: print('refused'); sys.exit(1)\n"
+                    "os.execv(sys.executable, [sys.executable, %r, 'ctl'] + sys.argv[1:])\n" % FAKE)
+        adapter(d, control={"argv": [sys.executable, ctl, "{run_dir}", "{assign...}"], "ok_regex": "^ok "}, inrun={"pairs": 3})
+        # APP_QUEUE is not live: all arms share it, so it is not told to the running program
+        arms(d, [("base", "APP_QUEUE=1"), ("inert", "APP_QUEUE=1 APP_WAKES=1"), ("fast", "APP_QUEUE=1 APP_FAST=1")])
+        r, v = experiment(d)
+        got = {c["cand"]: c for c in v["comparisons"]}
+        self.assertEqual((got["fast"]["decision"], got["inert"]["decision"]), ("FASTER", "VOID"), r.stdout + r.stderr)
+        self.assertIn("did not confirm", got["inert"]["why"])
+        with open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")) as f:
+            self.assertNotIn("APP_QUEUE", f.read())
+
+    def test_inrun_a_shared_switch_that_never_acts_is_void(self):
+        d = os.path.join(TEST, "e2e-inrun-shared")
+        adapter(d, inrun={"pairs": 3})
+        arms(d, [("base", "APP_INERT=1"), ("fast", "APP_INERT=1 APP_FAST=1")])
+        r, v = experiment(d)
+        self.assertEqual(v["comparisons"][0]["decision"], "VOID", r.stdout + r.stderr)
+        self.assertIn("APP_INERT", json.dumps(v["runs"][0]["reasons"]))
 
     def test_the_machine_is_recorded_beside_each_run(self):
         d = os.path.join(TEST, "e2e-machine")
