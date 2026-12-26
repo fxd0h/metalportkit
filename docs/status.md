@@ -16,6 +16,8 @@ summary of the run.
 | probejack's C example (`crates/probejack/tests/c_example.sh`) | ok, with the system Python (numpy 2.0.2) and the venv | - | - |
 | `install.sh` with Rust already there | ok | - | - |
 | `install.sh` without Rust (rustup, clean `HOME`) | ok | ok | - |
+| `install.sh` from a release, without git, C compiler, Python, Homebrew, Rust (`tools/test-clean-machine.sh`) | ok | - | macOS; both in the release workflow |
+| `metalportkit setup` with stand-ins for the four agents (`tools/metalportkit/tests/test_setup.py`) | ok | - | macOS |
 | `install.sh --uninstall` | ok: removes only what it installed, keeps other files and `~/.metalportkit` | ok | - |
 | Metal shaders and GPU timing (`metalbits`, `framediff-metal`) | ok | - | only where the runner has a Metal 4 GPU, else they print `SKIPPED` |
 

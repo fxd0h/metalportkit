@@ -1,6 +1,6 @@
-# Claude Code hooks for metalportkit work
+# Hooks for metalportkit work
 
-Four `PreToolUse` hooks for the Bash tool. A hook is a script the harness runs before a tool call; it can allow
+Four guards for shell commands, and a notice at the start of a session, for Claude Code, Codex, Antigravity and OpenCode. A hook is a script the harness runs before a tool call; it can allow
 the call, block it (exit 2, message back to the model) or ask the user. They enforce, in the harness, rules that
 prompts only suggest. Python 3 standard library only.
 
@@ -13,19 +13,31 @@ prompts only suggest. Python 3 standard library only.
 
 ## Install
 
-1. Copy `hooks.example.json` to `~/.metalportkit-agent/hooks.json` (or set `MPK_HOOKS_CONFIG`) and edit it. Every key is
-   optional; the defaults are in each script's docstring.
-2. Merge `settings.example.json` into `~/.claude/settings.json` (all projects) or a project's `.claude/settings.json`,
-   replacing `/ABSOLUTE/PATH/TO/metalportkit` with your checkout. Restart the session; `/hooks` lists them.
-3. Check one by hand:
-   ```sh
-   echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' | python3 block-rm.py; echo "exit $?"   # exit 2
-   ```
+`metalportkit setup` puts one entry per event into each client; it calls `dispatch.py CLIENT EVENT`, which knows the client's format. **No guard is on until you configure it** in
+`~/.metalportkit-agent/hooks.json` (or the file in `MPK_HOOKS_CONFIG`), so your other projects do not notice it:
+
+| guard | on when hooks.json has |
+|---|---|
+| `block-rm.py` | `"block_deletes": true` (it refuses every delete, in every project) |
+| `fresh-gate-before-run.py` | `run_pattern` |
+| `refuse-heavy-while-timing.py` | `heavy_pattern` or `timing_check_cmd` |
+| `warn-machine-role.py` | `local_roles` or `hosts` |
+
+`hooks.example.json` has every key: take the ones you want, not the whole file. `dispatch.py --guards` says which are on; so does `metalportkit doctor`. A change of the file counts from the next command.
+
+When a session starts, the notice says that metalportkit is here and which tools answer which question, or that its server is not connected in this directory, why, and how to mend it.
+
+Codex and OpenCode cannot ask you from a hook. There the machine-role warning refuses the command and tells the agent to ask; `MPK_ASKED=1` in front of the command lets it pass.
+Codex runs a new hook only after you trusted it: type `/hooks`.
+
+By hand, for Claude Code: merge `settings.example.json` into `~/.claude/settings.json` or a project's `.claude/settings.json`, with your paths. A guard wired this way is on, with the defaults in its docstring.
+Check one: `echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' | python3 block-rm.py; echo "exit $?"` prints exit 2.
 
 ## Configuration keys
 
 | key | used by | meaning |
 |---|---|---|
+| `block_deletes` | dispatch | `true` turns `block-rm` on |
 | `discard_dir` | block-rm | folder named in the advice (default `~/discard`) |
 | `run_pattern` | fresh-gate | regex for a measured run (default: `bench`, `run-bench`, `measured-run`) |
 | `gate_cmd`, `gate_bins` | fresh-gate | gate command (default `runkit-fresh-gate --wrap --`) and `--bin` values to pass |
@@ -40,5 +52,6 @@ has many ways to delete or to run a job. Keep your permission rules as the real 
 ## Test
 
 ```sh
-python3 tests/test_hooks.py
+python3 tests/test_hooks.py                                   # the guards
+python3 ../../tools/metalportkit/tests/test_setup.py          # the dispatcher and the four clients
 ```

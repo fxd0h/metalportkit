@@ -31,6 +31,7 @@ Hard rules:
    shared `tools/lib/` modules, never another tool's `lib/`. A tool that needs another tool runs it as a process.
 2. **Tools talk through contracts, not internals.** Between processes the only contracts are: the CLI (flags, exit
    codes, the summary line), and the versioned on-disk formats of section 3.5. The agent kit has no other access.
+   `metalportkit setup` and `doctor` name files of the agent kit and start them; they import nothing from it.
 3. **The program under test links L0-L2 only.** Nothing from L3-L5 ends up in its address space.
 4. **L0 and L1 are std + `libc`.** No other crate, no build script, no proc macro. They compile on macOS and Linux.
 5. **Each library is usable alone.** Optional couplings (to `probejack`, Metal, zstd, REA) are cargo features, off

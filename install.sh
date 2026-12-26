@@ -306,7 +306,7 @@ get_rust() {
     [ -n "$s" ] || die "no pinned rustup for $os $arch: install Rust >= $msrv yourself"
     fetch "https://static.rust-lang.org/rustup/archive/$RUSTUP/$triple/rustup-init" "$s" "rustup-init"
     chmod 755 "$got"
-    "$got" -y --quiet --no-modify-path --profile minimal --default-toolchain "$toolchain" || die "rustup failed"
+    "$got" -y --quiet --no-modify-path --profile minimal --default-toolchain "$toolchain" >/dev/null || die "rustup failed"
   fi
   PATH="$CARGO_HOME/bin:$PATH"; export PATH
 }
