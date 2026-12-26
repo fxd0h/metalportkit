@@ -245,7 +245,7 @@ class Profile(unittest.TestCase):
 
 GH = r"""#!/usr/bin/env python3
 import json, os, sys
-W = json.load(open(os.environ["FAKE_GH"])); a = sys.argv[1:]; k = " ".join(a)
+W = json.load(open(os.environ["MPK_RUNKIT_TEST_GH"])); a = sys.argv[1:]; k = " ".join(a)
 def out(x): print(x if isinstance(x, str) else json.dumps(x)); sys.exit(0)
 if a[:2] == ["pr", "view"]: out(next(p for p in W["prs"] if p["number"] == int(a[2])))
 if a[:2] == ["pr", "list"]: out(W["merged"] if "merged" in a else [p for p in W["prs"] if p["state"] == "OPEN"])
@@ -255,8 +255,8 @@ if a[:2] == ["run", "view"]: out({"jobs": W["jobs"][int(a[2])]})
 if a[0] == "api" and "annotations" in a[1]: out(W["notes"].get(a[1].split("/")[4], []))
 if a[0] == "api" and "/branches" in a[1]: out("\n".join(W["branches"]))
 if a[:2] == ["pr", "merge"]:
-    n = int(a[2]); p = next(p for p in W["prs"] if p["number"] == n); p["state"] = "MERGED"; p["mergeCommit"] = {"oid": "f" * 40}; W["branches"].remove(p["headRefName"]); W["did"] = k; json.dump(W, open(os.environ["FAKE_GH"], "w")); out("")
-if a[:2] == ["run", "rerun"]: W.setdefault("again", []).append(k); json.dump(W, open(os.environ["FAKE_GH"], "w")); out("")
+    n = int(a[2]); p = next(p for p in W["prs"] if p["number"] == n); p["state"] = "MERGED"; p["mergeCommit"] = {"oid": "f" * 40}; W["branches"].remove(p["headRefName"]); W["did"] = k; json.dump(W, open(os.environ["MPK_RUNKIT_TEST_GH"], "w")); out("")
+if a[:2] == ["run", "rerun"]: W.setdefault("again", []).append(k); json.dump(W, open(os.environ["MPK_RUNKIT_TEST_GH"], "w")); out("")
 sys.exit("fake gh: " + k)
 """
 
@@ -275,7 +275,7 @@ class Requests(unittest.TestCase):
         f = write(json.dumps(w), "gh-" + name, "w.json")
         g = write(GH.replace("#!/usr/bin/env python3", "#!" + sys.executable), "gh-" + name, "gh")
         os.chmod(g, 0o755)
-        os.environ.update(MPK_GH=g, FAKE_GH=f)
+        os.environ.update(MPK_GH=g, MPK_RUNKIT_TEST_GH=f)
         return f
 
     def test_each_word(self):

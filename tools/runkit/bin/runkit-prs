@@ -69,6 +69,10 @@ def checks(repo, sha, details=True):
                 row["step"] = next((s["name"] for s in j.get("steps") or [] if s.get("conclusion") in ("failure", "timed_out", "cancelled")), None)
                 if details:
                     text = gh("run", "view", "-R", repo, "--job", str(j["databaseId"]), "--log-failed", text=True, may_fail=True)
+                    if not text.strip():             # gh shows no log while another job of the run goes on; the job's own log is there
+                        way = ["api", "repos/%s/actions/jobs/%s/logs" % (repo, j["databaseId"])]
+                        text = gh(*(way + ["--allow-escape-sequences"]), text=True, may_fail=True) or gh(*way, text=True, may_fail=True)     # an older gh does not know the flag
+                    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
                     lines = [re.sub(r"^\d{4}-\S+Z ", "", l.split("\t", 2)[-1]).strip() for l in text.splitlines()]
                     bad = [l for l in lines if re.search(r"\bFAIL(ED)?\b|^error|error:|##\[error\]|panicked at|Traceback|AssertionError", l) and not l.startswith("ok ")]
                     row["says"] = [l[:240] for l in (bad or [l for l in lines if l])[-6:]]

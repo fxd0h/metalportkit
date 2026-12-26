@@ -300,7 +300,11 @@ class T(unittest.TestCase):
                            env=dict(os.environ, **dict(self.env, MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock"))))
         finally:
             s.close()
-        self.fails(self.idle.call("cancel_job", job_ids=["x"]), "MPK_ALLOW_QUEUE")
+        s = Server(dict(self.env, MPK_ALLOW_QUEUE=""))
+        try:
+            self.fails(s.call("cancel_job", job_ids=["x"]), "MPK_ALLOW_QUEUE")
+        finally:
+            s.close()
 
     # ---- what is already recorded
     def test_logs(self):
