@@ -441,6 +441,12 @@ class Mends(Base):
         self.refused("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=1.5, others_ms={SIB: 0.9}), says=("0.60 ms",))
         self.run_tool("price", P, "--from", self.price_report(programs_in_timed_span=span, ms=3.2, others_ms={SIB: 0.2}), says=("3.00 ms",))
 
+    def test_a_chain_is_priced_whole_and_not_in_part(self):
+        chain = [P, SIB]
+        self.refused("price", "light-chain", "--from", self.price_report(program="light-chain", members=chain, programs_in_timed_span=[P]), says=["is no price"])
+        self.refused("price", "light-chain", "--from", self.price_report(program="light-chain", members=[P], programs_in_timed_span=[P]), says=["two or more"])
+        self.run_tool("price", "light-chain", "--from", self.price_report(program="light-chain", members=chain, programs_in_timed_span=[SIB, P]), says=("as played",))
+
     def test_leave_out_owed(self):
         self.refused("price", P, "--from", self.price_report(leave_out={"owed": "no-such.tsv"}), says=("arms file",))
         self.put("arms.tsv", "base\nwithout\n")

@@ -15,6 +15,10 @@ Seven stages. Each one is refused (exit 78) until the one before stands, and a f
 `status [H] [--json]` shows each kernel, its stage and the three forms with cost and picture; `next` says the one thing to do.
 The MCP tool `kernel_status` is the same, read only.
 
+## A chain of dispatches
+Programs that hand data to each other are one entry under its own short id (`light-chain`): `price.json` names them in `members`, and
+`programs_in_timed_span` holds exactly those. Recordings, plain kernel, budget and results are of the chain, under the same id.
+
 ## A price still being proven
 `"leave_out": {"owed": "arms.tsv"}` names the arms file of the run that is still to be done. Stages 2 to 4 and the budget go on; no writer's room
 opens until `price` is run again with the figures. A row that holds other work counts when `others_ms` gives each other program its own time.

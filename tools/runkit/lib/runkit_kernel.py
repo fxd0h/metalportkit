@@ -317,9 +317,14 @@ def price(k, src):
     if d.get("timed") != "as-played":
         why.append("'timed' must be as-played (the game's own settings), got %r" % d.get("timed"))
     span, others = d.get("programs_in_timed_span"), d.get("others_ms") or {}
-    if span != [k.program]:
-        rest = [x for x in span or [] if x != k.program]
-        if isinstance(span, list) and k.program in span and rest and all(isinstance(others.get(x), (int, float)) and others[x] >= 0 for x in rest):
+    members = d.get("members")            # a chain of dispatches handed on to each other is one entry: these are its programs
+    if members is not None and not (isinstance(members, list) and len(members) >= 2 and all(isinstance(x, str) and x for x in members)
+                                    and len(set(members)) == len(members) and k.program not in members):
+        raise Refused("price report: 'members' of a chain are two or more different programs, none of them the entry's own name, got %r" % (members,))
+    whole = members or [k.program]
+    if not (isinstance(span, list) and sorted(span) == sorted(whole)):
+        rest = [x for x in span or [] if x not in whole]
+        if isinstance(span, list) and set(whole) <= set(span) and rest and all(isinstance(others.get(x), (int, float)) and others[x] >= 0 for x in rest):
             ms -= sum(others[x] for x in rest)          # the row's other work, each with its own measured time, counted off
         else:
             why.append("the timed span does not hold this program alone ('programs_in_timed_span' = %r): a row of a map with other work in it is no price "
@@ -354,6 +359,7 @@ def price(k, src):
         why.insert(0, "it costs %.2f ms as played, under the floor of %g ms: no contract" % (ms, floor))
     like = like_names(k.p, k.program, name)
     k.s["name"] = name
+    k.s["members"] = members
     k.s["price"] = {"ms": ms, "scene": d.get("scene"), "leave_out_ms": saved, "files": files, "refused": why, "owed": owed}
     k.note("price", "REFUSED: " + "; ".join(why) if why else "%.2f ms in %s" % (ms, d.get("scene")))
     k.save()
