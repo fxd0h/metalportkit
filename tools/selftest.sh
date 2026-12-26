@@ -32,6 +32,8 @@ if python3 -c "import numpy" 2>/dev/null; then
 else
   skip "framediff picture tests" "numpy not installed (pip install numpy)"
 fi
+suite "settings files changed in place (mpk_jsonedit)" python3 "$here/metalportkit/tests/test_jsonedit.py"
+suite "setup, doctor and hooks for each coding agent" python3 "$here/metalportkit/tests/test_setup.py"
 suite "revfacts tests" python3 "$here/revfacts/tests/test_revfacts.py"
 "$d/bin/metalportkit" commands thermal | head -1 | grep -q runkit-thermal || { echo "FAIL metalportkit commands"; exit 1; }
 "$d/bin/metalportkit" --version >/dev/null || { echo "FAIL metalportkit --version"; exit 1; }
