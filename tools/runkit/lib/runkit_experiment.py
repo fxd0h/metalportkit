@@ -61,6 +61,7 @@ DEFAULTS = {
     "quiet": {"window_s": 0.0, "interval_s": 5.0, "gpu_max": None, "cpu_max": None, "max_wait_s": 600.0,
               "probe_argv": None},
     "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
+    "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -194,6 +195,13 @@ def _check_guards(a, path):
         if not isinstance(pb, dict) or set(pb) - {"paths", "argv", "may_stay"} or not words(pb.get("paths", [])) or not words(pb.get("may_stay", [])) \
                 or not isinstance(pb.get("argv", []), list) or not all(words(x) and x for x in pb.get("argv", [])):
             raise EngineError('adapter %s: put_back is {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}' % path, 2)
+    ga = a.get("gpu_alone")
+    names = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)
+    if ga is not None and ga is not False and (not isinstance(ga, dict) or set(ga) - set(runkit_machine.GPU_ALONE) or not names(ga.get("ok", [])) or not names(ga.get("tools", []))
+                                               or isinstance(ga.get("max_pct", 5), bool) or not isinstance(ga.get("max_pct", 5), (int, float))):
+        raise EngineError('adapter %s: gpu_alone is {"max_pct": N, "ok": [PROGRAM...], "tools": [PROGRAM...]}, or false' % path, 2)
+    if ga and a.get("machine") is None:
+        raise EngineError('adapter %s: gpu_alone needs the recorder (adapter key "machine")' % path, 2)
     n = a.get("stop_after_void")
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
         raise EngineError("adapter %s: stop_after_void is a whole number, 0 = never" % path, 2)
@@ -676,6 +684,41 @@ def quiet_gate(a, log):
         raise EngineError(str(x), 75)
 
 
+def gpu_alone(a):
+    """The spec of the guard, or None where it is off."""
+    v = a.get("gpu_alone")
+    return None if v is False or a.get("machine") is None else (v or {})
+
+
+def gpu_gate(a, log):
+    """Wait while another program uses the GPU; 75 when it does not end. Asked for by name and not readable = 78."""
+    spec = gpu_alone(a)
+    if spec is None:
+        return
+    q, told = a["quiet"], False
+    t_end = time.time() + float(q["max_wait_s"])
+    while True:
+        u, why = runkit_machine.users(2.0)
+        if u is None:
+            if a.get("gpu_alone"):
+                raise EngineError("gpu_alone: who uses the GPU cannot be read (%s)" % why, 78)
+            log("GPU-ALONE not checked: %s" % why)
+            return
+        got = runkit_machine.gpu_taken(u.get("gpu_users", []), spec, sample=True)
+        if not got:
+            return
+        if time.time() >= t_end:
+            raise EngineError("another program uses the GPU: %s. Nothing was launched: end it and start again (adapter key gpu_alone)" % ", ".join(got), 75)
+        if not told:
+            log("GPU not alone: %s; waiting up to %.0f s" % (", ".join(got), float(q["max_wait_s"])))
+            told = True
+        time.sleep(float(q["interval_s"]))
+
+
+def beside_reason(got):
+    return ["another program used the GPU between launch and end: %s" % ", ".join(got)] if got else []
+
+
 def du(path):
     tot = 0
     for root, _, files in os.walk(path):
@@ -1046,6 +1089,7 @@ class Engine:
         if other:
             raise EngineError("the application is already running (pid %d, %s): refusing to start a run beside it"
                               % (other[0][0], other[0][2]), 75)
+        gpu_gate(a, self.log)
         res["start"] = time.strftime("%FT%T")
         res["before"] = CK.before(self.ran)
         p, ctx = self._launch(run_dir, arm, env)
@@ -1150,13 +1194,19 @@ class Engine:
             left = L.wait_gone(own, (a.get("put_back") or {}).get("may_stay", []))
             with open(os.path.join(run_dir, "processes.json"), "w") as f:
                 json.dump(own, f)
-        if a.get("machine") is not None:            # beside the result, for the reader: it never changes a verdict
+        if a.get("machine") is not None:            # beside the result, for the reader; what drops a run for it is said by the adapter (crowded, gpu_alone)
             res["machine"] = {"unknown": rec_why} if rec_why else runkit_machine.summary(
                 os.path.join(run_dir, "machine.tsv"), t_world, t_stop, exes + list(a["machine"].get("own") or []))
             if mode == "abab" and t_world and not rec_why:
                 res["machine"]["window"] = runkit_machine.summary(os.path.join(run_dir, "machine.tsv"), t_world + float(a["window"]["start_s"]),
                                                                   min(t_stop, t_world + float(a["window"]["end_s"])), exes + list(a["machine"].get("own") or []))
-            for l in res["machine"].get("lines", [])[:3] or ["not recorded: " + res["machine"]["unknown"]] * ("unknown" in res["machine"]):
+            if gpu_alone(a) is not None:       # from the launch on: what holds the GPU while the program loads changes the run too
+                life = {"unknown": rec_why} if rec_why else runkit_machine.summary(os.path.join(run_dir, "machine.tsv"), None, t_stop, exes + list(a["machine"].get("own") or []))
+                res["gpu_beside"] = runkit_machine.gpu_taken(life.get("gpu_others", []), gpu_alone(a))
+                res["reasons"] += beside_reason(res["gpu_beside"])
+                if "unknown" in life and a.get("gpu_alone"):
+                    res["reasons"].append("whether another program used the GPU is not known (%s)" % life["unknown"])
+            for l in res["machine"].get("lines", [])[:3] or (["not recorded: " + res["machine"]["unknown"]] if "unknown" in res["machine"] else []):
                 self.log("MACHINE %s" % l)
         if tail is not None:
             tail.poll()
@@ -1775,6 +1825,8 @@ def judge_again(out, adapter):
             if adapter.get("machine") is not None:
                 m = old.get("machine") or {"unknown": "no recording"}
                 reasons += crowded(adapter["machine"], m.get("window") or m)
+                if gpu_alone(adapter) is not None:
+                    reasons += beside_reason(old.get("gpu_beside"))
             new["reasons"], new["verdict"] = reasons, "VOID" if reasons else "PASS"
             new["fingerprint"], new["label"] = fingerprint(t.samples, w, adapter)
         with open(os.path.join(rd, d, "run-again-%d.json" % n), "w") as f:

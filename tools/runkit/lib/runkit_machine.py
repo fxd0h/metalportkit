@@ -39,6 +39,28 @@ def said(rows, key, n=3):
     return ", ".join("%s %.0f %%" % (k, v) for v, k in together(rows, key)[:n] if v >= 0.5)
 
 
+# Adapter key `gpu_alone`. A program that holds the GPU beside the measured one changes its clock and its times: no launch beside one, and no run that
+# had one between launch and end. `tools` count at any share, the others above `max_pct`; `ok` are part of showing any picture.
+GPU_ALONE = {"max_pct": 5.0, "ok": ["WindowServer"], "tools": ["GPUToolsReplayService", "gpudebug", "gpucapture"]}
+HELD_S = 10.0       # in a recording, a share above max_pct counts from two readings on: one blink of a browser is not a neighbour
+
+
+def gpu_taken(rows, spec, sample=False):
+    """[text] of the programs in `rows` (gpu_users of a sample, or of a recording's report) that make the GPU not alone."""
+    s, by = dict(GPU_ALONE, **(spec or {})), {}
+    for i, u in enumerate(rows):
+        if u.get("role") in ("run", "recorder") or u.get("name") in s["ok"] or not u.get("gpu_pct"):
+            continue
+        # a sample has a row a process, whose shares add up; a report has a row a program already
+        by.setdefault((called(u), u.get("name") or "", None if sample else i), []).append(u)
+    out = []
+    for (who, name, _), us in by.items():
+        pct, secs = sum(float(u["gpu_pct"]) for u in us), max(float(u.get("seconds") or 0) for u in us)
+        if name in s["tools"] or (pct > float(s["max_pct"]) and (sample or secs >= HELD_S)):
+            out.append((pct, "%s %.0f %%%s" % (who, pct, "" if sample else " for %.0f s" % secs)))
+    return [t for _, t in sorted(out, reverse=True)]
+
+
 # ---------------------------------------------------------------------------------------------- beside a run
 def record(out, pid, every_s=None):
     """Start a recording of the machine until `pid` ends. (process, "") or (None, why)."""
@@ -115,6 +137,6 @@ def summary(path, start=None, end=None, own=(), cores=None):
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
     n = cores or os.cpu_count() or 1
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
-            "others_cpu_pct": others_cpu(r, n),
+            "others_cpu_pct": others_cpu(r, n), "gpu_others": others,
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
             "lines": false_count(r, n) + [l for l in r["lines"] if not l.startswith("the run itself")]}

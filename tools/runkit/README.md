@@ -272,6 +272,9 @@ Verdict guards (off unless the adapter sets them):
   metric window. A run in which it left the median of the base's runs by more than `max_diff_pct`, for any part of the window, or did not say it, is dropped.
   With `"steady_pct": N` a run also stands by itself: when the number moved more than that inside its own window (the scene changed on the way), it is
   dropped, a run of the base too. `"per": FIELD` reads a running count of the log (`draws=([0-9]+)` so far) as growth per unit of a sample's field (frames).
+- `"gpu_alone": {"max_pct": 5, "ok": ["WindowServer"], "tools": ["GPUToolsReplayService", "gpudebug", "gpucapture"]}` (these are the defaults; on with `"machine"`,
+  `false` = off): no launch while another program uses the GPU (waits `quiet.max_wait_s`, then 75), and a run that had one between launch and end is VOID. The `tools`
+  count at any share, others above `max_pct` (in the recording: for 10 s or more). Turn it off, or list the tool in `ok`, when the tool is part of what you measure.
 - `"machine": {"max_others_cpu_pct": 300, "max_others_gpu_pct": 15}` (100 = one core): a run beside which other programs took more than that in the
   metric window is dropped, with the busiest ones named. Without a recording the load is not known, and the run does not count either.
   Others' CPU is at most what the machine was busy with besides the run (100 of slack): rows that add up to more are not believed, and the run says so.

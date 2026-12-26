@@ -428,7 +428,7 @@ class EndToEnd(unittest.TestCase):
                   "gpu_users": [{"role": "other", "gpu_pct_of_window": 46.0}, {"role": "run", "gpu_pct_of_window": 50.0}],
                   "lines": ["the run itself, app, used 50 % of the GPU for 9 of 9 s", "Browser used 46 % of the GPU for 9 of 9 s"]}
         # a stand-in for the recorder: `record --out FILE ...` until SIGTERM, `report FILE ...`
-        b = write(os.path.join(d, "recorder"), "#!/bin/bash\necho \"$@\" >> '%s/calls'\nif [ $1 = report ]; then echo '%s'; exit; fi\n"
+        b = write(os.path.join(d, "recorder"), "#!/bin/bash\necho \"$@\" >> '%s/calls'\nif [ $1 = sample ]; then echo '{\"format\": \"runkit.machine-sample\", \"gpu_users\": []}'; exit; fi\nif [ $1 = report ]; then echo '%s'; exit; fi\n"
                   "trap 'echo end >> \"$3\"; exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % (d, json.dumps(report)))
         os.chmod(b, 0o755)
         adapter(d, machine={"every_s": 1, "own": ["helper"]})
@@ -1293,7 +1293,7 @@ class Series(unittest.TestCase):
         rep = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {}, "gpu_users": [{"role": "other", "gpu_pct_of_window": 4.0}],
                "cpu_users": [{"role": "other", "cpu_pct_of_window": 413.0}, {"role": "run", "cpu_pct_of_window": 700.0}, {"role": "other", "cpu_pct_of_window": 87.0}],
                "lines": ["Compiler used 413 % of a core for 9 of 9 s"]}
-        b = write(os.path.join(d, "recorder"), "#!/bin/bash\nif [ $1 = report ]; then echo '%s'; exit; fi\ntrap 'exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % json.dumps(rep))
+        b = write(os.path.join(d, "recorder"), "#!/bin/bash\nif [ $1 = sample ]; then echo '{\"format\": \"runkit.machine-sample\", \"gpu_users\": []}'; exit; fi\nif [ $1 = report ]; then echo '%s'; exit; fi\ntrap 'exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % json.dumps(rep))
         os.chmod(b, 0o755)
         for limit, want in ((300, "VOID"), (600, "PASS")):
             x = os.path.join(d, str(limit))
@@ -1323,6 +1323,40 @@ class Series(unittest.TestCase):
         # a limit without a recording is not met: not known is not quiet
         self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"unknown": "not built"}), ["the load of other programs is not known (not built)"])
         self.assertEqual(E.crowded({}, {"unknown": "not built"}), [])
+
+    def test_no_run_beside_another_program_on_the_gpu(self):
+        """The fault this is made from: our own GPU tools held the GPU at two starts of the program, and one arm was nearly blamed for it."""
+        import runkit_machine as K
+        g = lambda name, pct, secs=None, role="other": dict({"name": name, "owner": "", "role": role, "gpu_pct": pct, "gpu_pct_of_window": pct / 2.0},
+                                                             **({"seconds": secs} if secs else {}))
+        calm = [g("WindowServer", 30.0, 200), g("Browser Helper", 2.0, 40), g("Browser Helper", 9.0, 5), g("app", 90.0, 200, "run")]
+        self.assertEqual(K.gpu_taken(calm, {}), [])
+        self.assertEqual(K.gpu_taken(calm + [g("gpudebug", 0.6, 5)], {}), ["gpudebug 1 % for 5 s"])
+        self.assertEqual(K.gpu_taken(calm + [g("Trainer", 12.0, 20)], {}), ["Trainer 12 % for 20 s"])
+        self.assertEqual(K.gpu_taken([g("Trainer", 4.0), g("Trainer", 3.0)], {}, sample=True), ["Trainer 7 %"])
+        for bad in ({"max": 5}, {"ok": "x"}, {"max_pct": "5"}, []):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(os.path.join(TEST, "alone-typo"), machine={}, gpu_alone=bad))
+        d = os.path.join(TEST, "series-gpu-alone")
+
+        def recorder(x, before, during):
+            rep = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {}, "cpu_users": [], "lines": [], "gpu_users": during}
+            smp = {"format": "runkit.machine-sample", "gpu_users": before}
+            b = write(os.path.join(x, "recorder"), "#!/bin/bash\nif [ $1 = report ]; then echo '%s'; exit; fi\nif [ $1 = sample ]; then echo '%s'; exit; fi\ntrap 'exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % (json.dumps(rep), json.dumps(smp)))
+            os.chmod(b, 0o755)
+            adapter(x, machine={}, decision={"min_n": 1}, quiet={"max_wait_s": 0.5, "interval_s": 0.1})
+            arms(x, [("base", "-"), ("fast", "APP_FAST=1")])
+            return experiment(x, ("--mode", "abab", "--repeats", "1"), env={"MPK_RUNKIT_MACHINE_BIN": b})
+
+        r, v = recorder(os.path.join(d, "before"), [g("Trainer", 40.0)], [])
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("another program uses the GPU: Trainer 40 %. Nothing was launched", r.stderr)
+        self.assertNotIn("launched pid", r.stdout)
+        r, v = recorder(os.path.join(d, "during"), [g("WindowServer", 9.0)], [g("GPUToolsReplayService", 3.0, 15)])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["VOID", "VOID"], r.stdout + r.stderr)
+        self.assertIn("another program used the GPU between launch and end: GPUToolsReplayService 3 % for 15 s", r.stdout)
+        r, v = recorder(os.path.join(d, "alone"), [g("WindowServer", 9.0)], [g("WindowServer", 9.0, 200)])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
 
     def test_a_run_with_a_broken_picture_does_not_count(self):
         try:
