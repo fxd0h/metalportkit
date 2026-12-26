@@ -1160,6 +1160,22 @@ class Require(unittest.TestCase):
         self.assertIn("GUARD run 1 (cand) dropped, condition not met: four lanes", r.stdout)
         self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout)
 
+    def test_every_run_gives_the_same_value(self):
+        """Made from a real series: the fixed scene stood at two heights, one unit apart, and their figures were compared."""
+        d = os.path.join(TEST, "require-same")
+        # the draws field stands for the place the program reports: each arm gives another value
+        adapter(d, require=[{"name": "place", "log": r"draws=([0-9]+)", "same": True}], decision={"min_n": 1}, effect_deadline_s=1.0,
+                proofs=proofs(d, rows=[(g, k, k) for g in ("require:place", "gpu_errors") for k in ("good", "bad")], good=made_up(True), bad=made_up(False).replace(" draws=1000", "")))
+        arms(d, [("base", "-"), ("cand", "APP_MORE=1")])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout + r.stderr)
+        self.assertIn("this run says 1100, run 0 of the series said 1000", " ".join(v["runs"][1]["reasons"]))
+        subprocess.run([sys.executable, BIN, "judge", "--adapter", os.path.join(d, "adapter.json"), "--again", os.path.join(d, "out")], capture_output=True, text=True)
+        with open(os.path.join(d, "out", "verdict.json")) as f:
+            self.assertEqual([x["verdict"] for x in json.load(f)["runs"]], ["PASS", "VOID"])
+        with self.assertRaises(E.EngineError):
+            E.load_adapter(adapter(d, require=[{"name": "a", "log": "x", "same": True}]))
+
     def test_a_broken_absent_condition_ends_the_run(self):
         """The fault this is made from: a run broke such a condition in its 95th second and went on to the 225th."""
         for where, at, verdict in (("log", "1.0", "VOID"), ("window", "1.0", "VOID"), ("started", "0", "PASS")):

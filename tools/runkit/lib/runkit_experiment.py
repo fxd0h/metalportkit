@@ -222,13 +222,15 @@ def _check_guards(a, path):
     if not isinstance(q, list):
         raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false}' % path, 2)
     for c in q:
-        if not isinstance(c, dict) or set(c) - {"name", "log", "absent", "where"} or c.get("where", "log") not in WHERE or not c.get("name") or not c.get("log") \
-                or not isinstance(c.get("absent", False), bool):
-            raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false, "where": "log"|"started"|"window"}, got %r' % (path, c), 2)
+        if not isinstance(c, dict) or set(c) - {"name", "log", "absent", "where", "same"} or c.get("where", "log") not in WHERE or not c.get("name") or not c.get("log") \
+                or not isinstance(c.get("absent", False), bool) or not isinstance(c.get("same", False), bool) or (c.get("same") and c.get("absent")):
+            raise EngineError('adapter %s: require is a list of {"name": TEXT, "log": REGEX, "absent": true|false, "where": "log"|"started"|"window", "same": true|false}, got %r' % (path, c), 2)
         try:
-            re.compile(c["log"])
+            groups = re.compile(c["log"]).groups
         except re.error as x:
             raise EngineError("adapter %s: require %s: %s" % (path, c["name"], x), 2)
+        if c.get("same") and not groups:
+            raise EngineError("adapter %s: require %s: same needs a group in log, the value that every run must give" % (path, c["name"]), 2)
 
 
 WHERE = ("log", "started", "window")     # the whole log | after the ready event | in the metric window
@@ -680,20 +682,45 @@ def guard_require(spec, tail, world, a):
     """The conditions of `require` that a log does not meet, each read where it must hold. For a run and for a proof."""
     out = []
     for c in spec or []:
-        where, lines = c.get("where", "log"), tail.lines
-        if where != "log":
-            if world is None:
-                out.append("%s: the scene never started, so it cannot be read there" % c["name"])
-                continue
-            lines = lines[started_at(tail, a.get("world_ready"), world):]
-        if where == "window":
-            t0, t1 = world + float(a["window"]["start_s"]), world + float(a["window"]["end_s"])
-            lines = [x for x in lines if x[1] is not None and t0 <= x[1] < t1]
-            if not lines:
-                out.append("%s: the log has no line in the window" % c["name"])
-                continue
-        out += [x + looked(where) for x in require_missing([c], [l for _, _, l in lines])]
+        where = c.get("where", "log")
+        if where != "log" and world is None:
+            out.append("%s: the scene never started, so it cannot be read there" % c["name"])
+            continue
+        lines = where_lines(where, tail, world, a)
+        if where == "window" and not lines:
+            out.append("%s: the log has no line in the window" % c["name"])
+            continue
+        out += [x + looked(where) for x in require_missing([c], lines)]
     return out
+
+
+def where_lines(where, tail, world, a):
+    lines = tail.lines
+    if where != "log":
+        lines = lines[started_at(tail, a.get("world_ready"), world):]
+    if where == "window":
+        t0, t1 = world + float(a["window"]["start_s"]), world + float(a["window"]["end_s"])
+        lines = [x for x in lines if x[1] is not None and t0 <= x[1] < t1]
+    return [l for _, _, l in lines]
+
+
+def same_values(spec, tail, world, a):
+    """{name: captured groups of the last matching line, where the condition must hold} for the `same` conditions that have one."""
+    out = {}
+    for c in spec or []:
+        if not c.get("same") or (c.get("where", "log") != "log" and world is None):
+            continue
+        lines, rx = where_lines(c.get("where", "log"), tail, world, a), re.compile(c["log"])
+        for m in map(rx.search, lines):
+            if m:
+                out[c["name"]] = list(m.groups())
+    return out
+
+
+def not_the_same(values, first):
+    """The `same` conditions of one run that do not give what the first good run of the series gave."""
+    return ["condition not met: %s: this run says %s, run %s of the series said %s: not the same place or state, so its figures are not comparable"
+            % (n, " ".join(map(str, v)), first[n][1], " ".join(map(str, first[n][0]))) for n, v in values.items() if n in first and first[n][0] != v]
 
 
 def guard_effects(registry, pairs, tail, world, until):
@@ -872,6 +899,7 @@ class Engine:
         self.a, self.arms, self.out = adapter, arms, os.path.abspath(out)
         self.binary, self.base_env = binary, dict(base_env or {})
         self.mode_req, self.repeats, self.echo = mode, repeats, echo
+        self.first_same = {}
         self.registry = R.load(adapter["registry"]) if adapter.get("registry") else R.Registry([], 2)
         os.makedirs(self.out, exist_ok=True)
         self.logf = open(os.path.join(self.out, "engine.log"), "a")
@@ -1459,6 +1487,15 @@ class Engine:
             res["verdict"] = "VOID"
             if not any(r.startswith("condition not met: %s:" % x.split(":")[0]) for r in res["reasons"]):
                 res["reasons"].append("condition not met: " + x)
+        values = same_values(self.a["require"], tail, res.get("world_t"), self.a)
+        if values:
+            res["same"] = values
+            off = not_the_same(values, self.first_same)
+            if off:
+                self._void(res, off)
+            elif res["verdict"] == "PASS":
+                for n, v in values.items():
+                    self.first_same.setdefault(n, (v, res.get("idx")))
 
     def _picture_guard(self, res, ctx):
         """`framediff sanity` on the pictures of the run: a speed without a sound picture is no result. What cannot be checked is not sound."""
@@ -1975,7 +2012,7 @@ def judge_again(out, adapter):
     n = 1
     while os.path.exists(os.path.join(out, "verdict-%d.json" % n)):
         n += 1
-    runs, rows, rd = [], [], os.path.join(out, "runs")
+    runs, rows, rd, first_same = [], [], os.path.join(out, "runs"), {}
     for d in sorted(os.listdir(rd)) if os.path.isdir(rd) else []:
         p = os.path.join(rd, d, "run.json")
         if not os.path.isfile(p):
@@ -2010,6 +2047,12 @@ def judge_again(out, adapter):
                 reasons += [x for x in old["reasons"] if x.startswith("effect counter 0")]          # read block by block in the run
             new["require_missing"] = guard_require(adapter.get("require"), t, w, adapter)
             reasons += ["condition not met: " + x for x in new["require_missing"]]
+            new["same"] = same_values(adapter.get("require"), t, w, adapter)
+            off = not_the_same(new["same"], first_same)
+            reasons += off
+            if not off and not reasons:
+                for n, v in new["same"].items():
+                    first_same.setdefault(n, (v, old.get("idx")))
             if adapter.get("gpu_errors"):
                 lines, lo = [l for _, _, l in t.lines], os.path.join(rd, d, "launcher.out")
                 if os.path.isfile(lo) and lo != old["log"]:

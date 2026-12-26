@@ -266,6 +266,8 @@ Verdict guards (off unless the adapter sets them):
   log of every run (`"absent": true`: no line may match). A run that does not show one is dropped (VOID) and says which. Use
   it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
   proof that the program followed it. A line that breaks an `absent` condition ends the run there.
+  `"same": true` (the regex has a group): every run of the series must give the same captured value as the first good run, else it is VOID (a place, a
+  seed, a level the program reports; two places are not one scene).
 
 - `--criteria FILE` and the arms column `expect`: the criteria of one experiment (`runkit-experiment -h`). An `alike` guard that an arm is meant to change is asked of
   the base only, which must come back to where it stood. `"criteria_may": {"equiv_pct": {"max": 3}, "settle_s": {"min": 2}}` says how much wider than the adapter a file may go.
