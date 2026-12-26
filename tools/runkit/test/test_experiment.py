@@ -348,6 +348,34 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         self.assertEqual(json.load(open(os.path.join(d, "out", "verdict.json")))["comparisons"][0]["decision"], "FASTER")
 
+    def test_the_machine_is_recorded_beside_each_run(self):
+        d = os.path.join(TEST, "e2e-machine")
+        report = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {"gpu.mhz": {"mean": 1500.0}},
+                  "gpu_users": [{"role": "other", "gpu_pct_of_window": 46.0}, {"role": "run", "gpu_pct_of_window": 50.0}],
+                  "lines": ["the run itself, app, used 50 % of the GPU for 9 of 9 s", "Browser used 46 % of the GPU for 9 of 9 s"]}
+        # a stand-in for the recorder: `record --out FILE ...` until SIGTERM, `report FILE ...`
+        b = write(os.path.join(d, "recorder"), "#!/bin/bash\necho \"$@\" >> '%s/calls'\nif [ $1 = report ]; then echo '%s'; exit; fi\n"
+                  "trap 'echo end >> \"$3\"; exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % (d, json.dumps(report)))
+        os.chmod(b, 0o755)
+        adapter(d, machine={"every_s": 1, "own": ["helper"]})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d, env={"MPK_RUNKIT_MACHINE_BIN": b})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        m = v["runs"][0]["machine"]
+        self.assertEqual((m["others_gpu_pct"], m["lines"], m["mean"]), (46.0, ["Browser used 46 % of the GPU for 9 of 9 s"], {"gpu.mhz": 1500.0}))
+        with open(os.path.join(d, "out", "runs", "00-base", "machine.tsv")) as f:
+            self.assertEqual(f.read(), "start\nend\n")
+        with open(os.path.join(d, "calls")) as f:
+            calls = f.read()
+        self.assertRegex(calls, r"report \S+ --json --from \S+ --to \S+ .*--own helper")
+        # without the recorder the run is judged as ever, and says why there is no recording
+        d = os.path.join(TEST, "e2e-no-machine")
+        adapter(d, machine={})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        r, v = experiment(d, env={"MPK_RUNKIT_MACHINE_BIN": "/no/such/file"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not built", v["runs"][0]["machine"]["unknown"])
+
     def test_slow_control_channel_keeps_blocks_whole(self):
         # a flip that takes longer than planned must not cut its block: the last one was stopped on the planned time
         d = os.path.join(TEST, "e2e-slow-ctl")

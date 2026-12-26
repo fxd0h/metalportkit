@@ -238,7 +238,8 @@ in s, group 2 = `key=value` fields), `world_ready` (`stat:F>N [xK]` or `log:REGE
 for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lock of `runkit-app`), `registry_source` (the hand-edited file the WARN lines point to when the registry is generated), `app` (`exe`
 process names, `pid_files`: the experiment refuses to start a run beside a running copy; `lock.busy_regex` is retired
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
-`probe_argv` printing `gpu=N cpu=N`), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
+`probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
+run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `resamples`, `ci`, `seed`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`).
 
 Verdict guards (both off unless the adapter sets them):

@@ -21,6 +21,7 @@
   Build it with `cargo build --release -p runkit-tools`; the commands below work without it, as before.
 - `runkit quiet` and `is_machine_quiet` now also say no when other programs use over 10 % of the GPU (`[contention] gpu_max`), and name them. The quiet gate of
   `runkit-app` and `runkit-experiment` names the program behind a number that is too high. This needs `runkit-machine`.
+- `runkit-experiment`: with `"machine": {}` in the adapter each run is recorded, and `verdict.json` says for each run which other programs used the machine.
 - MCP server: `what_used_the_machine` answers from a recording which other programs used the GPU, the CPU and the disks during a run.
 
 ## 0.4.0 (25 December 2026)

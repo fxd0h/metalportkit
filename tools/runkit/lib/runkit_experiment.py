@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
+import runkit_machine  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
 ADAPTER_FORMAT = "runkit.experiment-adapter"
@@ -56,6 +57,7 @@ DEFAULTS = {
     "app": {"exe": [], "pid_files": []},  # how to tell the application runs: process names (pgrep -x), pid files
     "quiet": {"window_s": 0.0, "interval_s": 5.0, "gpu_max": None, "cpu_max": None, "max_wait_s": 600.0,
               "probe_argv": None},
+    "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; never judged
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -738,6 +740,9 @@ class Engine:
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
         tail, world, t_wall0 = None, None, time.time()
+        rec, rec_why, t_world = None, "", None
+        if a.get("machine") is not None:
+            rec, rec_why = runkit_machine.record(os.path.join(run_dir, "machine.tsv"), p.pid, a["machine"].get("every_s"))
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done = [], [], False
@@ -770,6 +775,7 @@ class Engine:
                     world = world_t(tail, a.get("world_ready"))
                     if world is not None:
                         self.log("WORLD t=%.2f" % world)
+                        t_world = now
                         if mode == "inrun":
                             t = world + float(a["inrun"]["warm_s"])
                             for k in range(2 * int(a["inrun"]["pairs"])):
@@ -814,7 +820,15 @@ class Engine:
                     res["reasons"].append("the program exited at t=%.1f before the window ended" % at)
                     break
         finally:
+            t_stop = time.time()
             rc, stop_notes = self._stop(p, ctx)
+            if rec:
+                rec_why = runkit_machine.stop(rec)
+        if a.get("machine") is not None:            # beside the result, for the reader: it never changes a verdict
+            res["machine"] = {"unknown": rec_why} if rec_why else runkit_machine.summary(
+                os.path.join(run_dir, "machine.tsv"), t_world, t_stop, exes + list(a["machine"].get("own") or []))
+            for l in res["machine"].get("lines", [])[:3] or ["not recorded: " + res["machine"]["unknown"]] * ("unknown" in res["machine"]):
+                self.log("MACHINE %s" % l)
         if tail is not None:
             tail.poll()
             tail.flush()
@@ -1160,7 +1174,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks")} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks") + (("machine",) if r.get("machine") else ())} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards
