@@ -77,7 +77,7 @@ def run():
         if world and once and not os.path.exists(once):
             open(once, "w").close()
             print("gpu error: command buffer failed", flush=True)
-        if k % 10 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
+        if k % 3 == 0 and sw.get("APP_LANES", "0") not in ("0", ""):
             print("pool: lanes=%d" % (0 if sw.get("APP_LEGACY", "0") not in ("0", "") else 4), flush=True)
         k += 1
         time.sleep(dt)
