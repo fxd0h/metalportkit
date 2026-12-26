@@ -6,7 +6,9 @@
   runkit-gpucap inspect X.gputrace --out DIR [--target NAME=SPEC ...] [--no-auto-targets] [--attachments none|last]
                         [--no-call-detail] [--timeout S]
   runkit-gpucap run     (capture options) --dir DIR (inspect options)      capture to DIR/frame.gputrace, then inspect into DIR
-  runkit-gpucap profile X.gputrace --out DIR [--gpu-state default|low|medium|high] [--timeout S]
+  runkit-gpucap profile X.gputrace --out DIR [--live [TARGET=]PICTURE ...] [--gpu-state default|low|medium|high] [--exec overlapping|serial]
+                        [--repeat N] [--no-counters] [--json] [--top N] [--timeout S]
+  runkit-gpucap compare PROFILE_DIR_BEFORE PROFILE_DIR_AFTER [--json] [--top N]
 
 capture  The target must have been started with MTL_CAPTURE_ENABLED=1 (gpucapture(1)). The process is the one
          `gpucapture list` shows whose name matches --name (the busiest on the GPU if several), or the one whose
@@ -32,14 +34,30 @@ inspect  Walks the trace with gpudebug(1) (one session, batched commands): every
          --attachments last also fetches every attachment texture at the last encoder that wrote it (DIR/attachments/).
          Textures come out as PNG (what gpudebug's fetch writes); depth as greyscale PNG.
          Never replay a capture holding a command buffer that did not finish on the device: the replay runs it again.
-profile  Per-shader figures of the Apple compiler and GPU profiler, through gpudebug (M3 or newer): DIR/shaders.tsv, one
+profile  What the GPU really did, through gpudebug (M3 or newer), with no Xcode window. DIR/encoders.tsv: one row per encoder with its time,
+         cost, EXECUTED instructions, what limited it, and the mean of every hardware counter while it ran (use of each unit, occupancy,
+         bandwidth, caches; an encoder too short for three samples has none). DIR/programs.tsv: executed instructions, calls and cost per pipeline.
+         DIR/counters.tsv: which counters there are, with Apple's description; DIR/counters/: each over time. --gpu-state holds one clock state
+         and --exec serial runs one encoder at a time: with both, two profiles can be compared; without serial a counter also holds what ran beside.
+         --repeat N replays N times and keeps every time. --live PICTURE (PNG or PPM the program made of that frame; TARGET as in inspect,
+         default final): the replay's picture is compared first, and when it differs (mean over --live-max of 255, or places that differ)
+         the figures are REFUSED, exit 78 (--anyway: taken, and marked). Without --live the result says that the picture was NOT CHECKED:
+         a replay can draw less than the program did. RUN IT ALONE: the replay of a large capture can make the GPU restart, which hurts every
+         program that uses it; the system log is read afterwards and a restart makes the profile VOID, exit 79.
+         Also the figures of the Apple compiler per shader (instructions WRITTEN in it, not executed): DIR/shaders.tsv, one
          row per shader and costliest first (function, pipeline, stage, cost_pct, invocations, instructions, temp and
          uniform registers, spilled_bytes, then every other figure gpudebug gives, under its own name), and
          DIR/profile.json. Uses the profile embedded in the trace; with none, or with --gpu-state, it collects one, which
          REPLAYS the capture on the GPU (the warning above applies, and do not do it beside a timing run).
          cost_pct is gpudebug's share of the profile per shader: the sum need not be 100 (blits are not shaders).
+compare  Two profiles, by encoder label and by program: executed instructions, times, what is only in one. Refused (78) when the clock state, the
+         way of running or the chip differ. A change of time counts only beyond the repeats of both.
 Exit: 0 done, 1 failure, 2 usage, 3 the capture was refused or got nothing."""
 import argparse, json, os, re, subprocess, sys, time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_gpuprofile as GP  # noqa: E402
+import runkit_gpurestart  # noqa: E402
 
 GPUCAPTURE = os.environ.get("MPK_GPUCAPTURE", "/usr/bin/gpucapture")
 GPUDEBUG = os.environ.get("MPK_GPUDEBUG", "/usr/bin/gpudebug")
@@ -614,41 +632,172 @@ def shaders_tsv(rows):
     return "\n".join(out) + "\n"
 
 
+def replay_picture(sess, a, out):
+    """The picture the replay ends with, beside the one the program made: a replay that draws something else has the figures of something else."""
+    if not a.live:
+        return {"verdict": "NOT CHECKED", "why": "no --live picture of the program was given"}
+    todo = []
+    for n, x in enumerate(a.live):
+        spec, eq, f = x.rpartition("=")
+        todo.append((spec or "final", os.path.abspath(f), os.path.join(out, "replay-%d.png" % n)))
+    if any(not t[0].startswith(("/", "@")) for t in todo):
+        cbs, encoders, calls = walk(sess)
+        segment(cbs, encoders, r"Drawable")
+        ld = {c["path"].rsplit("/", 1)[0]: c["path"] for c in calls if c["kind"] == "draw"}
+        auto = {n: p for n, p, _ in pick_targets(encoders, [t[0] + "=" + t[0] for t in todo if ":" in t[0]], True, None, ld)}
+    rows = []
+    for spec, live, png in todo:
+        path = spec if spec.startswith(("/", "@")) else auto.get(spec)
+        row = {"target": spec, "live": live}
+        ans = sess.batch([f"fetch {path} --out {png}"])[0] if path else {"error": "no such target in the capture"}
+        if "error" in ans or not os.path.isfile(png):
+            row.update(verdict="NOT CHECKED", why=str(ans.get("error") or "no picture came")[:200])
+        else:
+            tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "framediff", "bin", "framediff")
+            r = subprocess.run([tool if os.path.isfile(tool) else "framediff", "sanity", "--json", png, "--base", live], capture_output=True, text=True)
+            if r.returncode not in (0, 1):
+                row.update(verdict="NOT CHECKED", why=(r.stderr.strip() or "framediff failed")[-200:])
+            else:
+                im = json.loads(r.stdout)["images"][0]
+                row.update(verdict="OK" if im["verdict"] == "OK" and im["mad"] <= a.live_max else "DIFFERS", mean_difference=round(im["mad"], 3), says=im["verdict"], replay=png)
+        rows.append(row)
+    words = [r["verdict"] for r in rows]
+    return {"verdict": "DIFFERS" if "DIFFERS" in words else "NOT CHECKED" if "NOT CHECKED" in words else "OK", "pictures": rows}
+
+
+def table(sess, node, kind=None):
+    """The children of a node of /performance and the figures of each."""
+    listing = sess.batch(["go /performance/" + node, "list --all"])[1]
+    names = [c["name"] for c in listing.get("children", [])]
+    return listing, sess.batch(["go /performance/" + node] + [f"info --all {n}" for n in names], chunk=len(names) + 1)[1:] if names else []
+
+
+def counter_series(sess, out):
+    """{name: {group, unit, average, description, samples}} of every hardware counter, from gpudebug's time line."""
+    os.makedirs(os.path.join(out, "counters"), exist_ok=True)
+    groups = [c["name"] for c in sess.batch(["go /performance/timeline/counters", "list --all"])[1].get("children", [])]
+    series = {}
+    for g in groups:
+        kids = sess.batch([f"go /performance/timeline/counters/{g}", "list --all"])[1].get("children", [])
+        names = [c["name"] for c in kids if c["name"] not in series]
+        files = {n: os.path.join(out, "counters", n + ".json") for n in names}
+        ans = sess.batch([f"go /performance/timeline/counters/{g}"] + [x for n in names for x in (f"info --all {n}", f"fetch {n} --out {files[n]}")])[1:]
+        shown = {c["name"]: next((str(GP.value(v)) for v in c.get("values", []) if v), "") for c in kids}
+        for k, n in enumerate(names):
+            try:
+                with open(files[n]) as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                continue
+            unit = re.sub(r"[-\d.,\s\u00a0\u202f]+", "", shown[n])
+            series[n] = {"group": g, "name": d.get("name", n), "unit": unit, "average": d.get("average"), "samples": d.get("samples", []), "description": ans[2 * k].get("Description", "")}
+    return series
+
+
 def profile(a):
     trace, out = os.path.abspath(a.trace), os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
+    t0 = time.time()
     sess = Session(trace, a.timeout, outdir=out)
+    opts = (" --gpu-state " + a.gpu_state if a.gpu_state else "") + (" --exec " + a.exec if a.exec else "")
     try:
+        picture = replay_picture(sess, a, out)
+        if picture["verdict"] == "DIFFERS" and not a.anyway:
+            say("REFUSED: the replay does not draw what the program drew (%s): its figures would be of other work. --anyway takes them" % "; ".join(
+                "%s: %s, mean difference %s" % (r["target"], r.get("says"), r.get("mean_difference")) for r in picture["pictures"] if r["verdict"] == "DIFFERS"))
+            return 78
         state = sess.batch(["profile"])[0]
-        how = "already loaded"
-        if a.gpu_state or state.get("state") != "loaded":
-            if state.get("sessions") and not a.gpu_state:
-                how, cmd = "embedded in the trace", "profile load"
+        how, times = "already loaded", []
+        for n in range(max(1, a.repeat)):
+            if n:                                   # a second `profile run` in one session gives the first one's figures again
+                sess.close()
+                sess = Session(trace, a.timeout, outdir=out)
+            if n or opts or state.get("state") != "loaded":
+                if state.get("sessions") and not opts and not n:
+                    how, cmd = "embedded in the trace", "profile load"
+                else:
+                    how, cmd = "collected by replaying the capture", "profile run" + opts
+                say(f"{cmd} ...")
+                answer = sess.batch([cmd])[0]
             else:
-                how, cmd = "collected by replaying the capture", "profile run" + (" --gpu-state " + a.gpu_state if a.gpu_state else "")
-            say(f"{cmd} ...")
-            answer = sess.batch([cmd])[0]
-        else:
-            answer = state
+                answer = state
+            line = sess.batch(["go /performance/timeline/encoders", "list --all"])[1]
+            times.append({c["name"]: [GP.value(v) for v in c.get("values", [])] for c in line.get("children", [])})
         listing = sess.batch(["go /performance/shaders", "list --all"])[1]
         names = [c["name"] for c in listing.get("children", [])]
         if not names:
             say(f"no per-shader profile ({how}): {answer.get('error') or answer} / {listing.get('error', 'empty list')}")
             return 3
         infos = sess.batch(["go /performance/shaders"] + [f"info {n}" for n in names], chunk=len(names) + 1)[1:]
+        encoders = GP.encoder_rows(*table(sess, "encoders"), line)
+        programs = GP.program_rows(*table(sess, "commands"))
+        series = counter_series(sess, out) if a.counters else {}
     finally:
         sess.close()
+    seen = runkit_gpurestart.look(t0, time.time(), os.environ.get("MPK_RUNKIT_JOBS_GPU_LOG_CMD"))
+    if seen and seen[0]:
+        say(f"VOID: the GPU restarted {seen[0]} time(s) during the replay ({', '.join(seen[1]) or 'nobody blamed'}): no figure of it counts, and other programs that used the GPU lost work")
+        return 79
+    if len(times) > 1 and all(t == times[0] for t in times[1:]):
+        say("WARNING: every repeat gave the same times to the nanosecond: they are one measurement, counted as one")
+        times = times[:1]
+    GP.add_counters(encoders, series, a.exec == "serial")
+    for r in encoders:
+        r["ms_all"] = [round((t[r["encoder"]][2] - t[r["encoder"]][1]) / 1e6, 6) for t in times if len(t.get(r["encoder"], [])) >= 3 and None not in t[r["encoder"]][1:3]]
+        if len(r["ms_all"]) > 1:
+            r["ms"] = sorted(r["ms_all"])[len(r["ms_all"]) // 2]
     rows = shader_rows(listing, infos)
     with open(os.path.join(out, "shaders.tsv"), "w") as f:
         f.write(shaders_tsv(rows))
+    with open(os.path.join(out, "programs.tsv"), "w") as f:
+        f.write(GP.tsv(programs, ("program", "pipeline", "pipeline_label", "calls", "cost_pct", "instructions", "calls_without_count")))
+    with open(os.path.join(out, "encoders.tsv"), "w") as f:
+        f.write(GP.tsv(encoders, ("encoder", "label", "nth", "begin_ns", "end_ns", "ms", "cost_pct", "instructions"), ("figures", "counters")))
+    with open(os.path.join(out, "counters.tsv"), "w") as f:
+        f.write(GP.tsv([dict(v, counter=k) for k, v in sorted(series.items())], ("counter", "group", "name", "unit", "average", "description")))
+    d = {"format": GP.FORMAT, "version": 1, "trace": trace, "profile": how, "gpu_state": a.gpu_state, "exec": a.exec, "device": subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True).stdout.strip(),
+         "repeats": len(times), "gpu_restarts": seen[0] if seen else None, "picture": picture, "shaders": rows, "programs": programs, "encoders": encoders,
+         "counters": {k: {x: y for x, y in v.items() if x != "samples"} for k, v in series.items()}}
     with open(os.path.join(out, "profile.json"), "w") as f:
-        json.dump({"trace": trace, "profile": how, "gpu_state": a.gpu_state, "shaders": rows}, f, indent=1)
+        json.dump(d, f, indent=1)
     total = sum(r["cost_pct"] or 0 for r in rows)
     spilled = [r for r in rows if str(r["spilled_bytes"]) not in ("", "0")]
     bad = [r for r in rows if "error" in r]
+    if a.json:
+        print(json.dumps(d))
+        return 1 if bad else 0
+    for r in sorted(encoders, key=lambda r: -(r["cost_pct"] or 0))[:a.top]:
+        print("%6.2f %% %9s ms %16s instructions  %-28s %s" % (r["cost_pct"] or 0, r["ms"], "{:,}".format(r["instructions"]) if isinstance(r["instructions"], int) else "-", (r["label"] or r["encoder"])[:28], ", ".join(GP.limits_of(r))))
     say(f"profile {how}: shaders={len(rows)} cost_pct_sum={total:.1f} with_spill={len(spilled)} without_figures={len(bad)}"
         f" -> {os.path.join(out, 'shaders.tsv')}")
+    say(f"encoders={len(encoders)} counters={len(series)} exec={a.exec or 'default (encoders may overlap)'} gpu_state={a.gpu_state or 'default'} repeats={len(times)} picture={picture['verdict'].replace(' ', '_')}")
     return 1 if bad else 0
+
+
+def compare(a):
+    try:
+        r = GP.compare(GP.load(a.before), GP.load(a.after))
+    except (OSError, ValueError) as x:
+        say(str(x))
+        return 3
+    if a.json:
+        print(json.dumps(r))
+        return 78 if r["refused"] else 0
+    for x in r["refused"]:
+        print("REFUSED " + x)
+    if r["refused"]:
+        return 78
+    for x in r["warnings"]:
+        print("WARN " + x)
+    t = lambda c, f: "-" if not c else (f + " to " + f + " (%s)") % (c["before"], c["after"], "%+.1f %%" % c["pct"] if c["pct"] is not None else "new")
+    for e in r["encoders"][:a.top]:
+        if e.get("only_in"):
+            print("%-30s only %s: %s ms, %s instructions" % (e["encoder"], e["only_in"], e["ms"], e["instructions"]))
+        else:
+            b = e["ms"] and e["ms"]["beyond_repeats"]
+            print("%-30s instructions %s; ms %s%s" % (e["encoder"], t(e["instructions"], "%s"), t(e["ms"], "%.4f"), "" if not e["ms"] else ", beyond the repeats" if b else ", inside the repeats" if b is False else ", one replay: its spread is not known"))
+    print("GPUCAP compare instructions %s; ms %s" % (t(r["total"]["instructions"], "%s"), t(r["total"]["ms"], "%.4f")))
+    return 0
 
 
 # ---------------------------------------------------------------------------------------------------------- main
@@ -682,7 +831,13 @@ def main(argv=None):
     r = sub.add_parser("run"); cap_args(r); insp_args(r); r.add_argument("--dir", required=True)
     q = sub.add_parser("profile"); q.add_argument("trace"); q.add_argument("--out", required=True)
     q.add_argument("--gpu-state", choices=("default", "low", "medium", "high"))
+    q.add_argument("--exec", choices=("overlapping", "serial"))
+    q.add_argument("--repeat", type=int, default=1), q.add_argument("--top", type=int, default=15)
+    q.add_argument("--live", action="append", default=[], metavar="[TARGET=]PICTURE"), q.add_argument("--live-max", type=float, default=2.0)
+    q.add_argument("--anyway", action="store_true"), q.add_argument("--json", action="store_true")
+    q.add_argument("--no-counters", dest="counters", action="store_false")
     q.add_argument("--timeout", type=float, default=3600, help="per gpudebug call, seconds")
+    q = sub.add_parser("compare"); q.add_argument("before"); q.add_argument("after"); q.add_argument("--json", action="store_true"); q.add_argument("--top", type=int, default=20)
     a = ap.parse_args(argv)
     if not a.cmd:
         ap.print_help()
@@ -698,6 +853,8 @@ def main(argv=None):
         return inspect(a)
     if a.cmd == "profile":
         return profile(a)
+    if a.cmd == "compare":
+        return compare(a)
     a.out = os.path.join(a.dir, "frame.gputrace")
     rc = capture(a)
     if rc:

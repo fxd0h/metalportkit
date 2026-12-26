@@ -98,6 +98,8 @@ def queue():
         q["behind"] = [_title(x) for x in out["running"] + out["queued"] if x["id"] in ids] if ids else \
             [] if q["fit"] else [_title(x) for x in out["running"] if q["exclusive"] or x["exclusive"] or x["class"] == q["class"]]
     out["holders_too_long"] = [J.report_line(x) for x in J.current_report()]
+    keep = J.timing_report([(r, J.classify(r, reap=False)[0]) for r in J.all_recs()], J.now())
+    out["timing_keeps_waiting"] = J.timing_line(keep) if keep else None
     rc, txt, err = _tool("runkit-pending", "check", "--json")
     try:
         out["results_not_read"] = json.loads(txt)["jobs"]

@@ -51,6 +51,14 @@ def tree(root, known=()):
     return [{"pid": p, "start": tab[p]["start"], "name": tab[p]["name"]} for p in sorted(got) if p in tab]
 
 
+def ancestors(pid):
+    tab, out = procs(), set()
+    while pid in tab and pid > 1 and pid not in out:
+        out.add(pid)
+        pid = tab[pid]["ppid"]
+    return out
+
+
 def still(known, may_stay=()):
     """Those of `known` that live now: same pid and same start time, so that a pid used again is not taken for it."""
     if not known:

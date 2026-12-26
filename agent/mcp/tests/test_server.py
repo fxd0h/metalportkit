@@ -104,15 +104,16 @@ class T(unittest.TestCase):
         self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
         tools = self.idle.rpc("tools/list")["result"]["tools"]
         names = {x["name"] for x in tools}
-        self.assertTrue(18 <= len(names) <= 25, len(names))
+        self.assertTrue(18 <= len(names) <= 32, len(names))         # and what the list costs a client that loads it whole:
+        self.assertLess(len(json.dumps(tools)), 32000)
         for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
             if n not in ("list_machines", "is_memory_guarded"):
                 self.assertEqual(n in t, n in names, n)
         for x in tools:
             self.assertLess(len(x["description"]), 500)
             an = x["annotations"]
-            self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact"), x["name"])
-            self.assertEqual(an["destructiveHint"], x["name"] == "run_job")
+            self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact", "cancel_job"), x["name"])
+            self.assertEqual(an["destructiveHint"], x["name"] in ("run_job", "cancel_job"))
 
     @unittest.skipUnless(sys.platform == "darwin", "the memory watcher needs macOS")
     def test_memory_guard_answers_without_a_watcher(self):
@@ -285,6 +286,101 @@ class T(unittest.TestCase):
         self.assertNotIn("sky", r["answer"])
         self.says(self.idle.call("did_speed_change", before=b, after=b), "No stage got slower")
         self.says(self.idle.call("did_speed_change", before=a, after=b), "No stage got slower", "Faster: ", "shadows")
+
+    def test_cancel_takes_only_this_sessions_jobs(self):
+        s = Server(dict(self.env, MPK_ALLOW_QUEUE="1", MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock")))
+        try:
+            j = s.call("run_job", command="sleep 60", job_for="cpu", dry_run=False)["data"]["job_id"]
+            other = json.loads(subprocess.run([sys.executable, os.path.join(REPO, "tools", "runkit", "bin", "runkit"), "start", "--json", "--class", "check", "--owner", "ana", "--", "sleep", "60"], stdout=subprocess.PIPE,
+                                              env=dict(os.environ, **dict(self.env, MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock")))).stdout.splitlines()[0])["id"]
+            r = self.says(s.call("cancel_job", job_ids=[j, other], why="not needed"), "%s: cancelled" % j, "%s: refused" % other)
+            self.assertIn("ask the user", r["next"])
+            self.says(s.call("check_job", job_id=j), "cancelled by agent-session", "not needed")
+            subprocess.run([sys.executable, os.path.join(REPO, "tools", "runkit", "bin", "runkit"), "cancel", other, "--not-mine", "test ends"], stdout=subprocess.DEVNULL,
+                           env=dict(os.environ, **dict(self.env, MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock"))))
+        finally:
+            s.close()
+        self.fails(self.idle.call("cancel_job", job_ids=["x"]), "MPK_ALLOW_QUEUE")
+
+    # ---- what is already recorded
+    def test_logs(self):
+        line = lambda ms, n: "size 640x360\n" + "".join("t=%d frame_ms=%.1f gpu_ms=%.1f\n" % (i, ms, ms / 2) for i in range(n))
+        for g, v in (("old", (20, 21)), ("new", (16, 17))):
+            for i, ms in enumerate(v):
+                self.write(line(ms, 5), "logs", "%s-%d" % (g, i), "app.log")
+        self.write(line(5, 5).replace("640x360", "1280x720"), "logs", "new-9", "app.log")
+        ask = dict(logs=[self.p("logs", "*", "app.log")], fields=["frame_ms", "gpu_ms/frame_ms"], group=r"/logs/(\w+)-", base="old", must_have=["size 640x360"])
+        r = self.says(self.idle.call("what_do_logs_say", **ask), "old: frame_ms 20.5", "new against old, frame_ms -4", "beyond", "Left out: new-9/app.log")
+        self.assertIn("1 left out", r["coverage"])
+        self.says(self.idle.call("what_do_logs_say", logs=[self.p("logs", "nope.log")], fields=["x"]), "Nothing can be said", "no such log")
+        self.fails(self.idle.call("what_do_logs_say", logs=["x"], fields=["a b"]), "--field")
+
+    def test_pictures(self):
+        def ppm(name, f):
+            os.makedirs(os.path.dirname(self.p("pics", name)), exist_ok=True)
+            with open(self.p("pics", name), "wb") as h:
+                h.write(b"P6\n64 36\n255\n" + bytes(c for y in range(36) for x in range(64) for c in f(x, y)))
+        good = lambda x, y: (40 + x * 3, 90 + y * 2, (x * 37 + y * 11) % 200)
+        ppm("a/s1.ppm", good), ppm("b/s1.ppm", lambda x, y: (0, 0, 0)), ppm("c/s1.ppm", lambda x, y: (250, 250, 20) if x < 20 and y < 20 else good(x, y))
+        self.says(self.idle.call("is_picture_sound", pictures=[self.p("pics", "a")]), "Yes")
+        self.says(self.idle.call("is_picture_sound", pictures=[self.p("pics", "b")]), "No", "BLACK")
+        self.says(self.idle.call("is_picture_sound", pictures=[self.p("pics", "c")]), "Yes")
+        self.says(self.idle.call("is_picture_sound", pictures=[self.p("pics", "c")], base=[self.p("pics", "a")]), "No", "DIFFERS")
+
+    def test_gpu_time(self):
+        cols = ("start", "duration", "channel-name", "process", "encoder-id", "cmdbuffer-id")
+        rows = "".join("<row>%s</row>" % "".join('<v fmt="%s">%s</v>' % (x, x) for x in (a, d, ch, "app (7)", e, 1)) for a, d, ch, e in ((1000000, 3000000, "Compute", 1), (5000000, 1000000, "Fragment", 2)))
+        self.write("<r><node><schema>%s</schema>%s</node></r>" % ("".join("<col><mnemonic>%s</mnemonic></col>" % c for c in cols), rows), "gpu", "metal-gpu-intervals.xml")
+        r = self.says(self.idle.call("where_gpu_time_goes", recording=self.p("gpu"), process="app"), "80 %", "idle 1 ms in 1 gaps")
+        self.assertIn("no names", r["limits"])
+        self.fails(self.idle.call("where_gpu_time_goes", recording=self.p("gpu"), process="nope"), "app (7)")
+
+        def prof(name, n, **more):
+            e = {"encoder": "ce0", "label": "blur", "nth": 1, "instructions": n, "ms": n / 1000.0, "ms_all": [n / 1000.0], "cost_pct": 100.0, "figures": {"F32 Limiter": 91.0, "Texture Read Limiter": 3.0}}
+            self.write(json.dumps(dict({"format": "runkit.gpuprofile", "version": 1, "gpu_state": "medium", "exec": "serial", "repeats": 1, "device": "x", "profile": "x", "picture": {"verdict": "NOT CHECKED"}, "counters": {},
+                                        "encoders": [e], "programs": []}, **more)), name, "profile.json")
+            return self.p(name)
+        a, b = prof("prof-a", 1000), prof("prof-b", 2000)
+        r = self.says(self.idle.call("where_gpu_time_goes", profile=a), "blur 100 %", "1000 instructions executed", "F32 91 %")
+        self.assertIn("other work", r["limits"])
+        self.says(self.idle.call("where_gpu_time_goes", profile=a, compare_with=b), "1000 to 2000 (+100.0 %)")
+        self.says(self.idle.call("where_gpu_time_goes", profile=a, compare_with=prof("prof-c", 1, gpu_state="high")), "cannot be compared")
+        self.fails(self.idle.call("where_gpu_time_goes", profile=self.p("gpu")), "profile.json")
+
+    def test_project_state(self):
+        d = self.p("build-repo")
+        os.makedirs(d)
+        git = lambda *a: subprocess.run(["git", "-C", d, "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"] + list(a), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git("init", "-q", "-b", "build"), git("commit", "-q", "--allow-empty", "-m", "base"), git("checkout", "-q", "-b", "side")
+        self.write("x\n", "build-repo", "f"), git("add", "f"), git("commit", "-q", "-m", "the forgotten mend")
+        self.says(self.idle.call("what_is_not_merged", repo=d, into=["build"]), "1 of 1 branches", "the forgotten mend")
+        git("checkout", "-q", "build"), git("commit", "-q", "--allow-empty", "-m", "z"), git("cherry-pick", "side")
+        self.says(self.idle.call("what_is_not_merged", repo=d, into=["build"]), "0 of 1 branches")
+        self.fails(self.idle.call("what_is_not_merged", repo=d, into=["nope"]), "no branch nope")
+        t = self.p("agents")
+        old = {"timestamp": "2026-01-31T12:00:00Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "x"}}]}}
+        self.write(json.dumps(old), "agents", "a1.output")
+        self.says(self.idle.call("are_agents_stuck", transcripts=t), "STUCK a1")
+        self.write(json.dumps(dict(old, message={"role": "assistant", "stop_reason": "end_turn", "content": []})), "agents", "a1.output")
+        self.says(self.idle.call("are_agents_stuck", transcripts=t), "None")
+
+    def test_pull_requests(self):
+        pr = {"number": 4, "title": "t", "headRefName": "b", "headRefOid": "a" * 40, "baseRefName": "main", "isDraft": False, "mergeable": "MERGEABLE", "createdAt": "", "url": "", "state": "OPEN"}
+        job = {"name": "mac", "databaseId": 7, "status": "completed", "conclusion": "failure", "steps": []}
+        gh = self.write("#!%s\nimport sys, json\nk = ' '.join(sys.argv[1:])\nprint(json.dumps(%r if 'merged' in k else [%r] if k.startswith('pr list') else [{'databaseId': 1, 'workflowName': 'CI', 'event': 'x'}] if k.startswith('run list')"
+                        " else {'jobs': [%r]} if k.startswith('run view') else []))\n" % (sys.executable, [], pr, job), "gh", "gh")
+        os.chmod(gh, 0o755)
+        s = Server(dict(self.env, MPK_GH=gh))
+        try:
+            r = self.says(s.call("are_pull_requests_ready", repo="o/r"), "4 NO-RUNNER")
+            self.assertIn("no verdict on the change", r["limits"])
+        finally:
+            s.close()
+
+    def test_a_stopped_experiment_says_what_it_left(self):
+        moved = self.write("other\n", "stopped", "settings")
+        self.write(json.dumps({"format": "runkit.experiment-state", "version": 1, "paths": {moved: "file 0000"}, "commands": [], "lock": None}), "stopped", "out", "state.json")
+        self.says(self.idle.call("read_experiment", dir=self.p("stopped", "out")), "No verdict", moved)
 
     def test_rehearsal_of_a_finished_log(self):
         ad = {"format": "runkit.experiment-adapter", "version": 1, "name": "x", "launch": ["true"], "samples": {"regex": r"stats t=([0-9.]+) (.*)$"},

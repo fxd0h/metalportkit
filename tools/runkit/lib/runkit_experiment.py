@@ -68,6 +68,7 @@ DEFAULTS = {
     "require": [],                      # [{"name", "log": REGEX, "absent": bool}]: what the log of EVERY run must (not) show, else VOID
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
+    "picture": None,                    # {"shots": PATH, "against_base": bool, "differs": "warn"|"void", "set": [NAME=VALUE]}: a run whose pictures are broken is dropped
     "put_back": None,                   # {"paths": [...], "argv": [[...]], "may_stay": [names]}: what a run must leave as it was; else the series ends
     "stop_after_void": 2,               # the series ends after this many runs void for one same reason (0 = never)
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -162,6 +163,10 @@ def _check_guards(a, path):
                 re.compile(g["log"])
             except re.error as x:
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
+    pc = a.get("picture")
+    if pc is not None and (not isinstance(pc, dict) or set(pc) - {"shots", "against_base", "differs", "set"} or not pc.get("shots") or pc.get("differs", "warn") not in ("warn", "void")
+                           or not isinstance(pc.get("against_base", False), bool) or not isinstance(pc.get("set", []), list)):
+        raise EngineError('adapter %s: picture is {"shots": PATH, "against_base": true|false, "differs": "warn"|"void", "set": ["NAME=VALUE"...]}' % path, 2)
     pb = a.get("put_back")
     if pb is not None:
         words = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)
@@ -509,6 +514,7 @@ class Engine:
         os.makedirs(self.out, exist_ok=True)
         self.logf = open(os.path.join(self.out, "engine.log"), "a")
         self.app_dirs = []
+        self.base_shots = []                     # the picture folders of the good runs of the base
         self.before, self.last = None, None      # the state the runs must leave as it was; the last run's (tail, context)
 
     def log(self, msg):
@@ -927,6 +933,7 @@ class Engine:
         res = self._judge_run(res, tail, mode, env, flips, cand_env)
         self._gpu_guard(res, tail, run_dir)
         self._require_guard(res, tail)
+        self._picture_guard(res, ctx)
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
@@ -955,6 +962,39 @@ class Engine:
         for x in res["require_missing"]:
             res["verdict"] = "VOID"
             res["reasons"].append("condition not met: " + x)
+
+    def _picture_guard(self, res, ctx):
+        """`framediff sanity` on the pictures of the run: a speed without a sound picture is no result. What cannot be checked is not sound."""
+        spec = self.a.get("picture")
+        if not spec or self.last is None:
+            return
+        shots = expand([spec["shots"]], ctx)[0]
+        tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "framediff", "bin", "framediff")
+        base = self.base_shots if spec.get("against_base") and res["arm"] != self.arms[0]["label"] else []
+        argv = [tool if os.path.isfile(tool) else "framediff", "sanity", "--json", shots] + [x for b in base for x in ("--base", b)] + [x for s in spec.get("set", []) for x in ("--set", s)]
+        why = None
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=300) if "{" not in shots and os.path.exists(shots) else None
+            if r is None:
+                why = "there is no picture at %s" % shots
+            elif r.returncode not in (0, 1):
+                why = "framediff sanity ended with %d: %s" % (r.returncode, r.stderr.strip()[-200:])
+            else:
+                d = json.loads(r.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as x:
+            why = "framediff did not run: %s" % x
+        if why:
+            res["picture"] = {"verdict": "NOT CHECKED", "why": why}
+            res["verdict"] = "VOID"
+            res["reasons"].append("picture not checked: " + why)
+            return
+        res["picture"] = {"verdict": d["run"], "shots": len(d["images"]), "against": len(base), "bad": [[i["name"], i["verdict"]] for i in d["images"] if i["verdict"] != "OK"][:8]}
+        self.log("PICTURE run %d %s (%d pictures, %s)" % (res["idx"], d["run"], len(d["images"]), "against %d run(s) of the base" % len(base) if base else "each by itself"))
+        if not d["run"].startswith("OK") and not (d["run"].startswith("DIFFERS") and spec.get("differs", "warn") == "warn"):
+            res["verdict"] = "VOID"
+            res["reasons"].append("the picture is broken: %s" % d["run"])
+        elif res["arm"] == self.arms[0]["label"] and res["verdict"] == "PASS" and d["run"] == "OK":
+            self.base_shots.append(shots)
 
     def _unset(self, k):
         s = self.registry.get(k)
@@ -1190,6 +1230,9 @@ def judge(plan, runs, a):
     for r in runs:
         for x in r.get("require_missing") or []:
             guards.append("run %s (%s) dropped, condition not met: %s" % (r["idx"], r["arm"], x))
+        pic = (r.get("picture") or {}).get("verdict", "OK")
+        if pic != "OK":
+            guards.append("%s run %s (%s), picture: %s" % ("WARN" if r["verdict"] == "PASS" else "dropped", r["idx"], r["arm"], pic))
         for x in r.get("left") or []:
             guards.append("WARN run %s (%s) left a process: %d %s" % (r["idx"], r["arm"], x["pid"], x["name"]))
     dropped = " (%d run(s) dropped for GPU errors)" % len(bad_gpu) if bad_gpu else ""
@@ -1314,7 +1357,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back")} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture")} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     if guards:
         out["guards"] = guards

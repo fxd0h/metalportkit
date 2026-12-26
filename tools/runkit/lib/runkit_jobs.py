@@ -186,7 +186,7 @@ def make_record(a):
         if cls == "heavy" and env in (None, ""):
             cap = conf("heavy", "timeout", 3600)
     return {
-        "id": a.get("id") or new_id(), "name": a.get("name") or "", "cmd": secrets.redact_argv(a["cmd"]), "cwd": os.getcwd(),
+        "id": a.get("id") or new_id(), "name": a.get("name") or "", "owner": a.get("owner") or owner_name(), "cmd": secrets.redact_argv(a["cmd"]), "cwd": os.getcwd(),
         "class": cls, "slots": a.get("slots") or 0, "exclusive": cls == "timing" if fit else not a.get("slots"), "cap_s": cap,
         "fit": fit, "kind": a.get("kind") or a.get("name") or sched.kind_of(a["cmd"]), "need_mb": a.get("need_mb"),
         "force_need": bool(a.get("force_need")), "need_wired_mb": a.get("need_wired_mb"), "need_cores": a.get("need_cores"), "admitted_at": None, "reserve": None, "use": None,
@@ -847,6 +847,40 @@ def what_is(r):
                                      for c in r.get("cmd") or [])[:90]
 
 
+def owner_name():
+    """Who starts and may cancel a job: a name the caller chose, "" = none."""
+    return " ".join(cfg.env("MPK_RUNKIT_OWNER", "").split())
+
+
+def cancelled_by(jid):
+    """What `runkit cancel` wrote about itself before it asked the supervisor to stop, or ""."""
+    try:
+        with open(os.path.join(jobs_dir(), jid + ".cancel")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def timing_report(records, t, wait_s=120.0, least=3):
+    """Jobs that run alone (timing, measured) and keep `least` or more others waiting for wait_s, or None. Pure."""
+    alone = [(r, st) for r, st in records if r.get("class") in ("timing", "measured") and st in ("running", "queued")]
+    front = [r for r, st in alone if st == "running" or not r.get("aside") and not r.get("mark_wait")]
+    others = [r for r, st in records if st == "queued" and r.get("class") not in ("timing", "measured") and not r.get("mark_wait") and t - r["queued_at"] >= wait_s]
+    ids = {r["id"] for r in front}
+    others = [r for r in others if not r.get("waiting_for") or ids & set(r["waiting_for"])]     # one that waits for memory only is not kept by them
+    if len(others) < least or not (any(st == "running" for _, st in alone) or any(r.get("held_since") for r in front)):
+        return None
+    return {"timing": [{"id": r["id"], "what": what_is(r), "owner": r.get("owner") or "", "cwd": r["cwd"], "state": "running" if r.get("started_at") else "queued",
+                        "for_s": t - (r.get("started_at") or r["queued_at"]), "left_s": seconds_left(r, t) if r.get("started_at") else None} for r in front],
+            "waiting": [r["id"] for r in others], "longest_wait_s": max(t - r["queued_at"] for r in others)}
+
+
+def timing_line(x):
+    return "TIMING %d job(s) that run alone keep %d others waiting, the longest %s: %s. Choice: let them end, or their owner withdraws one: runkit cancel ID" % (
+        len(x["timing"]), len(x["waiting"]), mins(x["longest_wait_s"]), "; ".join("%s (%s) of %s, %s %s%s" % (
+            r["id"], r["what"], r["owner"] or r["cwd"], r["state"], mins(r["for_s"]), "" if r["left_s"] is None else ", about %s left" % mins(r["left_s"])) for r in x["timing"][:6]))
+
+
 def queue_report(records, t, hold_s, wait_s, aside=1200.0):
     """records: [(record, state)] with the state `classify` gives. -> one dict per job that has held for hold_s while at
     least one job behind it has waited for wait_s. A job that stands aside (--drain-max) closes no queue, and waits by its
@@ -1157,7 +1191,8 @@ def _execute(job, foreground, pfx, adm, stop):
         job.set(fit=False, exclusive=False, inside=outer["id"])
     while True:
         if stop["sig"]:
-            return finish(job, "stopped", 128 + stop["sig"], "runkit stopped by signal %d while queued" % stop["sig"])
+            by = cancelled_by(job["id"])
+            return finish(job, "cancelled" if by else "stopped", 128 + stop["sig"], "cancelled by " + by + ", while queued" if by else "runkit stopped by signal %d while queued" % stop["sig"])
         why = mark_why(job["after_mark"], marks) if job["mark_wait"] else ""
         if job["mark_wait"] and not why:
             job.set(mark_wait=False, aside=None)
@@ -1245,7 +1280,8 @@ def _execute(job, foreground, pfx, adm, stop):
             grace = min(grace, 2.0)
             break
         if stop["sig"]:
-            verdict = ("stopped", 128 + stop["sig"], "runkit received signal %d; the job group was terminated" % stop["sig"])
+            by = cancelled_by(job["id"])
+            verdict = ("cancelled" if by else "stopped", 128 + stop["sig"], "cancelled by " + by if by else "runkit received signal %d; the job group was terminated" % stop["sig"])
             break
         if cap and t - t_run >= cap:
             verdict = ("cap", EX_CAP, "wall cap of class %s exceeded: %ds (cap %ds); job group killed" % (
@@ -1625,7 +1661,7 @@ def parse_run_opts(argv, usage):
     i = 0
     flags = {"--timeout": ("timeout", int), "--wait-max": ("wait_max", int), "--slots": ("slots", int),
              "--class": ("cls", str), "--min-free-mb": ("min_free_mb", int), "--idle-min": ("idle_min", float),
-             "--result": ("result", str), "--name": ("name", str), "--priority": ("priority", int), "--out": ("out", str),
+             "--result": ("result", str), "--name": ("name", str), "--owner": ("owner", str), "--priority": ("priority", int), "--out": ("out", str),
              "--start-timeout": ("start_timeout", float), "--kind": ("kind", str), "--need-mb": ("need_mb", int),
              "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
              "--after-mark": ("after_mark", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
@@ -2360,7 +2396,7 @@ def cmd_jobs(argv):
             r["acked"] = True
             write_json(rec_path(r["id"]), r)
         if prune is not None and st in FINAL and t - (r.get("finished_at") or t) > prune * 86400:
-            for ext in (".json", ".log", ".out", ".env.json"):
+            for ext in (".json", ".log", ".out", ".env.json", ".cancel"):
                 p = os.path.join(jobs_dir(), r["id"] + ext)
                 if os.path.exists(p) and (ext != ".out" or p in [r.get("out")] + [k[0] for k in r.get("kept") or []]):
                     os.unlink(p)
@@ -2402,6 +2438,9 @@ def cmd_jobs(argv):
         if not one:
             for x in current_report():
                 print(report_line(x))
+            x = timing_report([(r, classify(r, reap=False)[0]) for r in all_recs()], now())
+            if x:
+                print(timing_line(x))
             line = room_line()
             if line:
                 print(line)

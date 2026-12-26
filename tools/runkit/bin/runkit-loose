@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""runkit-loose: finished work that is in no build: branches with changes the build branches do not have, and folders with changes nobody committed.
+
+  runkit-loose --into BRANCH [--into BRANCH2 ...] [--repo DIR] [--days N] [--match RE] [--skip RE] [--no-trees] [--json]
+A commit is IN when a commit of a build branch makes the same change (git patch-id: the text of the change, whatever its hash), so a
+cherry-picked or rebased commit counts as in. It is LOOSE when no build branch has that change.
+  --into BRANCH  a branch that a build is made from; --repo DIR: the repository (default: here); --days N: only branches with a commit
+                 in the last N days (default 30)
+  --match, --skip RE: which branches by name. A branch whose loose commits are all in another branch too is named under that one
+  --no-trees     do not look at the worktrees
+"title is there" beside a commit: a build branch has a commit with the same title and another change. It was changed while merged, or it
+is a later version: look before you merge it. Changes the build has in another form (squashed, solved by hand) are shown as loose.
+Exit: 0 nothing loose | 1 something is | 2 usage | 3 no such repository or branch."""
+import argparse, collections, json, os, re, subprocess, sys, time
+
+
+def git(repo, *a, **kw):
+    return subprocess.run(["git", "-C", repo] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, errors="replace", **kw)
+
+
+def patch_ids(repo, args):
+    """commit -> patch id, for the commits `git log ARGS` gives (merges left out; a commit with no change has no id)."""
+    log = git(repo, "log", "-p", "--no-merges", "--no-ext-diff", "--no-textconv", "--no-color", "--format=commit %H", *args)
+    if log.returncode:
+        raise SystemExit("runkit-loose: " + log.stderr.strip()[-300:])
+    out = git(repo, "patch-id", "--stable", input=log.stdout).stdout
+    return {l.split()[1]: l.split()[0] for l in out.splitlines() if len(l.split()) == 2}
+
+
+def trees(repo):
+    out = []
+    for block in git(repo, "worktree", "list", "--porcelain").stdout.split("\n\n"):
+        d = dict((l.split(" ", 1) + [""])[:2] for l in block.splitlines() if l)
+        p = d.get("worktree")
+        if not p or "bare" in d or not os.path.isdir(p):
+            continue
+        rows = [l for l in git(p, "status", "--porcelain").stdout.splitlines() if l]
+        if not rows:
+            continue
+        times = []
+        for l in rows:
+            f = os.path.join(p, l[3:].split(" -> ")[-1].strip('"'))
+            if os.path.exists(f):
+                times.append(os.lstat(f).st_mtime)
+        out.append({"path": p, "branch": d.get("branch", "").replace("refs/heads/", "") or "(no branch)", "changed": sum(l[:2] != "??" for l in rows), "new": sum(l[:2] == "??" for l in rows),
+                    "last_change_days": round((time.time() - max(times)) / 86400, 1) if times else None, "files": [l[3:] for l in rows[:8]]})
+    return sorted(out, key=lambda x: x["last_change_days"] if x["last_change_days"] is not None else 1e9)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--into", action="append", required=True)
+    p.add_argument("--repo", default=".")
+    p.add_argument("--days", type=float, default=30)
+    p.add_argument("--match"), p.add_argument("--skip")
+    p.add_argument("--no-trees", action="store_true"), p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    repo = os.path.abspath(os.path.expanduser(a.repo))
+    if git(repo, "rev-parse", "--git-dir").returncode:
+        print("runkit-loose: %s is no git repository" % repo, file=sys.stderr)
+        return 3
+    for b in a.into:
+        if git(repo, "rev-parse", "--verify", "-q", b + "^{commit}").returncode:
+            print("runkit-loose: no branch %s in %s" % (b, repo), file=sys.stderr)
+            return 3
+    refs = [l.split("\t") for l in git(repo, "for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)\t%(objectname)", "refs/heads").stdout.splitlines()]
+    recent = [(n, int(t), h) for n, t, h in refs if int(t) >= time.time() - a.days * 86400 and n not in a.into and (not a.match or re.search(a.match, n)) and not (a.skip and re.search(a.skip, n))]
+    outside = [x for x in recent if git(repo, "rev-list", "--count", "--no-merges", x[0], "--not", *a.into).stdout.strip() not in ("", "0")]
+    loose, titles = {}, set()
+    if outside:
+        # the build side as far back as the oldest commit outside it can have been copied from: a copy is never older than its original
+        dates = git(repo, "log", "--no-merges", "--format=%at", *[x[0] for x in outside], "--not", *a.into).stdout.split()
+        since = "--since=%d" % (min(map(int, dates)) - 86400)
+        there = set(patch_ids(repo, [since] + a.into).values())
+        titles = set(git(repo, "log", "--no-merges", "--format=%s", since, *a.into).stdout.splitlines())
+        ids = patch_ids(repo, [x[0] for x in outside] + ["--not"] + a.into)
+        for n, t, h in outside:
+            rows = []
+            for l in git(repo, "log", "--no-merges", "--format=%H\t%ct\t%s", n, "--not", *a.into).stdout.splitlines():
+                c, ct, s = l.split("\t", 2)
+                if c in ids and ids[c] not in there:
+                    rows.append({"commit": c[:10], "id": ids[c], "days": round((time.time() - int(ct)) / 86400, 1), "title": s, "title_is_there": s in titles})
+            if rows:
+                loose[n] = rows
+    sets = {n: {r["id"] for r in rows} for n, rows in loose.items()}
+    order = sorted(sets, key=lambda n: (-len(sets[n]), n))
+    inside = collections.OrderedDict()
+    for i, n in enumerate(order):
+        host = next((m for m in order[:i] if m not in inside and sets[n] <= sets[m]), None)
+        if host:
+            inside[n] = host
+    branches = [{"branch": n, "days": min(r["days"] for r in loose[n]), "loose": len(loose[n]), "commits": [{k: v for k, v in r.items() if k != "id"} for r in loose[n]],
+                 "also_in": [m for m, h in inside.items() if h == n]} for n in order if n not in inside]
+    branches.sort(key=lambda x: x["days"])
+    wt = [] if a.no_trees else trees(repo)
+    stash = len(git(repo, "stash", "list").stdout.splitlines())
+    r = {"format": "runkit.loose", "version": 1, "repo": repo, "into": a.into, "days": a.days, "looked_at": len(recent), "branches": branches, "worktrees": wt, "worktrees_looked_at": not a.no_trees, "stashes": stash}
+    if a.json:
+        print(json.dumps(r))
+    else:
+        for b in branches:
+            print("LOOSE %-40s %3d commit(s), last %.1f days ago%s" % (b["branch"], b["loose"], b["days"], "; the same in " + ", ".join(b["also_in"]) if b["also_in"] else ""))
+            for c in b["commits"][:6]:
+                print("      %s %s%s" % (c["commit"], c["title"][:110], "   [title is there]" if c["title_is_there"] else ""))
+            if b["loose"] > 6:
+                print("      ... %d more" % (b["loose"] - 6))
+        for t in wt:
+            print("UNCOMMITTED %s (%s): %d changed, %d new, last %s" % (t["path"], t["branch"], t["changed"], t["new"], "%.1f days ago" % t["last_change_days"] if t["last_change_days"] is not None else "unknown"))
+        print("LOOSE branches=%d of %d worktrees=%s stashes=%d into=%s" % (len(branches), len(recent), len(wt) if not a.no_trees else "not_looked_at", stash, ",".join(a.into)))
+    return 1 if branches or wt or stash else 0
+
+
+sys.exit(main())

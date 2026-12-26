@@ -1108,6 +1108,22 @@ class Series(unittest.TestCase):
         self.assertEqual(len(v["runs"]), 1)
         self.assertIn("did not put back", v["ended_early"])
 
+    def test_a_run_with_a_broken_picture_does_not_count(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("framediff needs numpy")
+        d = os.path.join(TEST, "series-picture")
+        # each run writes one picture of 64 x 36: APP_LANES=4 a black one, else stripes
+        shot = write(os.path.join(d, "shot.sh"), 'mkdir -p "$1/shots"; { printf "P6\\n64 36\\n255\\n"; perl -e \'for $y(0..35){for $x(0..63){print pack("C3", $ENV{APP_LANES} ? (0,0,0) : (40+$x*3, 90+$y*2, ($x*37+$y*11)%200))}}\'; } > "$1/shots/s1.ppm"; exec "$2" "$3" run\n')
+        over = dict(launch=["bash", shot, "{run_dir}", sys.executable, FAKE], picture={"shots": "{run_dir}/shots", "against_base": True}, decision={"min_n": 1})
+        r, v, _ = self.run_it("picture", [("base", "-"), ("black", "APP_LANES=4"), ("fast", "APP_FAST=1")], **over)
+        self.assertEqual({x["arm"]: (x["verdict"], x["picture"]["verdict"]) for x in v["runs"]}, {"base": ("PASS", "OK"), "black": ("VOID", "BLACK"), "fast": ("PASS", "OK")}, r.stdout)
+        self.assertIn("picture: BLACK", r.stdout)
+        over["picture"] = {"shots": "{run_dir}/nowhere"}
+        r, v, _ = self.run_it("picture2", [("base", "-"), ("fast", "APP_FAST=1")], **over)
+        self.assertTrue(all(x["verdict"] == "VOID" for x in v["runs"]))
+
     def test_a_stopped_engine_stops_its_program(self):
         d = os.path.join(TEST, "series-term")
         adapter(d)

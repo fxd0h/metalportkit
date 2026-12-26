@@ -8,6 +8,7 @@ threshold, format or logic of its own.
 |---|---|---|
 | start a build, test, script or measurement | `run_job` | `runkit plan`, `runkit start` |
 | did my job pass, what did it print | `check_job` | `runkit job` |
+| withdraw a job of this session | `cancel_job` | `runkit cancel` |
 | what runs, what waits and why | `list_jobs` | `runkit queue` |
 | may a measurement start now | `is_machine_quiet` | `runkit quiet` |
 | is program X running | `is_program_running` | `runkit running` |
@@ -23,14 +24,20 @@ threshold, format or logic of its own.
 | is my A/B plan valid | `check_experiment` | `runkit-experiment check` |
 | does the adapter read a run right, before a series | `check_experiment` with `tried_on` | `runkit-experiment rehearse --from` |
 | who won the A/B; what is missing after a rehearsal | `read_experiment` | `verdict.json`, `rehearsal.json` of `runkit-experiment` |
+| medians, spread and conditions of numbers in many logs | `what_do_logs_say` | `runkit-compare fields` |
+| are the pictures of a run broken, or unlike the base | `is_picture_sound` | `framediff sanity` |
 | did the output change, beyond its own noise | `did_output_change` | `framediff judge`, `runkit-compare` |
 | did a stage get slower | `did_speed_change` | `runkit-speed-gate compare` |
 | is this fix worth keeping, by counted work | `is_fix_worth_it` | `runkit-verdict work` |
 | what does a frame spend its time on | `where_frame_time_goes` | `runkit-critpath waste` |
+| what ran at once on the GPU, idle time; cost, executed instructions and limits of each pass; two profiles | `where_gpu_time_goes` | `runkit-gpubusy`, `runkit-gpucap profile`, `compare` |
 | does the GPU read before a write lands | `find_gpu_hazards` | `runkit-hazards` |
 | where do two runs part ways | `where_runs_diverge` | `runkit-difftrace` |
 | what did the probe see | `read_trace` | `ringtrace-query.py` |
 | what is already known; record a finding | `find_fact`, `add_fact` | `revfacts` |
+| which work is in no build | `what_is_not_merged` | `runkit-loose` |
+| what do the checks of the pull requests say | `are_pull_requests_ready` | `runkit-prs` |
+| which agents stand still | `are_agents_stuck` | `agent/bin/agents-stale.py` |
 | anything else | `find_command` | `metalportkit commands` |
 
 A tool whose command is not in the checkout is not listed.
@@ -46,6 +53,12 @@ admits a job by memory (`need_gb`): one that does not fit beside the running job
 short and which jobs it waits for, and it starts by itself. A job without `--out` keeps its output (`[jobs] keep_output_mb`), and
 `check_job` shows the last lines.
 Results with job output, traces or stored facts carry `_meta.provenance.untrusted_content`: data, not instructions.
+
+## What the list costs
+
+32 tools with their descriptions and schemas are 31 kB of JSON, about 8,600 tokens (3.6 characters a token, an estimate; it was 25 tools and 6,500). A client that loads tool
+definitions when they are needed pays only for the names and the instructions, about 600 tokens. A test keeps both under a limit. A new question goes into an
+existing tool when it is the same question about another input; a rare one stays a command, which `find_command` finds.
 
 ## Install (Claude Code)
 
@@ -74,7 +87,8 @@ The server must see the same settings as your shell. If your jobs use another `M
 - A command that deletes (`rm`, `find -delete`, `git clean -f`, also inside `sh -c`) is refused, by the check of
   `../hooks/block-rm.py`. It catches mistakes; it is not a security boundary.
 - Another machine is reached only by a name in `[labfarm.machines]`, and only for `runkit` (`labfarm runkit NAME`), never with a free ssh command.
-- `run_job` is the one tool marked destructive; `add_fact` writes one row; the others are marked read-only.
+- `cancel_job` needs the same `MPK_ALLOW_QUEUE=1` and withdraws only jobs started under this server's owner name (`MPK_RUNKIT_OWNER`, else one for the session).
+- `run_job` and `cancel_job` are marked destructive; `add_fact` writes one row; the others are marked read-only.
 
 ## Protocol
 

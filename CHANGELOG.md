@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `runkit cancel ID...` withdraws your own queued or running jobs with their whole process tree; the record says who and why. `runkit start --owner`, `MPK_RUNKIT_OWNER`. MCP
+  server: `cancel_job`, for jobs of its own session. `runkit jobs` and `list_jobs` say when jobs that run alone keep three or more others waiting.
+- `runkit-gpucap profile` gives what the GPU really did, for each encoder: executed instructions, time, what limited it, and the mean of 92 hardware counters (M5
+  Max) while it ran; for each pipeline the executed instructions of its calls. New: `--exec`, `--repeat` (each in a session of its own: a second `profile run` in one
+  session repeats the first one's figures), `--live PICTURE` (the replay's picture is compared with the program's, refused with 78 when it differs), exit 79
+  when the GPU restarted during the replay. `runkit-gpucap compare`: two profiles. `test/test_gpuprofile.sh` proves it on a program of known work.
+- `runkit-gpubusy`: what ran at once on the GPU in an Instruments recording, how long nothing ran, what ran longest and what ran alone.
+- `runkit-compare fields`: medians, spread and conditions of named numbers over many logs, by group.
+- `runkit-loose`: work that is in no build, by patch identity, and uncommitted worktrees. `runkit-prs`: what the checks of the pull requests really say.
+- `runkit-experiment`, adapter key `picture`: `framediff sanity` on the pictures of every run; a run with a broken picture, or none, is dropped.
+- `framediff sanity --base` can be given several times: a place counts only when it differs more than the bases do among themselves.
+- Mended: `framediff sanity --base FOLDER` compared nothing and passed, because it looked for the full path of a picture in the base. It compares by name now, a
+  picture without a base is named, and a comparison that compared nothing is exit 3.
+- MCP server: `what_do_logs_say`, `is_picture_sound`, `where_gpu_time_goes`, `what_is_not_merged`, `are_pull_requests_ready`, `are_agents_stuck`. A stopped experiment is read by `read_experiment`: what it left behind.
 - `runkit-experiment rehearse`: before a series, one short run through the whole adapter (or `--from` a finished log, nothing started), and a list of what is
   missing: preparation, launch, run folder, log, samples, fields, ready event, conditions, effects, stop, settings not put back. In the MCP server: `check_experiment`
   with `tried_on`, and `read_experiment` on a rehearsal.
@@ -28,7 +42,7 @@
   program's path and arguments come from the system now, not from the text of `ps`.
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
-- LESSONS.md: 34 to 42.
+- LESSONS.md: 34 to 44.
 
 ## 0.4.0 (25 December 2026)
 

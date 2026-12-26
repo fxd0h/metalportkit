@@ -253,3 +253,12 @@ Two series in one evening gave nothing: every run failed for the same reason. Th
 of the output; and the cache kept the stamp of the last arm prepared, so the arms before it were refused at the start. The static check could not see either, because it
 starts nothing. One short run through the whole adapter shows both in the time of one start: `runkit-experiment rehearse`. A run log you already have shows
 most of it in a second: `rehearse --from LOG`. And a series whose second run is void for the same reason as the first has nothing more to say: it ends there.
+
+## 43. Three repeats that were one (25 Dec)
+A GPU profile was repeated three times and every time of every pass was the same to the nanosecond. The tool behind it had kept its first answer for the session. The spread
+was zero, and every difference would have counted as "beyond the repeats". Real times of one unchanged pass differ in the fourth digit. Repeats that are equal to
+the last digit count as one, and a repeat starts from a new session or process.
+
+## 44. The comparison that compared nothing (25 Dec)
+A picture check took a folder of base pictures and looked each picture up by its full path. No path was ever found there, so nothing was compared, and the answer was OK. A
+check says how many things it compared, and zero is an error. The test for it: a planted difference has to be seen through the command, not only through the function.

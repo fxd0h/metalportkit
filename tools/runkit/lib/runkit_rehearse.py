@@ -248,6 +248,9 @@ def live(eng, label=None, seconds=None, full=False):
             add("control channel", MISSING if fl or not res.get("blocks") else OK, fl[0] if fl else "%d flips confirmed" % len(res.get("blocks") or []))
         if tail.samples:
             window_step(add, real, res.get("world_t"), tail.samples[-1]["t"])
+    if a.get("picture"):
+        p = res["picture"]
+        add("picture", OK if p["verdict"].startswith("OK") else MISSING, "%s, %d pictures" % (p["verdict"], p["shots"]) if "shots" in p else p["why"], "correct picture.shots, or let the program run long enough to make one" if "why" in p else "")
     bad = res["stop_notes"]
     add("stop", MISSING if bad else OK, "; ".join(bad) if bad else "ended %.3g s after it was asked, exit code %s" % (res["stop_s"], res["exit"]), "the stop command must end the program by itself" if bad else "")
     for x in res["not_put_back"]:

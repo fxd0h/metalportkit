@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""runkit-gpubusy: what ran at once on the GPU in an Instruments recording, how long nothing ran, what ran longest and alone. `-h` says all."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_gpubusy  # noqa: E402
+sys.exit(runkit_gpubusy.main(sys.argv[1:]))

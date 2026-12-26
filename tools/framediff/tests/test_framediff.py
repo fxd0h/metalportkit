@@ -223,6 +223,41 @@ class Sanity(unittest.TestCase):
         self.assertEqual(sanity.check_image(base, base)[0], "OK")
         self.assertEqual(sanity.check_image(self.img("black"), self.img("black"))[0], "OK", "the base shows the same fade")
 
+    def test_several_bases_show_what_moves_by_itself(self):
+        base = self.img("ok")
+        moved = base.copy()
+        moved[64:96, 160:240] = 200.0                          # something that is there in one run of the unchanged program and not in the other
+        seen = base.copy()
+        seen[64:96, 160:240] = 100.0
+        self.assertTrue(sanity.check_image(seen, [base])[0].startswith("DIFFERS"), "one base cannot know")
+        self.assertEqual(sanity.check_image(seen, [base, moved])[0], "OK")
+        bad = base.copy()
+        bad[0:40, 0:120] = 0
+        self.assertTrue(sanity.check_image(bad, [base, moved])[0].startswith("DIFFERS"))
+        self.assertAlmostEqual(sanity.check_image(base, [moved, base])[1]["mad"], 0.0)
+
+    def test_the_command_compares_by_name_and_says_when_it_did_not(self):
+        import contextlib
+        import io
+
+        from framediff import cli
+        d = workdir("sanity-cli")
+        base, bad = self.img("ok"), self.img("ok")
+        bad[64:96, 160:240] = 230.0
+        for n, p in (("a/s1.png", base), ("b/s1.png", bad), ("c/other.png", bad)):
+            imgio.write_png(os.path.join(d, n), p)
+
+        def run(*a):
+            o = io.StringIO()
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(io.StringIO()):
+                rc = cli.main(["sanity", "--json"] + [x if x.startswith("-") else os.path.join(d, x) for x in a])
+            return rc, json.loads(o.getvalue()) if o.getvalue() else None
+        self.assertEqual(run("b", "--base", "a")[0], 1, "same name in another folder")
+        self.assertEqual(run("b/s1.png", "--base", "a/s1.png")[0], 1, "two files")
+        self.assertEqual(run("a", "--base", "a")[0], 0)
+        self.assertEqual(run("c", "--base", "a")[0], 3, "nothing was compared: never a pass")
+        self.assertEqual(run("b", "c", "--base", "a")[1]["without_base"], ["other.png"])
+
     def test_run_verdict_rules(self):
         self.assertEqual(sanity.run_verdict(["OK"] * 3 + ["WHITE-FLASH"]), "OK(1/4 WHITE-FLASH)")
         self.assertEqual(sanity.run_verdict(["BLACK"] * 4), "BLACK")
