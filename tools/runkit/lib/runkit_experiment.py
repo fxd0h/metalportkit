@@ -1120,7 +1120,13 @@ class Engine:
             argv = argv[:i] + ["%s=%s" % kv for kv in sorted(assign.items())] + argv[i + 1:]
         r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
         ok = r.returncode == 0 and (not c.get("ok_regex") or re.search(c["ok_regex"], r.stdout + r.stderr))
-        return bool(ok), (r.stdout + r.stderr).strip()[:300]
+        said = (r.stdout + r.stderr).strip()
+        if ok and c.get("frame_regex"):
+            # the frame the change acts from, as the channel says it; a channel that does not say it did not confirm
+            m = re.search(c["frame_regex"], said)
+            self.flip_frame = int(m.group(1)) if m else None
+            ok = m is not None
+        return bool(ok), said[:300]
 
     def window_s(self, mode, cands):
         """How long one run is measured, from the ready scene to the end."""
@@ -1261,6 +1267,8 @@ class Engine:
                         asked = tail.samples[-1]["t"] if tail.samples else tail.app_t(time.time())
                         ok, reply = self.control(ctx, assign)
                         flips.append({"t": tail.app_t(time.time()), "asked": asked, "to": "cand" if side else "base", "label": side or arm["label"], "assign": assign, "ok": ok, "reply": reply})
+                        if ok and a["control"].get("frame_regex"):
+                            flips[-1]["frame"] = self.flip_frame
                         self.log("FLIP t=%.2f -> %s ok=%s %s" % (flips[-1]["t"], what, ok, reply[:80]))
                         if not ok and side and len(cands) > 1:      # the others go on; the base block behind it puts everything back
                             res.setdefault("void_arms", {})[side] = "control channel did not confirm the flip: %s" % reply
@@ -1516,10 +1524,11 @@ class Engine:
                 for s in tail.samples:
                     f.write("\t".join(str(s.get(k, "")) for k in fields) + "\t%.3f\n" % s["_arrival"])
         with open(os.path.join(run_dir, "flips.tsv"), "w") as f:
-            f.write("# runkit.experiment-flips 1\nt\tto\tok\tassign\treply\n")
+            framed = bool((self.a.get("control") or {}).get("frame_regex"))
+            f.write("# runkit.experiment-flips 1\nt\tto\tok\tassign\treply%s\n" % ("\tframe" if framed else ""))
             for fl in flips:
-                f.write("%s\t%s\t%s\t%s\t%s\n" % (fl["t"], fl["to"], fl["ok"], " ".join("%s=%s" % kv for kv in sorted(fl["assign"].items())),
-                                                    fl["reply"].replace("\t", " ").replace("\n", " ")))
+                f.write("%s\t%s\t%s\t%s\t%s%s\n" % (fl["t"], fl["to"], fl["ok"], " ".join("%s=%s" % kv for kv in sorted(fl["assign"].items())),
+                                                      fl["reply"].replace("\t", " ").replace("\n", " "), "\t%s" % fl.get("frame", "") if framed else ""))
 
     # -------------------------------------------------------------- the whole experiment
     def proofs(self):

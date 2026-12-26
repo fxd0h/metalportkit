@@ -135,6 +135,7 @@ Everything is off until an environment variable says otherwise.
 |---|---|
 | [probejack](crates/probejack/README.md) | one API, Rust and C, for events, frames, passes, GPU times, digests and counters |
 | [ringtrace](crates/ringtrace/README.md) | the event rings in shared memory below it; also usable alone |
+| [ringctl](crates/ringctl/README.md) | the way in: commands to a running program through shared memory, answered with the frame they act from |
 | [framediff](crates/framediff/README.md), [framediff-metal](crates/framediff-metal/README.md) | writes what a run drew; reads textures back from Metal |
 | [metalbits](crates/metalbits/README.md) | which passes must wait for which, when a resource may be freed, which encoder calls change nothing |
 | [inputtape](crates/inputtape/README.md), [inputtape-macos](crates/inputtape-macos/README.md) | records and replays input; controllers, their glyphs, keyboard as a pad |

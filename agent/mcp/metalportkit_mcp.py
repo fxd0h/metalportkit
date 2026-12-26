@@ -13,7 +13,7 @@ Environment:
   MPK_ALLOW_QUEUE  1 lets run_job start a job; without it run_job can only say what it would do
   MPK_RUNKIT_HOME, MPK_RUNKIT_CONFIG, MPK_CONFIG   read by the commands themselves: which job registry and settings they use
 Nothing here names a project; project-specific names live in the config files of the commands it calls."""
-import json, os, re, shlex, subprocess, sys, time
+import json, os, re, shlex, shutil, subprocess, sys, time
 
 SERVER = {"name": "metalportkit", "version": "0.4.0"}
 LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")   # `initialize` revisions
@@ -451,6 +451,24 @@ def list_machines(a):
         r["name"], num(r["load"]), r["cores"], r["free_mem_pct"], ", " + " ".join(r["flags"]) if r["flags"] else "")
     return result("; ".join(map(up, st)) + ".", {"machines": [dict(known.get(r["name"], {}), **clean(r)) for r in st], "claims": [clean(c) for c in claims]},
                   next="give a name as `machine` to run_job, check_job, list_jobs, is_machine_quiet or is_program_running")
+
+
+def steer_program(a):
+    """One command to a running program through its ring (ringctl): the program's own JSON line back."""
+    exe = os.environ.get("MPK_RINGCTL") or shutil.which("ringctl") or os.path.join(root(), "target", "release", "ringctl")
+    if not os.path.isfile(exe):
+        raise ToolError("ringctl is not built", "cargo build --release -p ringctl in the metalportkit checkout")
+    words = str(a["command"]).split()
+    if not words or words[0] == "walk":
+        raise ToolError("`command` is one command of the program, or list", "for a walk file run `ringctl -r RING walk FILE` as a job")
+    wait = min(float(a.get("wait_s") or 30), 50.0)
+    try:
+        p = subprocess.run([exe, "-r", a["ring"], "-t", str(wait)] + words, capture_output=True, text=True, timeout=wait + 5)
+    except subprocess.TimeoutExpired:
+        raise ToolError("ringctl did not end", "see whether the program still draws frames")
+    said = p.stdout.strip() or p.stderr.strip()
+    word = {0: "Taken" if words[0] != "list" else "Keys and verbs of the program", 1: "Refused", 2: "No answer"}.get(p.returncode, "Failed")
+    return result("%s: %s" % (word, said[:2000]), {"exit": p.returncode}, untrusted=True)
 
 
 # ---- before a run --------------------------------------------------------------------------------------------------
@@ -1103,6 +1121,9 @@ TOOLS = {
                                 {"repo": P(STR, "OWNER/NAME"), "number": P(INT, "only this request")}, ["repo"], FAR, ("runkit-prs", "")),
     "are_agents_stuck": (are_agents_stuck, "Is an agent stuck", "Which sub-agents of a coding session stand still: a call that has had no answer for long, or nothing written.",
                          {"transcripts": P(STR, "folder with ID.output files"), "open_min": P(NUM, "default 12"), "idle_min": P(NUM, "default 30")}, ["transcripts"], READ, ("agents-stale.py", "--json")),
+    "steer_program": (steer_program, "Change something in a running program", "Send one command to a program that opened a ringctl ring (set KEY=VALUE, get all, its own verbs, or list). The answer says taken with the frame it acts from, refused with why, or no answer.",
+                      {"ring": P(STR, "the ring file, or the run folder that holds ctl.ring"), "command": P(STR, "e.g. list, get all, set fog=1"), "wait_s": P(NUM, "seconds to wait for the answer, default 30")}, ["ring", "command"],
+                      {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}, ("ringctl", "")),
     "find_command": (find_command, "Other metalportkit commands", "Search all metalportkit commands by what they do, for a question no other tool here answers (GPU frame capture, thermal state, log comparison, build sharing).", {"words": P(STR, "a few words")}, [], READ, ("metalportkit", "commands")),
 }
 OLD = {"revfacts.query": "find_fact", "revfacts.add": "add_fact", "framediff.summary": "did_output_change", "runkit.pending": "list_jobs", "runkit.status": "list_jobs", "runkit.is_quiet": "is_machine_quiet",
