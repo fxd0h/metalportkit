@@ -21,9 +21,18 @@ else
   skip "ringtrace-read check" "numpy not installed (pip install numpy)"
 fi
 python3 "$here/framediff/bin/framediff" --help >/dev/null || { echo "FAIL framediff --help (must work without numpy)"; exit 1; }
-suite "doc-check selftest" "$here/doc-check/doc-check" --selftest
-# names in the documents (commands, options, settings, paths, links) and the version, against the source
-[ ! -d "$here/../.git" ] && [ ! -f "$here/../.git" ] || suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
+# checks of the repository itself, in a checkout: an installed copy from a release has no .git, and its machine may have no git
+if [ -e "$here/../.git" ]; then
+  suite "doc-check selftest" "$here/doc-check/doc-check" --selftest
+  # names in the documents (commands, options, settings, paths, links) and the version, against the source
+  suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
+  suite "settings files changed in place (mpk_jsonedit)" python3 "$here/metalportkit/tests/test_jsonedit.py"
+  suite "setup, doctor and hooks for each coding agent" python3 "$here/metalportkit/tests/test_setup.py"
+  # the name of crates/ without git is git's own name for it (compared on a clean checkout only)
+  if [ -z "$(git -C "$here/.." status --porcelain -- crates)" ]; then
+    case "$(python3 "$here/release/crates-tree.py")" in "$(git -C "$here/.." rev-parse HEAD:crates)"-*) ;; *) echo "FAIL crates-tree.py and git name crates/ differently"; exit 1;; esac
+  fi
+fi
 python3 "$here/revfacts/bin/revfacts" --help >/dev/null || { echo "FAIL revfacts --help"; exit 1; }
 python3 -c "import sys; sys.path.insert(0, '$here/lib'); import mpk_config, mpk_digest, mpk_exit; assert mpk_digest.digest128(b'abc') == '3393659aa7a09c205fb9cc9b7cc3f805'" || { echo "FAIL shared python modules"; exit 1; }
 suite "framediff tests without numpy" python3 "$here/framediff/tests/test_nonumpy.py"
@@ -32,8 +41,6 @@ if python3 -c "import numpy" 2>/dev/null; then
 else
   skip "framediff picture tests" "numpy not installed (pip install numpy)"
 fi
-suite "settings files changed in place (mpk_jsonedit)" python3 "$here/metalportkit/tests/test_jsonedit.py"
-suite "setup, doctor and hooks for each coding agent" python3 "$here/metalportkit/tests/test_setup.py"
 suite "revfacts tests" python3 "$here/revfacts/tests/test_revfacts.py"
 "$d/bin/metalportkit" commands thermal | head -1 | grep -q runkit-thermal || { echo "FAIL metalportkit commands"; exit 1; }
 "$d/bin/metalportkit" --version >/dev/null || { echo "FAIL metalportkit --version"; exit 1; }
