@@ -67,5 +67,8 @@ command; the watcher also covers a job started by plain ssh. It stops only what 
   old one finds on a whole tree.
 
 ## With the MCP server
+Record the machine beside each run (`runkit-machine record --out RUN/machine.tsv -- COMMAND`); when a result is odd, `runkit-machine report`
+or the MCP tool `what_used_the_machine` says which other program used the GPU, the CPU or a disk meanwhile.
+
 With the metalportkit MCP server attached, ask it first: `is_machine_quiet`, `is_build_fresh`, `check_switches`, then `run_job`
 (`job_for: timing`) and `check_job`; judge with `did_output_change`, `did_speed_change` or `read_experiment`. The commands above are the same tools by hand.

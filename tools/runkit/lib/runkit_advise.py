@@ -141,6 +141,8 @@ def quiet():
     try:
         load = json.loads(txt)
         reasons += load["over"]
+        if load.get("gpu_users_unknown"):
+            unknown.append("which program uses the GPU (%s)" % load["gpu_users_unknown"][:160])
     except (ValueError, KeyError):
         unknown.append("load of other programs (%s)" % (err or txt).strip()[:120])
     return {"format": "runkit.quiet", "version": 1, "quiet": not reasons, "reasons": reasons, "unknown": unknown, "load": load,

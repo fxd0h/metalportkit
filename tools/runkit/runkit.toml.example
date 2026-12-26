@@ -58,6 +58,7 @@ log = "$MPK_RUNKIT_HOME/stall-watch.log"
 own_re = "runkit|(^|/)(ps|ioreg)( |$)|myapp"   # processes that are NOT foreign: your tools and the program under test
 foreign_max = 300             # summed CPU% of foreign processes (300 = three cores)
 cpu_max = 200                 # one foreign process above this
+gpu_max = 10                  # `sample` and `runkit quiet`: GPU % of other programs above this (needs runkit-machine)
 sustain = 30                  # seconds the condition must hold
 interval = 10
 

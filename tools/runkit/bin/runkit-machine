@@ -1,0 +1,21 @@
+#!/bin/bash
+# runkit-machine: what this machine does while something is measured, and which program does it: GPU, CPU, power, clocks, fans,
+# disks, memory. A very light recorder in Rust (crates/runkit-tools); this script finds its binary and becomes it.
+#   runkit-machine sample [--window S] [--json]
+#   runkit-machine record --out FILE [--every S] [--period GROUP=S] [--for S | --pid PID | -- COMMAND...]
+#   runkit-machine report FILE [--from T] [--to T] [--own NAME] [--all] [--json]
+#                              [--frames N | --frames-log FILE --frames-re RE]
+#   runkit-machine fields [--json] | cost [--n N] [--every S] [--json]
+# The binary: MPK_RUNKIT_MACHINE_BIN, else runkit-machine-bin beside this command or on PATH, else target/release of this checkout.
+# Exit 4 when there is none.
+self=$0; d=$(dirname "$0")
+[ -x "$d/runkit-machine-bin" ] && beside=$d/runkit-machine-bin || beside=
+while [ -L "$self" ]; do l=$(readlink "$self"); case $l in /*) self=$l;; *) self=$(dirname "$self")/$l;; esac; done
+built=$(cd "$(dirname "$self")/../../.." && pwd)/target/release/runkit-machine-bin
+for b in "${MPK_RUNKIT_MACHINE_BIN:-}" "$beside" "$(command -v runkit-machine-bin)" "$built"; do
+  [ -n "$b" ] && [ -x "$b" ] && exec "$b" "$@"
+  # a binary that was asked for by name and is not there is an error, not a reason to take another one
+  [ -n "${MPK_RUNKIT_MACHINE_BIN:-}" ] && break
+done
+echo "runkit-machine: its binary is not built; cargo build --release -p runkit-tools (in the checkout), or cargo install --path crates/runkit-tools" >&2
+exit 4
