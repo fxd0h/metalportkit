@@ -17,6 +17,7 @@ if python3 -c "import numpy" 2>/dev/null; then
   suite "ringtrace-read --ids/--f32x2" bash "$here/ringtrace/tests/test_read_filters.sh"
   "$d/bin/ringtrace-query.py" --help >/dev/null || { echo "FAIL ringtrace-query.py start through the install"; exit 1; }
   suite "ringtrace-query tests" bash "$here/ringtrace/tests/test_query.sh"
+  suite "ringtrace-frames tests" bash "$here/ringtrace/tests/test_frames.sh"
 else
   skip "ringtrace-read check" "numpy not installed (pip install numpy)"
 fi

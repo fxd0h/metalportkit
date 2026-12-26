@@ -13,7 +13,7 @@ Bash and Python tools. Most have a README of their own; `metalportkit commands [
 | lib/ | shared Python and shell modules for the tools (settings, exit codes, digest, verdicts, override tokens, hiding of secrets, old settings names) | ARCHITECTURE.md 3.2 |
 | framediff | compare what two runs drew: pictures, buffers, times; `judge` lets `runkit-compare` decide what is noise | [../crates/framediff/README.md](../crates/framediff/README.md) |
 | revfacts | a store of findings about a binary, with their sources, also of what was searched and not found | [revfacts/README.md](revfacts/README.md) |
-| ringtrace | `ringtrace-query.py` (typed events by field name), `ringtrace-read.py` (plain records), `ringtrace-lifecycle.py` (objects that never completed) | [../docs/add-a-probe.md](../docs/add-a-probe.md), [../crates/ringtrace/README.md](../crates/ringtrace/README.md) |
+| ringtrace | `ringtrace-query.py` (typed events by field name), `ringtrace-read.py` (plain records), `ringtrace-lifecycle.py` (objects that never completed), `ringtrace-frames.py` (frames that come in pairs: which step is uneven) | [../docs/add-a-probe.md](../docs/add-a-probe.md), [../crates/ringtrace/README.md](../crates/ringtrace/README.md) |
 | probejack | `ids.tsv`: the names of probejack's record ids, for `ringtrace-read.py --names` | [../docs/probejack/schema.md](../docs/probejack/schema.md) |
 | rdna2 | scripts that regenerate the decoder's tables and test data from `llvm-mc`; not installed | [../crates/rdna2-oracle/README.md](../crates/rdna2-oracle/README.md) |
 
