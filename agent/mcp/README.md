@@ -17,6 +17,7 @@ threshold, format or logic of its own.
 | is this binary and cache current | `is_build_fresh` | `runkit-fresh-gate --dry` |
 | are the built files those of this source; is one on a disk that can go away | `is_build_fresh` | `runkit-fresh-gate --artefacts`, `--media` |
 | did the run go as it should | `is_run_healthy` | `runkit health show`, `check` |
+| which other program used the machine during that run | `what_used_the_machine` | `runkit-machine report` |
 | may these two runs be compared | `can_runs_be_compared` | `runkit-compare runs` |
 | ms without a clock, lost exit codes, large leftovers | `find_traps` | `runkit doctor --report`, `--scripts`, `--dumps` |
 | may these settings go together | `check_switches` | `runkit-switches explain` |
