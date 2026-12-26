@@ -15,6 +15,11 @@
     notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.
   - `[loose] repo, into`: `runkit-loose` runs by itself once a day and at builds, and `runkit jobs` says what is in no build.
   - `runkit outside -- CMD`: a program of somebody else runs in an empty folder outside every repository, without secrets or private words.
+- `runkit-experiment` in-run A/B takes several candidates, each against the base blocks beside it. `judge` with another metric field reads it from the log; before, it repeated the first
+  field's numbers. A run whose log is gone is then void.
+- `runkit-experiment`, `metric` with `"by": "cycles"`: GPU ms times the clock (`"clock": "machine"` or `{"log": REGEX}`). A verdict in ms is refused when the GPU's clock differed by more than
+  `clock_max_diff_pct` (3) between the arms. Every run says its power state and what the Mac did in the ten minutes before.
+- Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
 - **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
   begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and
   afterwards only what ends before a job that already runs. Before, the first in line stood aside, and each one after it began its patience anew: nine jobs of 20 s waited up to 17 minutes.

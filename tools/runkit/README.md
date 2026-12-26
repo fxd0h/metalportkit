@@ -280,6 +280,10 @@ Verdict guards (off unless the adapter sets them):
 - Where a condition holds: `"where": "log"` (default: anywhere in the log), `"started"` (after the ready event) or `"window"` (in the metric window). A program
   may print what its last start did; only the place tells the two apart.
 
+**GPU time and its clock.** `"metric": {"field": "gpu_ms", "unit": "ms", "by": "cycles", "clock": {"log": "gpu ([0-9]+) MHz"}}` judges in millions of cycles, with ms and MHz beside it.
+`"clock": "machine"` (default) takes the clock from the recording (adapter key `machine`). Without `by`, arms whose GPU clock differed by more than `clock_max_diff_pct` (3, null = no check) are
+refused. `judge` with such an adapter reads finished runs again.
+
 **A guard must be proven before it judges.** Every entry of `require`, `gpu_errors`, and every effect counter of a switch that an arm sets needs logs of real
 runs whose answer is known: at least one that it must let through and one that it must refuse. The adapter key `"proofs": "proofs/proofs.tsv"` names them
 (`# runkit.proofs 1`, columns `guard kind log sha256 note`; the logs lie beside it). `run` judges them first, with the functions that judge a run. A guard
