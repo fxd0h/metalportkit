@@ -8,7 +8,8 @@ that can be fast, slow or fork from fast to slow, switches with effect counters,
 Environment: FAKE_SCENE fast|slow|fork, FAKE_FORK_S (fork: seconds after world), FAKE_WORLD_S, FAKE_DT, FAKE_RUN_S,
 FAKE_SEED, FAKE_NOISE (ms sd). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
 does nothing when APP_LEGACY=1), APP_INERT (counter inert_hits never moves), APP_LANES (log 'pool: lanes=N'),
-APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
+APP_ONCE (log
+'took: APP_ONCE=N' only as the change is made), APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
 PATH creates it and prints one GPU error line.
 """
 import os
@@ -55,6 +56,10 @@ def run():
             os.remove("ctl.in")
             for x in line:
                 n, v = x.split("=", 1)
+                # APP_ONCE: a switch that says it was taken once, as the change is made, before the answer to the flip
+                if n == "APP_ONCE" and v != "0" and sw.get(n, "0") != v:
+                    print("took: APP_ONCE=%s" % v, flush=True)
+                    time.sleep(dt)
                 sw[n] = v
             with open("ctl.ack.tmp", "w") as f:
                 f.write("ok " + " ".join(line) + "\n")

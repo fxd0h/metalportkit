@@ -50,6 +50,7 @@ APP_SHADE\t0\t\tyes\tyes\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tchanges translations
 APP_ODD\t0\t\t\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tno cache class
 APP_HWPATH\t0\tunset,0\tyes\tno\t-\t-\t-\t-\t!APP_HWPATH => emulated-path\tplay: path:emulated-path & !APP_DROPPED # emulated path corrupts memory\tLIVE\ttest\toff = emulated
 APP_DROPPED\tunset\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\t
+APP_ONCE\t0\t\tno\tyes\tlog:took: APP_ONCE=([0-9]+)\t-\t-\t-\t-\t-\tLIVE\ttest\tsays it once, at the change
 APP_MORE\t0\t\tno\tno\t-\t-\t-\t-\t-\t-\tLIVE\ttest\tmore draws
 """
 
@@ -94,13 +95,13 @@ def made_up(good, extra=""):
     """A log as the fake program writes it: with every counter moving, or with none and a GPU error."""
     k = lambda i: i if good else 0
     return "".join("stats t=%.2f frame_ms=40 tris=4000000 world=%d turbo_hits=%d inert_hits=%d new_hits=%d draws=1000 bad=%d\n%s" % (
-        i * 0.1, i > 2, k(i), k(i), k(i), not good, "pool: lanes=%d\n" % (4 if good else 0) if i % 3 == 0 else "") for i in range(60)) + ("" if good else "gpu error: command buffer failed\n") + extra
+        i * 0.1, i > 2, k(i), k(i), k(i), not good, ("pool: lanes=%d\n" % (4 if good else 0) if i % 3 == 0 else "") + ("took: APP_ONCE=1\n" if good and i == 4 else "")) for i in range(60)) + ("" if good else "gpu error: command buffer failed\n") + extra
 
 
 def proofs(d, rows=None, **logs):
     """A proofs file with one good and one bad log for every guard the tests use; `rows`: only these (guard, kind, log name)."""
     logs = logs or {"good": made_up(True, "drawn at 640x360\n"), "bad": made_up(False).replace("world=1", "world=0")}
-    rows = rows or [(g, k, k) for g in ("effect:APP_WAKES", "effect:APP_TURBO", "effect:APP_INERT", "effect:APP_LANES", "effect:APP_NEW", "gpu_errors", "require:four lanes", "require:size", "require:stats") for k in ("good", "bad")]
+    rows = rows or [(g, k, k) for g in ("effect:APP_WAKES", "effect:APP_TURBO", "effect:APP_INERT", "effect:APP_LANES", "effect:APP_NEW", "effect:APP_ONCE", "gpu_errors", "require:four lanes", "require:size", "require:stats") for k in ("good", "bad")]
     for n, text in logs.items():
         write(os.path.join(d, "proofs", n + ".log"), text)
     return write(os.path.join(d, "proofs", "proofs.tsv"), "# runkit.proofs 1\nguard\tkind\tlog\tsha256\tnote\n" + "".join(
@@ -421,6 +422,13 @@ class EndToEnd(unittest.TestCase):
         r, v = experiment(d)
         self.assertEqual(v["comparisons"][0]["decision"], "VOID", r.stdout + r.stderr)
         self.assertIn("APP_INERT", json.dumps(v["runs"][0]["reasons"]))
+
+    def test_inrun_a_line_said_as_the_flip_is_made_counts_for_its_arm(self):
+        d = os.path.join(TEST, "e2e-inrun-once")
+        adapter(d, inrun={"pairs": 3})
+        arms(d, [("base", "-"), ("once", "APP_ONCE=1 APP_FAST=1")])
+        r, v = experiment(d)
+        self.assertEqual(v["comparisons"][0]["decision"], "FASTER", r.stdout + r.stderr)
 
     def test_the_machine_is_recorded_beside_each_run(self):
         d = os.path.join(TEST, "e2e-machine")

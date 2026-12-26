@@ -1164,8 +1164,10 @@ class Engine:
                             schedule = None
                             break
                         assign, what = sides[side], side or "base"
+                        # a line the program says once, as it takes the change, is older than the answer: the arm's lines start here
+                        asked = tail.samples[-1]["t"] if tail.samples else tail.app_t(time.time())
                         ok, reply = self.control(ctx, assign)
-                        flips.append({"t": tail.app_t(time.time()), "to": "cand" if side else "base", "label": side or arm["label"], "assign": assign, "ok": ok, "reply": reply})
+                        flips.append({"t": tail.app_t(time.time()), "asked": asked, "to": "cand" if side else "base", "label": side or arm["label"], "assign": assign, "ok": ok, "reply": reply})
                         self.log("FLIP t=%.2f -> %s ok=%s %s" % (flips[-1]["t"], what, ok, reply[:80]))
                         if not ok and side and len(cands) > 1:      # the others go on; the base block behind it puts everything back
                             res.setdefault("void_arms", {})[side] = "control channel did not confirm the flip: %s" % reply
@@ -1350,6 +1352,7 @@ class Engine:
                 t1 = flips[i + 1]["t"] if i + 1 < len(flips) else fl["t"] + float(a["inrun"]["block_s"])
                 m = window_metric(tail.samples, t0, t1, f, all_samples=tail.samples)
                 m["arm"], m["label"] = fl["to"], fl["label"]
+                m["asked"] = fl.get("asked")
                 if a.get("work"):
                     m["work"] = work_value(tail.samples, t0, t1, a["work"]["field"])
                 blocks.append(m)
@@ -1367,7 +1370,8 @@ class Engine:
                 mine = [b["window"] for b in blocks if b["arm"] == "cand" and b["label"] == label]
                 cs = [s for w in mine for s in cut(tail.samples, w[0], w[1])]
                 settle = float(a["inrun"]["settle_s"])          # a line has the time of the last sample before it: at the block's end it may be the next side's
-                cl = [l for _, t, l in tail.lines if t is not None and any(w[0] - settle <= t < w[1] - min(settle, (w[1] - w[0]) / 2) for w in mine)]
+                said = [(b["window"], b.get("asked")) for b in blocks if b["arm"] == "cand" and b["label"] == label]
+                cl = [l for _, t, l in tail.lines if t is not None and any((w[0] - settle if q is None else min(q, w[0] - settle)) <= t < w[1] - min(settle, (w[1] - w[0]) / 2) for w, q in said)]
                 got = effects(self.registry, list(e_env), dict(env, **e_env), cs, cl) if label not in void_arms else []
                 for e in got:
                     e["arm"] = label
