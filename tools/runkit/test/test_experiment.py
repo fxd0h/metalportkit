@@ -957,7 +957,7 @@ class Require(unittest.TestCase):
         r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1"])
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("GUARD run 1 (cand) dropped, condition not met: four lanes", r.stdout)
-        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout)
 
     def test_clock_times(self):
         self.assertEqual(E.program_time("12.5"), 12.5)
