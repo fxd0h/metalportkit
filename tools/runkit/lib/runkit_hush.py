@@ -114,7 +114,7 @@ def main(argv):
     a.add_argument("--log", required=True, help="the engine's log (engine.log of runkit-experiment)")
     a.add_argument("--from-re", default=r" WORLD ")
     a.add_argument("--until-re", default=r" MACHINE | RUN \d+ \S+ verdict=")
-    a.add_argument("--max", type=float, default=120.0)
+    a.add_argument("--max", type=float, help="longest hold; default: the window the engine writes into its log (HUSH-WINDOW), and 30 s on top")
     a.add_argument("--while-pid", type=int, required=True, help="ends when this process is gone")
     a.add_argument("--also-re", help="also hold this user's busy processes whose command line matches (compilers started by a cache server)")
     a.add_argument("--dry", action="store_true", help="only says what would be held now")
@@ -137,10 +137,15 @@ def main(argv):
             d = ""
         return d
     fresh()
+    with open(o.log + ".hush", "w") as f:         # the engine reads it, and launches nothing under a limit shorter than its window
+        f.write("%d %s\n" % (os.getpid(), o.max if o.max is not None else "auto"))
+    window = 0.0
     while alive():
         d = fresh()
+        for m in re.finditer(r" HUSH-WINDOW (\d+)", d):
+            window = float(m.group(1))
         if re.search(o.from_re, d) and not re.search(o.until_re, d[re.search(o.from_re, d).start() + 1:]):
-            h = hush(o.session, o.keep + [o.while_pid], lambda: bool(re.search(o.until_re, fresh())) or not alive(), o.max, also_re=o.also_re)
+            h = hush(o.session, o.keep + [o.while_pid], lambda: bool(re.search(o.until_re, fresh())) or not alive(), o.max if o.max is not None else max(120.0, window + 30), also_re=o.also_re)
             print("%s HUSH held %d processes: %s" % (time.strftime("%T"), len(h), ", ".join(sorted(set(h.values())))), flush=True)
         time.sleep(0.5)
     return 0

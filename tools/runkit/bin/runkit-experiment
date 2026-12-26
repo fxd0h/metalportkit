@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """runkit-experiment: run an A/B experiment from an arms table and judge it; the verdict is data (verdict.json).
 
-  runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
+  Criteria of one experiment, written before the start (check, run, rehearse): [--criteria FILE] and the column `expect` of the
+arms table ("GUARD: WHY"). JSON {"format": "runkit.experiment-criteria", "version": 1, "reason": TEXT, "expect": {ARM: {GUARD: WHY}},
+"set": {KEY: {"value", "why"}}, "require": [LINE + "why"], "report": [{"name", "log"|"field", "per", "why"}]}. They are frozen into
+plan.json with their hash and shown with the verdict. A limit is widened only as far as the adapter's "criteria_may" allows (78).
+`judge` uses the frozen ones; with other ones (`judge ... --criteria FILE`) it gives at most LEAD. Keys: runkit_criteria.SET.
+
+runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F] [--binary BIN] [--mode auto|inrun|abab]
       nothing runs, nothing is queued: the whole static validation (arms parse, registry, forbid rules, unknown
       variables, binary registry gaps, the cache stamp of every arm through the adapter's preflight with the arm's exact
       env file), every problem printed (ARM-CHECK lines), the mode the engine would use and why in-run A/B is refused.
@@ -63,6 +69,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import mpk_verdict as V  # noqa: E402
 import runkit_app as A  # noqa: E402
+import runkit_criteria as C  # noqa: E402
 import runkit_experiment as E  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_rehearse as H  # noqa: E402
@@ -98,6 +105,15 @@ def summary(v):
             print("CYCLES %s: %.2f to %.2f million (%+.1f %%); in time %.2f ms at %.0f MHz to %.2f ms at %.0f MHz" % (
                 c["cand"], c["median_base"], c["median_cand"], c["delta_pct"], k["base_ms"], k["base_mhz"], k["cand_ms"], k["cand_mhz"]))
     decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
+    for x in v.get("findings", []):
+        print("FINDING run %s: %s" % (x["run"], x["text"]))
+    for name, per in (v.get("report") or {}).items():
+        print("REPORT %s: %s" % (name, ", ".join("%s %g" % kv for kv in per.items())))
+    if v.get("criteria"):
+        print("CRITERIA %s: %s" % (v["criteria"]["sha256"][:12], "; ".join(v["criteria"]["changes"]) or "nothing changed"))
+    if v["verdict"] == "LEAD":                     # not a word of the shared line: something to measure again, never a pass
+        print("EXPERIMENT verdict=LEAD n=%d mode=%s decision=%s" % (v["n"], v["experiment"]["mode"], decs))
+        return 3
     return V.finish("experiment", v["verdict"], v["n"], mode=v["experiment"]["mode"], decision=decs)
 
 
@@ -159,7 +175,7 @@ def main(a):
         print(__doc__)
         return 0 if a else 2
     cmd, a = a[0], a[1:]
-    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds", "--good", "--bad", "--note", "--made", "--after"), ("--quiet-log", "--all", "--json", "--full", "--again"))
+    o, rest = opts(a, ("--adapter", "--arms", "--out", "--binary", "--env-file", "--mode", "--repeats", "--from", "--arm", "--seconds", "--good", "--bad", "--note", "--made", "--after", "--criteria"), ("--quiet-log", "--all", "--json", "--full", "--again"))
     if cmd == "left":
         if len(rest) != 1:
             raise E.EngineError("left takes the --out directory of an experiment")
@@ -219,19 +235,29 @@ def main(a):
             print("PROOF %s %s: %d good, %d bad%s" % ("ok " if p["ok"] else "RED", p["guard"], p["good"], p["bad"], ("; " + p["why"] if p["why"] else "") + ("; %d MADE UP: replace it with the first real run" % p["made_up"] if p["made_up"] else "") +
                                                                  ("; ARRIVED ONLY: it reads the setting back, it does not show that the switch acted" if p["arrived_only"] else "")))
         return V.finish("proofs", "PASS" if got and all(p["ok"] for p in got) else "FAIL" if got else "VOID", len(got))
-    if cmd == "judge" and o.get("again"):
+    if cmd == "judge":
         if len(rest) != 1:
             raise E.EngineError("judge takes one experiment directory")
+        with open(os.path.join(rest[0], "plan.json")) as f:
+            plan = json.load(f)
+        given = C.load(o["criteria"]) if o.get("criteria") else None
+        after = C.after_data(plan, given)
+        body = given if given is not None else (plan.get("criteria") or {}).get("body")
+        if body:                                    # the frozen ones, unless others are asked for
+            ad = C.apply(ad, body, [x["label"] for x in plan["arms"]], o.get("criteria"))
+    if cmd == "judge" and o.get("again"):
         v = E.judge_again(rest[0], ad)
+        if after:
+            v = C.cap_lead(v, after)
         with open(os.path.join(rest[0], "verdict.json"), "w") as f:
             json.dump(v, f, indent=1, default=str)
         for r in v["judged_again"]["runs"]:
             print("AGAIN run %s %s: %s -> %s%s%s" % (r["idx"], r["arm"], r["was"], r["is"], ": " + "; ".join(r["reasons"]) if r["reasons"] else "", " (%s)" % r["note"] if r["note"] else ""))
         return summary(v)
     if cmd == "judge":
-        if len(rest) != 1:
-            raise E.EngineError("judge takes one experiment directory")
         v = E.rejudge(rest[0], ad)
+        if after:
+            v = C.cap_lead(v, after)
         json.dump(v, open(os.path.join(rest[0], "verdict.json"), "w"), indent=1, default=str)
         return summary(v)
     if cmd not in ("check", "run", "env", "rehearse"):
@@ -239,6 +265,9 @@ def main(a):
     if "arms" not in o:
         raise E.EngineError("--arms is required" + (", or --from LOG for a finished run" if cmd == "rehearse" else ""))
     arms = E.load_arms(o["arms"])
+    body = C.with_arms(C.load(o["criteria"]) if o.get("criteria") else None, arms)
+    if body:
+        ad = C.apply(ad, body, [x["label"] for x in arms], o.get("criteria"))
     base_env = R.env_file(o["env-file"]) if o.get("env-file") else {}
     mode = o.get("mode", "auto")
     if mode not in ("auto", "inrun", "abab"):
@@ -311,6 +340,9 @@ if __name__ == "__main__":
     except E.EngineError as x:
         print("runkit-experiment: %s" % x, file=sys.stderr)
         sys.exit(x.code)
+    except C.CriteriaError as x:
+        print("runkit-experiment: refused before the start: %s" % x, file=sys.stderr)
+        sys.exit(78)
     except R.RegistryError as x:
         print("runkit-experiment: %s" % x, file=sys.stderr)
         sys.exit(3)

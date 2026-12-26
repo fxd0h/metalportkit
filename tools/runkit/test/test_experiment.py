@@ -12,6 +12,7 @@ Run: python3 test/test_experiment.py  (writes only under $MPK_TEST_DIR, default 
 import fcntl
 import hashlib
 import json
+import types
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, os.path.join(ROOT, "..", "lib"))
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
+import runkit_criteria as C  # noqa: E402
 import runkit_experiment as E  # noqa: E402
 import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
@@ -1185,6 +1187,89 @@ class Rehearse(unittest.TestCase):
         j, s = self.go(self.world("all"), "--all", "--seconds", "0.3")
         self.assertEqual(s["cand: effect of APP_LANES"]["state"], "OK")
         self.assertEqual(s["base: launch"]["state"], "OK")
+
+
+def crit(d, **body):
+    return write(os.path.join(d, "criteria.json"), json.dumps(dict({"format": "runkit.experiment-criteria", "version": 1, "reason": "what the arm costs"}, **body)))
+
+
+class Criteria(unittest.TestCase):
+    """The fault this is made from: an arm was meant to change the draws of a frame, a guard voided the whole series for it, and nobody could say so."""
+    ALIKE = [{"name": "draws", "log": r"draws=([0-9]+)", "steady_pct": 15}]
+    MAY = {"expect": {"more": {"draws": "the arm draws more on purpose"}}}
+
+    def ad(self, name, **over):
+        d = os.path.join(TEST, "criteria-" + name)
+        return d, E.load_adapter(adapter(d, alike=self.ALIKE, machine=None, **over))
+
+    def test_refused_before_the_start(self):
+        d, a = self.ad("refused", criteria_may={"equiv_pct": {"max": 3}})
+        ok = lambda **b: C.apply(a, C.load(crit(d, **b)), ["base", "more"])
+        for bad, word in ((dict(reason=""), "reason"), ({"expect": {"more": {"draws": "because"}}}, "reason"), ({"expect": {"more": {"cores": "it takes more cores"}}}, "no `alike` guard"),
+                          ({"expect": {"base": {"draws": "the base may change"}}}, "the base"), ({"set": {"equiv_pct": {"value": 4, "why": "small gains are noise"}}}, "no further than 3"),
+                          ({"set": {"min_n": {"value": 1, "why": "one is quite enough"}}}, "does not name it"), ({"set": {"min_coverage": {"value": 0, "why": "I want all of it"}}}, "not a setting"),
+                          ({"require": [{"name": "x", "log": "y"}]}, "reason")):
+            with self.assertRaises(C.CriteriaError) as x:
+                ok(**bad)
+            self.assertIn(word, str(x.exception), bad)
+        got = ok(set={"equiv_pct": {"value": 2.5, "why": "below this it is no use"}, "min_n": {"value": 5, "why": "more runs than usual"}})
+        self.assertEqual((got["decision"]["equiv_pct"], got["decision"]["min_n"], a["decision"]["equiv_pct"]), (2.5, 5, 1.0))
+        self.assertEqual(C.with_arms(None, [{"label": "more", "expect": "draws: it draws more on purpose"}])["expect"]["more"]["draws"], "it draws more on purpose")
+
+    def test_an_expected_change_is_asked_of_the_base_only(self):
+        d, a = self.ad("expect")
+        blocks = [{"arm": "base" if i % 2 == 0 else "cand", "label": "base" if i % 2 == 0 else "more", "window": [10.0 * i + 2, 10.0 * i + 10], "value": 40.0} for i in range(7)]
+
+        def tail(draws):
+            return types.SimpleNamespace(samples=[], lines=[(0, 10.0 * i + 5, "draws=%d" % v) for i, v in enumerate(draws)])
+        meant = tail([5450, 7476, 5460, 7470, 5455, 7480, 5450])
+        whole = E.alike_values(a["alike"], meant, 0, 1e18)
+        self.assertEqual(len(E.alike_guard(a, meant, "base", "inrun", blocks, whole)[0]), 1, "without criteria the series is void, as it was")
+        a2 = C.apply(a, C.load(crit(d, **self.MAY)), ["base", "more"])
+        why, values = E.alike_guard(a2, meant, "base", "inrun", blocks, whole)
+        self.assertEqual((why, values["draws"]["median"]), ([], 5450))
+        moved = tail([5450, 7476, 5460, 7470, 6900, 7480, 6905])
+        self.assertIn("the base did not come back", E.alike_guard(a2, moved, "base", "inrun", blocks, whole)[0][0])
+        short = tail([5450, 7476])
+        self.assertIn("could not be read", E.alike_guard(a2, short, "base", "inrun", blocks, whole)[0][0])
+
+    def test_a_base_that_changed_is_a_finding(self):
+        bl = lambda vals: [{"arm": "base" if i % 2 == 0 else "cand", "label": "base" if i % 2 == 0 else "arm%d" % i, "value": v} for i, v in enumerate(vals)]
+        got = C.base_change(bl([78, 70, 80, 70, 77, 70, 78, 70, 69, 60, 68, 60, 69, 60, 70]))
+        self.assertEqual((got["flip"], got["after"], got["before"], got["now"]), (9, "arm7", 78.0, 69.0))
+        self.assertIsNone(C.base_change(bl([78, 70, 69, 70, 77, 70, 70, 70, 78, 70, 69])), "noise is no step")
+        self.assertIsNone(C.base_change(bl([78, 70, 78, 70, 78, 70, 78, 70, 69])), "one block is no change that stayed")
+
+    def test_frozen_and_judged_again_with_others(self):
+        d = os.path.join(TEST, "criteria-run")
+        adapter(d, decision={"min_n": 1})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        p = crit(d, set={"equiv_pct": {"value": 0.5, "why": "half a percent matters here"}})
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1", "--criteria", p])
+        self.assertEqual(v["verdict"], "PASS", r.stdout + r.stderr)
+        self.assertIn("equiv_pct: 1.0 -> 0.5", v["criteria"]["changes"][0])
+        with open(os.path.join(d, "out", "plan.json")) as f:
+            self.assertEqual(json.load(f)["criteria"]["sha256"], v["criteria"]["sha256"])
+        again = lambda *x: subprocess.run([sys.executable, BIN, "judge", "--adapter", os.path.join(d, "adapter.json"), os.path.join(d, "out")] + list(x), capture_output=True, text=True, timeout=60)
+        r = again()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        crit(d, set={"equiv_pct": {"value": 1.0, "why": "half a percent was too strict"}})
+        for extra in ((), ("--again",)):
+            r = again("--criteria", p, *extra)
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            self.assertIn("verdict=LEAD", r.stdout)
+            self.assertIn("criteria changed after the data were seen (set", r.stdout)
+
+    def test_a_hush_shorter_than_the_window_is_refused(self):
+        d = os.path.join(TEST, "criteria-hush")
+        os.makedirs(d, exist_ok=True)
+        write(os.path.join(d, "engine.log.hush"), "%d 60.0\n" % os.getpid())
+        with self.assertRaises(E.EngineError) as x:
+            E.hushed(d, 450)
+        self.assertEqual(x.exception.code, 78)
+        E.hushed(d, 40)                                     # long enough
+        write(os.path.join(d, "engine.log.hush"), "%d auto\n" % os.getpid())
+        E.hushed(d, 450)                                    # it takes the window from the log
 
 
 class Series(unittest.TestCase):

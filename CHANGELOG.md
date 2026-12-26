@@ -28,6 +28,11 @@
 - `runkit doctor --scripts`: RK010 warns of a guard that asks for a program's name (`pgrep -x NAME`), not for what it does. Such a guard had put every compiler
   to sleep while shaders were being prepared.
 - `runkit-switches acted --adapter A.json LOG...`: over finished logs, which switches were on and never acted. One had been on in 151 logs.
+- `runkit-experiment --criteria FILE` (and the arms column `expect`): who asks says before the start what an arm is meant to change, what counts and how
+  wide the limits are, each with a reason. Frozen into the plan; wider only as far as the adapter's `criteria_may`; other criteria afterwards give at most LEAD.
+  An arm that was meant to draw more had voided a whole series. A base that changes and stays changed is now told as a finding.
+- `runkit-hush` takes the window the engine writes into its log; a `--max` shorter than the window is refused before the launch.
+- Mended: `judge --again` took an in-run `alike` reason out and did not ask the guard again.
 - Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
 - **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
   begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and

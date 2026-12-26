@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_clock as CK  # noqa: E402
+import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
@@ -62,6 +63,7 @@ DEFAULTS = {
               "probe_argv": None},
     "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
+    "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -202,6 +204,9 @@ def _check_guards(a, path):
         raise EngineError('adapter %s: gpu_alone is {"max_pct": N, "ok": [PROGRAM...], "tools": [PROGRAM...]}, or false' % path, 2)
     if ga and a.get("machine") is None:
         raise EngineError('adapter %s: gpu_alone needs the recorder (adapter key "machine")' % path, 2)
+    cm = a.get("criteria_may")
+    if cm is not None and (not isinstance(cm, dict) or set(cm) - set(C.SET) or not all(isinstance(v, dict) and len(v) == 1 and set(v) <= {"max", "min"} and isinstance(list(v.values())[0], (int, float)) for v in cm.values())):
+        raise EngineError('adapter %s: criteria_may is {KEY: {"max": N} | {"min": N}} with the keys a criteria file may set (%s)' % (path, ", ".join(sorted(C.SET))), 2)
     n = a.get("stop_after_void")
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
         raise EngineError("adapter %s: stop_after_void is a whole number, 0 = never" % path, 2)
@@ -221,7 +226,7 @@ def _check_guards(a, path):
 WHERE = ("log", "started", "window")     # the whole log | after the ready event | in the metric window
 ARM_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-ARM_COLUMNS = ("label", "env", "binary", "note")
+ARM_COLUMNS = ("label", "env", "binary", "note", "expect")
 
 
 def load_arms(path):
@@ -260,7 +265,7 @@ def load_arms(path):
         binary = r.get("binary", "").strip()
         if "=" in binary.split("/")[0]:
             raise EngineError("arms %s line %d: the binary column holds %r (a shifted column?)" % (path, n, binary), 3)
-        arms.append({"label": label, "env": env, "binary": binary or None, "note": r.get("note", "").strip()})
+        arms.append({"label": label, "env": env, "binary": binary or None, "note": r.get("note", "").strip(), "expect": r.get("expect", "").strip()})
     if len(arms) < 2:
         raise EngineError("arms %s: need a base and at least one candidate" % path, 2)
     if len({a["label"] for a in arms}) != len(arms):
@@ -491,6 +496,71 @@ def alike_values(spec, tail, t0, t1):
     return out
 
 
+def expected(a, label, mode, blocks):
+    """The `alike` guards that are not asked of this run as a whole, because an arm in it is meant to change them."""
+    arms = {b["label"] for b in blocks or [] if b["arm"] != "base"} if mode == "inrun" else {label}
+    return {g for arm in arms for g in (a.get("_expect") or {}).get(arm, [])}
+
+
+def per_block(c, tail, blocks, settle):
+    """One `alike` number in every block: [value or None]. A running count needs two lines, so it is read over the whole block."""
+    out = []
+    for b in blocks:
+        t0, t1 = b["window"]
+        v = alike_values([c], tail, t0 - settle if c.get("per") else t0, t1)[c["name"]]
+        out.append(v["median"] if v else None)
+    return out
+
+
+def alike_guard(a, tail, label, mode, blocks, whole):
+    """(reasons, values that replace the whole run's). A guard that no arm is meant to change is judged over the run as ever. One that an arm
+    changes is asked of the blocks of the base: steady among themselves, and back at the same value behind the changed arm."""
+    spec = a.get("alike") or []
+    skip = expected(a, label, mode, blocks)
+    why, values = unsteady([c for c in spec if c["name"] not in skip], whole), {}
+    if mode != "inrun":
+        return why, values
+    for c in spec:
+        name = c["name"]
+        if name not in skip:
+            continue
+        got = per_block(c, tail, blocks or [], float(a["inrun"]["settle_s"]))
+        may = [b["arm"] != "base" and name in (a.get("_expect") or {}).get(b["label"], []) for b in blocks]
+        base = [(i, v) for i, (b, v) in enumerate(zip(blocks, got)) if b["arm"] == "base" and v is not None]
+        first, last = (may.index(True), len(may) - 1 - may[::-1].index(True)) if any(may) else (0, 0)
+        values[name] = None
+        if not any(i < first for i, _ in base) or not any(i > last for i, _ in base):
+            why.append("%s could not be read in a block of the base before and after the arms that may change it" % name)
+            continue
+        vals = [v for _, v in base]
+        # "back" is against the base as it stood before any of those arms ran, not against a middle that a second level would move
+        med, lim = D.median([v for i, v in base if i < first]), float(c.get("steady_pct", c.get("max_diff_pct", 15)))
+        values[name] = {"median": med, "low": min(vals), "high": max(vals)}
+        off = next(((i, v) for i, v in base if abs(v - med) > abs(med) * lim / 100.0), None)
+        if off:
+            behind = next((x["label"] for x in reversed(blocks[:off[0]]) if x["arm"] != "base"), None)
+            why.append("%s changed inside the window: the base did not come back, %g at block %d%s against %g" % (name, off[1], off[0] + 1, " behind arm %s" % behind if behind else "", med))
+        for b, v, m in zip(blocks, got, may):
+            if b["arm"] != "base" and not m and v is not None and abs(v - med) > abs(med) * lim / 100.0:
+                why.append("%s changed inside the window: arm %s, which is not meant to change it, had %g against the base's %g" % (name, b["label"], v, med))
+                break
+    return why, values
+
+
+def reported(a, tail, res, mode):
+    """{name: [[arm, value]...]}: the numbers the criteria ask to see, a block of an in-run series at a time, or the window of the run."""
+    out, settle = {}, float(a["inrun"]["settle_s"])
+    for c in a["_report"] + [x for x in a.get("alike") or [] if x["name"] in {g for gs in (a.get("_expect") or {}).values() for g in gs}]:
+        if mode == "inrun":
+            got = per_block(c, tail, res.get("blocks") or [], settle)
+            out[c["name"]] = [[b["label"] if b["arm"] != "base" else "base", v] for b, v in zip(res.get("blocks") or [], got)]
+        else:
+            t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
+            v = alike_values([c], tail, t0, t1)[c["name"]]
+            out[c["name"]] = [[res["arm"], v["median"] if v else None]]
+    return out
+
+
 def rates(rx, per, tail, t0, t1):
     """A running count of the log (draws so far) as growth per unit of a sample's field (frames), between its lines inside the window."""
     pts = []
@@ -530,14 +600,14 @@ def crowded(spec, m):
     return out
 
 
-def drop_unlike(runs, spec, base):
+def drop_unlike(runs, spec, base, expect=None):
     """The runs, with those VOID that ran in another state than the good runs of the base (its median)."""
     runs = [dict(r, reasons=list(r["reasons"])) for r in runs]
     for c in spec or []:
         val = lambda r: (r.get("alike") or {}).get(c["name"])
         ref = [val(r)["median"] for r in runs if r["arm"] == base and r["verdict"] == "PASS" and val(r)]
         for r in runs:
-            if r["verdict"] != "PASS":
+            if r["verdict"] != "PASS" or c["name"] in (expect or {}).get(r["arm"], []):
                 continue
             v, why = val(r), None
             if not v or not ref:
@@ -717,6 +787,20 @@ def gpu_gate(a, log):
 
 def beside_reason(got):
     return ["another program used the GPU between launch and end: %s" % ", ".join(got)] if got else []
+
+
+def hushed(out, window_s):
+    """78 when a runkit-hush watches this series with a limit shorter than the window: it would let the builds go on in the middle of it."""
+    try:
+        with open(os.path.join(out, "engine.log.hush")) as f:
+            pid, limit = f.read().split()
+        os.kill(int(pid), 0)
+        limit = float(limit)
+    except (OSError, ValueError):
+        return
+    if limit < window_s:
+        raise EngineError("runkit-hush (pid %s) holds for at most %.0f s and this run is measured for %.0f: nothing was launched. Start it without --max "
+                          "(it takes the window from the log) or with --max %.0f" % (pid, limit, window_s, window_s + 30), 78)
 
 
 def du(path):
@@ -932,7 +1016,7 @@ class Engine:
                 else:
                     x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
                     x["void"] = True
-        return {"mode": mode, "inrun_refused": why_not, "warnings": warnings, "notes": notes, "registry_hint": hint,
+        return {"criteria": self.a.get("_criteria"), "mode": mode, "inrun_refused": why_not, "warnings": warnings, "notes": notes, "registry_hint": hint,
                 "registry_findings": any(fi["kind"] in REGISTRY_KINDS for x in arms for fi in x["findings"]), "differing": diff, "cache_affecting_differing": cache_diff,
                 "arms": arms, "context": ctx}
 
@@ -1038,6 +1122,13 @@ class Engine:
         ok = r.returncode == 0 and (not c.get("ok_regex") or re.search(c["ok_regex"], r.stdout + r.stderr))
         return bool(ok), (r.stdout + r.stderr).strip()[:300]
 
+    def window_s(self, mode, cands):
+        """How long one run is measured, from the ready scene to the end."""
+        if mode != "inrun":
+            return float(self.a["window"]["end_s"])
+        i, n = self.a["inrun"], len(cands or [None])
+        return float(i["warm_s"]) + float(i["block_s"]) * (2 * int(i["pairs"]) * n + (n > 1))
+
     def inrun_sides(self, env, cands):
         """{label: what the control channel is told}, "" = the base. Every side names every switch that any candidate sets, so
         nothing of the side before is left in the next one."""
@@ -1090,6 +1181,8 @@ class Engine:
             raise EngineError("the application is already running (pid %d, %s): refusing to start a run beside it"
                               % (other[0][0], other[0][2]), 75)
         gpu_gate(a, self.log)
+        hushed(self.out, self.window_s(mode, cands))
+        self.log("HUSH-WINDOW %.0f" % self.window_s(mode, cands))
         res["start"] = time.strftime("%FT%T")
         res["before"] = CK.before(self.ran)
         p, ctx = self._launch(run_dir, arm, env)
@@ -1247,7 +1340,11 @@ class Engine:
         if a.get("alike") and tail is not None and res.get("world_t") is not None:
             t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
             res["alike"] = alike_values(a["alike"], tail, *((t0, t1) if mode == "abab" else (res["world_t"], 1e18)))
-            self._void(res, unsteady(a["alike"], res["alike"]))
+            why, values = alike_guard(a, tail, arm["label"], mode, res.get("blocks"), res["alike"])
+            res["alike"].update(values)
+            self._void(res, why)
+        if a.get("_report") and tail is not None and res.get("world_t") is not None:
+            res["report"] = reported(a, tail, res, mode)
         if a.get("machine") is not None and res.get("world_t") is not None:
             self._void(res, crowded(a["machine"], res["machine"].get("window") or res["machine"]))
         self._write_bundle(run_dir, res, tail, flips)
@@ -1587,7 +1684,7 @@ def judge(plan, runs, a):
     base = plan["arms"][0]
     comps, unknowns, guards = [], [], []
     work = a.get("work")
-    runs = drop_unlike(runs, a.get("alike"), base["label"])
+    runs = drop_unlike(runs, a.get("alike"), base["label"], a.get("_expect"))
     for arm in plan["arms"]:
         mine = [r["switches_on"] for r in runs if r["arm"] == arm["label"] and r.get("switches_on")]
         for k, text in (("zero", "ON AND NEVER ACTED (its counter stood at 0 in every run)"), ("arrived", "arrived only: the log shows the setting, nothing shows that it acted")):
@@ -1760,6 +1857,27 @@ def judge(plan, runs, a):
                                             "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + (("machine",) if r.get("machine") else ())} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
+    findings = []
+    for r in runs:
+        got = C.base_change(r.get("blocks") or [], dec["equiv_pct"]) if plan["mode"] == "inrun" else None
+        if got:
+            text = "the base changed at flip %d%s: %s went from %g to %g %s (%+.1f %%) and did not come back" % (
+                got["flip"], ", after arm %s" % got["after"] if got["after"] else "", field, got["before"], got["now"], unit, got["pct"])
+            findings.append(dict(got, run=r["idx"], text=text))
+            guards.append("FINDING run %s: %s" % (r["idx"], text))
+            unknowns.append(text)
+    if findings:
+        out["findings"] = findings
+    seen = {}
+    for r in runs:
+        for name, rows in (r.get("report") or {}).items():
+            for arm, v in rows:
+                if v is not None:
+                    seen.setdefault(name, {}).setdefault(arm, []).append(v)
+    if seen:
+        out["report"] = {name: {arm: round(D.median(v), 3) for arm, v in per.items()} for name, per in seen.items()}
+    if plan.get("criteria"):
+        out["criteria"] = plan["criteria"]
     if guards:
         out["guards"] = guards
     return out
@@ -1823,9 +1941,13 @@ def judge_again(out, adapter):
                 new["gpu_errors"] = {"n": k, "first": first}
                 if k:
                     reasons.append("dropped: %d GPU error(s), first: %s" % (k, first))
-            if adapter.get("alike") and old["mode"] == "abab":
-                new["alike"] = alike_values(adapter["alike"], t, *new["metric"]["window"])
-                reasons += unsteady(adapter["alike"], new["alike"])
+            if adapter.get("alike") and (old["mode"] == "abab" or new.get("blocks")):
+                new["alike"] = alike_values(adapter["alike"], t, *(new["metric"]["window"] if old["mode"] == "abab" else (w, 1e18)))
+                why_alike, values = alike_guard(adapter, t, old["arm"], old["mode"], new.get("blocks"), new["alike"])
+                new["alike"].update(values)
+                reasons += why_alike
+            if adapter.get("_report"):
+                new["report"] = reported(adapter, t, new, old["mode"])
             if adapter.get("machine") is not None:
                 m = old.get("machine") or {"unknown": "no recording"}
                 reasons += crowded(adapter["machine"], m.get("window") or m)

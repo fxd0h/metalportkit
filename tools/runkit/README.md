@@ -264,6 +264,9 @@ Verdict guards (off unless the adapter sets them):
   it for what makes two programs comparable (output size, frame limit, a feature that must be off): being given a setting is no
   proof that the program followed it. A line that breaks an `absent` condition ends the run there.
 
+- `--criteria FILE` and the arms column `expect`: the criteria of one experiment (`runkit-experiment -h`). An `alike` guard that an arm is meant to change is asked of
+  the base only, which must come back to where it stood. `"criteria_may": {"equiv_pct": {"max": 3}, "settle_s": {"min": 2}}` says how much wider than the adapter a file may go.
+
 - `"picture": {"shots": "{app_run_dir}/shots", "against_base": true, "differs": "warn", "set": [NAME=VALUE...]}`: `framediff sanity` on the
   pictures of every run: black, white, magenta, without textures. A run with a broken picture, or with none, is dropped: a speed without a sound
   picture is no result. With `against_base` a candidate is also compared with the good runs of the base before it (same file names; a place

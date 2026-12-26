@@ -562,14 +562,17 @@ def check_experiment(a):
         args = ["rehearse", "--json", "--adapter", path_of(a, "adapter", why="the experiment adapter (JSON)"), "--from", path_of(a, "tried_on", why="a finished log, or a run folder")]
         return rehearsal(run_json("runkit-experiment", args + (["--env-file", path_of(a, "env_file")] if a.get("env_file") else [])))
     args = ["check", "--json", "--adapter", path_of(a, "adapter", why="the experiment adapter (JSON)"), "--arms", path_of(a, "arms", why="the arms table (TSV)")]
-    for k, f in (("env_file", "--env-file"), ("binary", "--binary")):
+    for k, f in (("env_file", "--env-file"), ("binary", "--binary"), ("criteria", "--criteria")):
         if a.get(k):
             args += [f, path_of(a, k)]
     out = os.path.join(home(), "experiment-check")
     r = run_json("runkit-experiment", args + ["--out", out], ok=(0, 3))
     void = [x for x in r["arms"] if x["void"]]
+    crit = (r.get("criteria") or {}).get("changes")
     ans = "The plan is valid: %d arms, mode %s." % (len(r["arms"]), r["mode"]) if not void else "The plan proves nothing as it is: %s." % "; ".join(
         "arm %s: %s" % (x["label"], some(["%s %s" % (f["kind"], f["why"]) for f in x["findings"]], 2)) for x in void)
+    if crit:
+        ans += " Criteria in force: %s." % some(crit, 4, "; ")
     if r.get("unproven"):
         ans += " NOTHING WOULD START: guards of the adapter are not proven: %s." % some(["%s (%s)" % (x["guard"], x["why"]) for x in r["unproven"]], 4, "; ")
         void = void or True
@@ -602,8 +605,14 @@ def read_experiment(a):
             say.append("%s is %s than %s: %s went from %.2f to %.2f %s (%+.2f, %+.1f %%, interval %+.2f to %+.2f, n=%s and %s)" % (
                 c["cand"], c["decision"], c["base"], field, c["median_base"], c["median_cand"], unit, c["delta"], c.get("delta_pct") or 0, c["ci_lo"], c["ci_hi"], c.get("n_base"), c.get("n_cand"))
                 if c["decision"] in ("FASTER", "SLOWER") else "%s against %s: %s (%+.2f %s, interval %+.2f to %+.2f)" % (c["cand"], c["base"], c["decision"], c["delta"], unit, c["ci_lo"], c["ci_hi"]))
+    say += [x["text"] for x in v.get("findings", [])]
+    if v.get("criteria"):
+        say.append("criteria %s: %s" % (v["criteria"]["sha256"][:12], some(v["criteria"]["changes"], 4, "; ") or "nothing changed"))
+    if v.get("criteria_after"):
+        say.append(v["criteria_after"])
     keep = ("base", "cand", "decision", "verdict", "why", "label", "median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "runs_per_label")
-    return result("; ".join(say) + "." if say else "No comparison in this verdict.", {"verdict": v["verdict"], "comparisons": [{k: c[k] for k in keep if k in c} for c in v.get("comparisons", [])]},
+    return result("; ".join(say) + "." if say else "No comparison in this verdict.", dict({"verdict": v["verdict"], "comparisons": [{k: c[k] for k in keep if k in c} for c in v.get("comparisons", [])]},
+                  **{k: v[k] for k in ("criteria", "findings", "report") if k in v}),
                   {k: v.get("experiment", {}).get(k) for k in ("adapter", "mode", "differing", "metric")}, coverage="%s valid run(s) of %d" % (v.get("n"), len(v.get("runs", []))),
                   limits=v.get("unknowns"), next="the bundles of the runs are in %s/runs" % os.path.dirname(f) if v["verdict"] == "VOID" else None)
 
@@ -1038,7 +1047,7 @@ TOOLS = {
     "check_switches": (check_switches, "May these settings go together", "Environment switches of the program: do these values conflict, does one switch off another, are they known at all. A name alone shows what is recorded about it.",
                        {"settings": P(LIST, "[\"NAME=1\", \"OTHER=0\"]")}, ["settings"], READ, ("runkit-switches", "explain")),
     "check_experiment": (check_experiment, "Is this A/B plan valid", "Before an A/B experiment: does its arms table hold unknown or conflicting switches or stale caches. With tried_on (a log or run folder you have): does the adapter find the samples, the ready line, conditions and effects in it. Runs nothing.",
-                         {"adapter": P(STR, "path of the adapter JSON"), "arms": P(STR, "path of the arms TSV; not needed with tried_on"), "env_file": STR, "binary": STR, "tried_on": P(STR, "path of a finished log or run folder")}, ["adapter"], READ, ("runkit-experiment", "rehearse")),
+                         {"adapter": P(STR, "path of the adapter JSON"), "arms": P(STR, "path of the arms TSV; not needed with tried_on"), "env_file": STR, "binary": STR, "criteria": P(STR, "path of the criteria JSON of this experiment (runkit-experiment -h)"), "tried_on": P(STR, "path of a finished log or run folder")}, ["adapter"], READ, ("runkit-experiment", "rehearse")),
     "read_experiment": (read_experiment, "Result of an A/B experiment", "Which variant won a finished A/B experiment, by how much, with its interval and the reasons when it is void; what a rehearsal found missing; or what a stopped series left behind (processes, changed settings, lock).", {"dir": P(STR, "output directory of the experiment")}, ["dir"], READ, ("runkit-experiment", "")),
     "what_do_logs_say": (what_do_logs_say, "What do these logs say", "Median, lowest and highest of numbers written in one or many log files (NAME=NUMBER), for each group of runs, and whether the groups are apart. Use it instead of a script that greps and averages. It can leave out logs that ran under other conditions.",
                          {"logs": P(LIST, "paths or patterns: logs, run folders or experiment folders"), "fields": P(LIST, "names, or A/B, A*B, A+B, A-B of two: [\"gpu_ms/frame_ms\"]"), "group": P(STR, "expression on the path; its group 1 names the group"), "base": P(STR, "group to compare with; default the first"),
