@@ -1270,7 +1270,8 @@ class Engine:
             for label, e_env in cands:
                 mine = [b["window"] for b in blocks if b["arm"] == "cand" and b["label"] == label]
                 cs = [s for w in mine for s in cut(tail.samples, w[0], w[1])]
-                cl = [l for _, t, l in tail.lines if t is not None and any(w[0] - float(a["inrun"]["settle_s"]) <= t < w[1] for w in mine)]
+                settle = float(a["inrun"]["settle_s"])          # a line has the time of the last sample before it: at the block's end it may be the next side's
+                cl = [l for _, t, l in tail.lines if t is not None and any(w[0] - settle <= t < w[1] - min(settle, (w[1] - w[0]) / 2) for w in mine)]
                 got = effects(self.registry, list(e_env), dict(env, **e_env), cs, cl) if label not in void_arms else []
                 for e in got:
                     e["arm"] = label
@@ -1282,6 +1283,15 @@ class Engine:
                         void_arms[label] = bad
                     else:
                         res["reasons"].append(bad)
+            # what all arms share must have acted too, at any time of the run
+            keys = {k for _, e in cands for k in e}
+            shared = [n for n in next(x for x in self.arms if x["label"] == res["arm"])["env"] if n not in keys]
+            got = guard_effects(self.registry, self.registry.effects_of(shared, env), tail, world, 1e18)
+            for e in got:
+                self.log("EFFECT (all arms) %s %s value=%s %s" % (e["switch"], "ok" if e["ok"] else "ZERO", e["value"], e["effect"]))
+            res["effects"] += got
+            if any(not e["ok"] for e in got):
+                res["reasons"].append("effect counter 0: " + ", ".join("%s (%s)" % (e["switch"], e["effect"]) for e in got if not e["ok"]))
             for label, why in void_arms.items():
                 self.log("ARM %s VOID in this run: %s" % (label, why))
             if void_arms and len(void_arms) == len(cands):
@@ -1367,7 +1377,8 @@ class Engine:
                         x["findings"].append({"kind": "PREFLIGHT", "switch": "-", "why": txt})
                         x["void"] = True
             if plan["mode"] == "inrun":
-                cands = [(x["label"], x["env"]) for x, p in zip(self.arms[1:], plan["arms"][1:]) if not p["void"]]
+                # only what differs is told to the running program: the settings all arms share were given at the start, and need not be live
+                cands = [(x["label"], {k: v for k, v in x["env"].items() if k in plan["differing"]}) for x, p in zip(self.arms[1:], plan["arms"][1:]) if not p["void"]]
                 todo = [(self.arms[0], "inrun", cands)] * (self.repeats or 1)
             else:
                 void = {x["label"] for x in plan["arms"] if x["void"]}

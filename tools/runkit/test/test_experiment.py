@@ -405,11 +405,22 @@ class EndToEnd(unittest.TestCase):
         ctl = write(os.path.join(d, "ctl.py"), "import os, sys\nif 'APP_WAKES=1' in sys.argv: print('refused'); sys.exit(1)\n"
                     "os.execv(sys.executable, [sys.executable, %r, 'ctl'] + sys.argv[1:])\n" % FAKE)
         adapter(d, control={"argv": [sys.executable, ctl, "{run_dir}", "{assign...}"], "ok_regex": "^ok "}, inrun={"pairs": 3})
-        arms(d, [("base", "-"), ("inert", "APP_WAKES=1"), ("fast", "APP_FAST=1")])
+        # APP_QUEUE is not live: all arms share it, so it is not told to the running program
+        arms(d, [("base", "APP_QUEUE=1"), ("inert", "APP_QUEUE=1 APP_WAKES=1"), ("fast", "APP_QUEUE=1 APP_FAST=1")])
         r, v = experiment(d)
         got = {c["cand"]: c for c in v["comparisons"]}
         self.assertEqual((got["fast"]["decision"], got["inert"]["decision"]), ("FASTER", "VOID"), r.stdout + r.stderr)
         self.assertIn("did not confirm", got["inert"]["why"])
+        with open(os.path.join(d, "out", "runs", "00-base", "flips.tsv")) as f:
+            self.assertNotIn("APP_QUEUE", f.read())
+
+    def test_inrun_a_shared_switch_that_never_acts_is_void(self):
+        d = os.path.join(TEST, "e2e-inrun-shared")
+        adapter(d, inrun={"pairs": 3})
+        arms(d, [("base", "APP_INERT=1"), ("fast", "APP_INERT=1 APP_FAST=1")])
+        r, v = experiment(d)
+        self.assertEqual(v["comparisons"][0]["decision"], "VOID", r.stdout + r.stderr)
+        self.assertIn("APP_INERT", json.dumps(v["runs"][0]["reasons"]))
 
     def test_the_machine_is_recorded_beside_each_run(self):
         d = os.path.join(TEST, "e2e-machine")
