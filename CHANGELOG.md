@@ -8,6 +8,8 @@
   - `runkit-experiment`, adapter key `alike`: numbers the log gives of the machine or the program (cores, clock, power). A run unlike the runs of the base is dropped.
   - `alike` takes `steady_pct` and `per`: a scene that changed inside the window (draws a frame from 1,170 to 6,900) drops the run. `machine` takes `max_others_cpu_pct` and
     `max_others_gpu_pct`: a run beside busy programs is dropped. Both runs of one comparison had counted as good without them.
+  - `runkit-hush`: holds the busy processes of your own session (agents' shells, builds, searches) still while a run is measured, and lets them go on after it, also
+    when it is killed itself. A run beside 10 busy cores had been thrown away.
   - A log that says `disturbs=WHAT` was made by a measuring that changes what it measures: `runkit-compare fields` refuses to compare it with a plain run (78).
   - `revfacts withdraw ID --why TEXT --by ID`: a claim that no longer holds is shown only with what holds now. `revfacts tried WORDS --notes DIR`: was this tried, from the store and from
     notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.

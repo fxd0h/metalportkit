@@ -1,0 +1,136 @@
+"""Holds the busy processes of one session still while a run is measured, and lets them go on after it.
+
+Only descendants of the given session process, of the same user, are ever touched; never the measured run, its launcher, or what is above them.
+Every held process goes on (SIGCONT) at the end, on any signal, and by a second process that waits for this one's end, so that a kill -9 leaves nothing held."""
+import os
+import re
+import signal
+import subprocess
+import time
+
+SHELLS = ("sh", "bash", "zsh", "dash")
+SPARE = ("claude", "node", "ssh", "sleep", "caffeinate", "tail", "sudo", "powermetrics", "runkit-machine-bin")
+
+
+def table():
+    out = subprocess.run(["ps", "-Ao", "pid=,ppid=,uid=,pcpu=,stat=,comm="], stdout=subprocess.PIPE, universal_newlines=True, errors="replace").stdout
+    t = {}
+    for l in out.splitlines():
+        f = l.split(None, 5)
+        if len(f) == 6:
+            t[int(f[0])] = {"ppid": int(f[1]), "uid": int(f[2]), "cpu": float(f[3].replace(",", ".")), "stat": f[4], "name": os.path.basename(f[5]).lstrip("-")}
+    return t
+
+
+def below(t, root):
+    kids = {}
+    for p, r in t.items():
+        kids.setdefault(r["ppid"], []).append(p)
+    out, todo = set(), [root]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in out:
+                out.add(k)
+                todo.append(k)
+    return out
+
+
+def above(t, pid):
+    out = set()
+    while pid in t and pid > 1 and pid not in out:
+        out.add(pid)
+        pid = t[pid]["ppid"]
+    return out
+
+
+def to_hold(t, session, keep, over=5.0, spare=SPARE, me=None):
+    """Which processes of the session are held: its shells (they start new work) and whatever uses more than `over` % of a core."""
+    safe = {session}
+    for k in keep:
+        safe |= above(t, k) | below(t, k) | {k}
+    safe |= above(t, me or os.getpid())
+    uid = os.getuid()
+    return sorted(p for p in below(t, session) - safe if t[p]["uid"] == uid and t[p]["name"] not in spare and "T" not in t[p]["stat"] and "Z" not in t[p]["stat"]
+                  and (t[p]["name"] in SHELLS or t[p]["cpu"] > over))
+
+
+def send(pids, sig):
+    for p in pids:
+        try:
+            os.kill(p, sig)
+        except OSError:
+            pass
+
+
+def hush(session, keep, until, max_s=120.0, every_s=1.0, over=5.0):
+    """Holds until until() is true or max_s are over. Returns {pid: name} of what was held."""
+    held, r = {}, os.pipe()
+    guard = os.fork()
+    if guard == 0:                                   # reads the pids; the end of the pipe = the holder is gone, however it ended
+        os.setsid()
+        os.close(r[1])
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        data = b""
+        while True:
+            b = os.read(r[0], 4096)
+            if not b:
+                break
+            data += b
+        send([int(x) for x in data.split()], signal.SIGCONT)
+        os._exit(0)
+    os.close(r[0])
+    try:
+        end = time.time() + max_s
+        while time.time() < end and not until():
+            t = table()
+            new = [p for p in to_hold(t, session, keep, over) if p not in held]
+            if new:
+                os.write(r[1], (" ".join(map(str, new)) + "\n").encode())     # first told to the guard, then held
+                send(new, signal.SIGSTOP)
+                held.update((p, t[p]["name"]) for p in new)
+            time.sleep(every_s)
+    finally:
+        send(held, signal.SIGCONT)
+        os.close(r[1])
+        os.waitpid(guard, 0)
+    return held
+
+
+def main(argv):
+    import argparse
+    a = argparse.ArgumentParser(prog="runkit-hush", description=__doc__)
+    a.add_argument("--session", type=int, required=True, help="pid of the session whose processes may be held")
+    a.add_argument("--keep", type=int, action="append", default=[], help="pid that is never held, nor what is above or below it")
+    a.add_argument("--log", required=True, help="the engine's log (engine.log of runkit-experiment)")
+    a.add_argument("--from-re", default=r" WORLD ")
+    a.add_argument("--until-re", default=r" MACHINE | RUN \d+ \S+ verdict=")
+    a.add_argument("--max", type=float, default=120.0)
+    a.add_argument("--while-pid", type=int, required=True, help="ends when this process is gone")
+    a.add_argument("--dry", action="store_true", help="only says what would be held now")
+    o = a.parse_args(argv)
+    if o.dry:
+        t = table()
+        for p in to_hold(t, o.session, o.keep + [o.while_pid]):
+            print(p, t[p]["cpu"], t[p]["name"])
+        return 0
+    alive = lambda: o.while_pid in table()
+    seen = 0
+    def fresh():
+        nonlocal seen
+        try:
+            with open(o.log, errors="replace") as f:
+                f.seek(seen)
+                d = f.read()
+                seen = f.tell()
+        except OSError:
+            d = ""
+        return d
+    fresh()
+    while alive():
+        d = fresh()
+        if re.search(o.from_re, d) and not re.search(o.until_re, d[re.search(o.from_re, d).start() + 1:]):
+            h = hush(o.session, o.keep + [o.while_pid], lambda: bool(re.search(o.until_re, fresh())) or not alive(), o.max)
+            print("%s HUSH held %d processes: %s" % (time.strftime("%T"), len(h), ", ".join(sorted(set(h.values())))), flush=True)
+        time.sleep(0.5)
+    return 0
