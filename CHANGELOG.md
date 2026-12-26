@@ -16,6 +16,12 @@
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
 - LESSONS.md: 34 to 40.
+- `runkit-machine` (new crate `runkit-tools`): a very light recorder of what a machine does during a run, and which program does it. GPU, CPU, power, clocks,
+  fans, temperatures, disks and memory, with GPU time by process, without `sudo` and without starting other processes. `sample`, `record`, `report`, `fields`, `cost`.
+  Build it with `cargo build --release -p runkit-tools`; the commands below work without it, as before.
+- `runkit quiet` and `is_machine_quiet` now also say no when other programs use over 10 % of the GPU (`[contention] gpu_max`), and name them. The quiet gate of
+  `runkit-app` and `runkit-experiment` names the program behind a number that is too high. This needs `runkit-machine`.
+- MCP server: `what_used_the_machine` answers from a recording which other programs used the GPU, the CPU and the disks during a run.
 
 ## 0.4.0 (25 December 2026)
 
