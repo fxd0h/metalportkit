@@ -104,7 +104,7 @@ class T(unittest.TestCase):
         self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
         tools = self.idle.rpc("tools/list")["result"]["tools"]
         names = {x["name"] for x in tools}
-        self.assertTrue(18 <= len(names) <= 33, len(names))         # and what the list costs a client that loads it whole:
+        self.assertTrue(18 <= len(names) <= 34, len(names))         # and what the list costs a client that loads it whole:
         self.assertLess(len(json.dumps(tools)), 33500)
         for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
             if n not in ("list_machines", "is_memory_guarded"):

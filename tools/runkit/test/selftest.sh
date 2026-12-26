@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=653
+  DECLARED=654
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1575,6 +1575,8 @@ fi
 
 # ---------------------------------------------------------------- machine: who uses the GPU, by the recorder
 if want machine; then suite "machine tests" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_machine.py"; fi
+
+if want kernel; then suite "kernel rewrite gates" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_kernel.py"; fi
 
 if want memwatch; then suite "memwatch tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_memwatch.py"; fi
 

@@ -39,6 +39,7 @@ threshold, format or logic of its own.
 | which work is in no build | `what_is_not_merged` | `runkit-loose` |
 | what do the checks of the pull requests say | `are_pull_requests_ready` | `runkit-prs` |
 | which agents stand still | `are_agents_stuck` | `agent/bin/agents-stale.py` |
+| which stage each kernel rewrite stands at | `kernel_status` | `runkit-kernel status` |
 | anything else | `find_command` | `metalportkit commands` |
 
 A tool whose command is not in the checkout is not listed.
@@ -57,7 +58,7 @@ Results with job output, traces or stored facts carry `_meta.provenance.untruste
 
 ## What the list costs
 
-33 tools with their descriptions and schemas are 32 kB of JSON, about 9,000 tokens (3.6 characters a token, an estimate; it was 25 tools and 6,500). A client that loads tool
+34 tools with their descriptions and schemas are 33 kB of JSON, about 9,000 tokens (3.6 characters a token, an estimate; it was 25 tools and 6,500). A client that loads tool
 definitions when they are needed pays only for the names and the instructions, about 600 tokens. A test keeps both under a limit. A new question goes into an
 existing tool when it is the same question about another input; a rare one stays a command, which `find_command` finds.
 

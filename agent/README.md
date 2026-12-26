@@ -23,6 +23,7 @@ with Claude Code, Codex, Antigravity (`agy`) and OpenCode; the skills are plain 
 | `before-you-write-a-script` | a throw-away script around logs, pictures, traces, jobs, branches or requests is about to be written: which tool answers it already |
 | `one-batch-per-train` | several agents want runs on the timing machine: hand over arms, one build, one cache, one batch |
 | `shader-translation-oracle` | checking a translator against a reference interpreter: use the live path, prove the switch changed the program |
+| `write-a-kernel-from-a-goal` | rewriting a GPU kernel: price first, goal not method, a plain kernel before any writer, three forms, a live twin at the end |
 | `reverse-engineering-with-revfacts` | asking what a closed binary does: query the store, batch questions, store negatives |
 | `multi-machine-farm` | work spans machines: roles, claims, timing guard, no analysis on the timing machine |
 | `agent-briefs` | writing a prompt for a sub-agent: goal, done-when, numbers, caps, never rm, report format |

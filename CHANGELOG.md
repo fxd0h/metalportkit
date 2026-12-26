@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-kernel`: rewriting a GPU kernel is now a tool with gates, not a note. A program under the floor gets no contract, a goal page that tells the method is refused, no
+  writer starts before a plain kernel agrees, every kernel comes as Fast / Normal / High with limits each, and the entry closes only after a live twin where the player's
+  level switches the forms. Each refusal was made from work that had been thrown away. Skill `write-a-kernel-from-a-goal`; MCP tool `kernel_status`.
 - Guards, each made from a mistake that cost a measurement or an evening, and each with a test that makes the mistake again:
   - `runkit start --after ID`, `--after-ok ID`: steps are chained by the id of the job before; with `--after-ok` the next one is refused when that one failed. A name that is no
     job is an error at once. Hook `refuse-waiting-loops.py` refuses a loop that waits by looking for a process name.

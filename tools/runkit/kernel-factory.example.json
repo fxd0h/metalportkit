@@ -1,0 +1,16 @@
+{
+  "format": "runkit.kernel-config",
+  "version": 1,
+  "root": "kernels",
+  "scene": "harbour-at-dusk",
+  "floor_ms": 1.0,
+  "names": "names.example.tsv",
+  "prices": "prices.example.tsv",
+  "bench_to_play": 0.65,
+  "writers": 2,
+  "letters": 5,
+  "fast_max": 0.8,
+  "level_key": "APP_QUALITY",
+  "method_words": ["cascade blend"],
+  "room_allow": ["/usr/", "/bin/", "/System/", "/Applications/Xcode", "/Library/Developer/", "/dev/null"]
+}
