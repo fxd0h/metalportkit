@@ -43,6 +43,8 @@ os.makedirs(TEST, exist_ok=True)
 with open(os.path.join(TEST, "screen.json"), "w") as f:
     json.dump({"users": [{"kCGSSessionOnConsoleKey": True}], "displays": [[0, 3840, 2160, 60.0]]}, f)
 os.environ["MPK_RUNKIT_SCREEN"] = os.path.join(TEST, "screen.json")
+# no noise in the made-up frame times: three blocks a side of a noisy A/A are SLOWER or FASTER by chance, the more often the less a busy machine prints
+os.environ["FAKE_NOISE"] = "0"
 
 REGISTRY = """# runkit.switches 2
 name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
