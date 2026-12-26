@@ -269,6 +269,10 @@ Verdict guards (off unless the adapter sets them):
   counts only when it differs more than those runs do among themselves); `"differs": "void"` drops it for that, else it is a warning.
 - `"alike": [{"name": "cores", "log": "cores ([0-9]+) of", "max_diff_pct": 0}]` (or `"field": NAME` of the samples): the state of the machine or program in the
   metric window. A run in which it left the median of the base's runs by more than `max_diff_pct`, for any part of the window, or did not say it, is dropped.
+  With `"steady_pct": N` a run also stands by itself: when the number moved more than that inside its own window (the scene changed on the way), it is
+  dropped, a run of the base too. `"per": FIELD` reads a running count of the log (`draws=([0-9]+)` so far) as growth per unit of a sample's field (frames).
+- `"machine": {"max_others_cpu_pct": 300, "max_others_gpu_pct": 15}` (100 = one core): a run beside which other programs took more than that in the
+  metric window is dropped, with the busiest ones named. Without a recording the load is not known, and the run does not count either.
 - `"put_back": {"paths": [PATH...], "argv": [[COMMAND, ...]...], "may_stay": [PROCESS NAME...]}`: what the launch changes and
   must leave as it was. The content of the paths and the output of the commands are written down before the first run
   (`DIR/state.json`) and compared after every run. A difference ends the series, because the next run would start from another state.

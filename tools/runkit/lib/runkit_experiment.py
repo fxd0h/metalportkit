@@ -59,7 +59,7 @@ DEFAULTS = {
     "app": {"exe": [], "pid_files": []},  # how to tell the application runs: process names (pgrep -x), pid files
     "quiet": {"window_s": 0.0, "interval_s": 5.0, "gpu_max": None, "cpu_max": None, "max_wait_s": 600.0,
               "probe_argv": None},
-    "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; never judged
+    "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -71,7 +71,7 @@ DEFAULTS = {
     "preflight": None,                  # {"argv": [...]}: per arm, with the arm's exact env file; non-zero = arm VOID
     "prebake": None,                    # {"argv": [...], "env": {NAME: template}, "timeout_s"}: run for an arm whose preflight failed, under the lock; then preflight again
     "picture": None,                    # {"shots": PATH, "against_base": bool, "differs": "warn"|"void", "set": [NAME=VALUE]}: a run whose pictures are broken is dropped
-    "alike": [],                        # [{"name", "log": REGEX with one number | "field": NAME, "max_diff_pct": N}]: state of the machine or program in the window; a run unlike the base's is dropped
+    "alike": [],                        # [{"name", "log": REGEX with one number | "field": NAME, "max_diff_pct": N, "steady_pct": N, "per": FIELD}]: state of the machine or program in the window; a run unlike the base's, or that changes on the way, is dropped
     "put_back": None,                   # {"paths": [...], "argv": [[...]], "may_stay": [names]}: what a run must leave as it was; else the series ends
     "stop_after_void": 2,               # the series ends after this many runs void for one same reason (0 = never)
     "extends": None,                    # (file level only) path of the adapter this one overlays
@@ -168,9 +168,10 @@ def _check_guards(a, path):
                 raise EngineError("adapter %s: gpu_errors.log: %s" % (path, x), 2)
     al = a.get("alike") or []
     for c in al if isinstance(al, list) else [None]:
-        if not isinstance(c, dict) or set(c) - {"name", "log", "field", "max_diff_pct"} or not c.get("name") or bool(c.get("log")) == bool(c.get("field")) \
-                or isinstance(c.get("max_diff_pct", 0), bool) or not isinstance(c.get("max_diff_pct", 0), (int, float)):
-            raise EngineError('adapter %s: alike is a list of {"name": TEXT, "log": REGEX or "field": NAME, "max_diff_pct": N}, got %r' % (path, c), 2)
+        if not isinstance(c, dict) or set(c) - {"name", "log", "field", "max_diff_pct", "steady_pct", "per"} or not c.get("name") or bool(c.get("log")) == bool(c.get("field")) \
+                or any(isinstance(c.get(k, 0), bool) or not isinstance(c.get(k, 0), (int, float)) for k in ("max_diff_pct", "steady_pct")) \
+                or not isinstance(c.get("per", ""), str) or (c.get("per") and c.get("field")):
+            raise EngineError('adapter %s: alike is a list of {"name": TEXT, "log": REGEX or "field": NAME, "max_diff_pct": N, "steady_pct": N, "per": FIELD (with log: a running count, judged per unit of that field)}, got %r' % (path, c), 2)
         try:
             if c.get("log") and re.compile(c["log"]).groups != 1:
                 raise EngineError("adapter %s: alike %s: log needs one group, the number" % (path, c["name"]), 2)
@@ -445,8 +446,49 @@ def alike_values(spec, tail, t0, t1):
         else:
             rx = re.compile(c["log"])
             v = [R.num(m.group(1)) for _, t, l in tail.lines if t is not None and t0 <= t < t1 for m in [rx.search(l)] if m]
+            if c.get("per"):
+                v = rates(rx, c["per"], tail, t0, t1)
         v = [x for x in v if x is not None]
         out[c["name"]] = {"median": D.median(v), "low": min(v), "high": max(v)} if v else None
+    return out
+
+
+def rates(rx, per, tail, t0, t1):
+    """A running count of the log (draws so far) as growth per unit of a sample's field (frames), between its lines inside the window."""
+    pts = []
+    for _, t, l in tail.lines:
+        m = rx.search(l) if t is not None and t0 <= t < t1 else None
+        if m:
+            at = [R.num(s.get(per)) for s in tail.samples if s["t"] <= t and R.num(s.get(per)) is not None]
+            if at and R.num(m.group(1)) is not None:
+                pts.append((at[-1], R.num(m.group(1))))
+    return [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(pts, pts[1:]) if b[0] > a[0]]
+
+
+def unsteady(spec, values):
+    """Why a run by itself does not count: a state with `steady_pct` that moved inside the window, or could not be read twice."""
+    out = []
+    for c in spec or []:
+        if "steady_pct" in c:
+            v = values.get(c["name"])
+            if not v:
+                out.append("%s could not be read in the window" % c["name"])
+            elif max(v["high"] - v["median"], v["median"] - v["low"]) > abs(v["median"]) * float(c["steady_pct"]) / 100.0:
+                out.append("%s changed inside the window: %g to %g" % (c["name"], v["low"], v["high"]))
+    return out
+
+
+def crowded(spec, m):
+    """Why a run beside other programs does not count: their part of the CPU or the GPU in the window. No recording = not known = does not count."""
+    out = []
+    for k, key, what in (("max_others_cpu_pct", "others_cpu_pct", "% of a core"), ("max_others_gpu_pct", "others_gpu_pct", "% of the GPU")):
+        if spec.get(k) is None:
+            continue
+        v = m.get(key)
+        if v is None:
+            out.append("the load of other programs is not known (%s)" % m.get("unknown", "no recording"))
+        elif v > float(spec[k]):
+            out.append("other programs used %g %s, at most %g is allowed%s" % (v, what, float(spec[k]), "".join(": " + l for l in m.get("lines", []) if ("of a core" if key == "others_cpu_pct" else "of the GPU") in l)[:200]))
     return out
 
 
@@ -970,6 +1012,9 @@ class Engine:
         if a.get("machine") is not None:            # beside the result, for the reader: it never changes a verdict
             res["machine"] = {"unknown": rec_why} if rec_why else runkit_machine.summary(
                 os.path.join(run_dir, "machine.tsv"), t_world, t_stop, exes + list(a["machine"].get("own") or []))
+            if mode == "abab" and t_world and not rec_why and any(a["machine"].get(k) is not None for k in ("max_others_cpu_pct", "max_others_gpu_pct")):
+                res["machine"]["window"] = runkit_machine.summary(os.path.join(run_dir, "machine.tsv"), t_world + float(a["window"]["start_s"]),
+                                                                  min(t_stop, t_world + float(a["window"]["end_s"])), exes + list(a["machine"].get("own") or []))
             for l in res["machine"].get("lines", [])[:3] or ["not recorded: " + res["machine"]["unknown"]] * ("unknown" in res["machine"]):
                 self.log("MACHINE %s" % l)
         if tail is not None:
@@ -998,11 +1043,20 @@ class Engine:
         if a.get("alike") and tail is not None and res.get("world_t") is not None:
             t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
             res["alike"] = alike_values(a["alike"], tail, *((t0, t1) if mode == "abab" else (res["world_t"], 1e18)))
+            self._void(res, unsteady(a["alike"], res["alike"]))
+        if a.get("machine") is not None and res.get("world_t") is not None:
+            self._void(res, crowded(a["machine"], res["machine"].get("window") or res["machine"]))
         self._write_bundle(run_dir, res, tail, flips)
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    @staticmethod
+    def _void(res, why):
+        if why:
+            res["verdict"] = "VOID"
+            res["reasons"] += why
 
     def _gpu_guard(self, res, tail, run_dir):
         """A run with GPU errors drew something else: it is dropped (VOID), and says so."""

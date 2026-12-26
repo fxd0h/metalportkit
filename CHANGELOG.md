@@ -6,6 +6,8 @@
   - `runkit start --after ID`, `--after-ok ID`: steps are chained by the id of the job before; with `--after-ok` the next one is refused when that one failed. A name that is no
     job is an error at once. Hook `refuse-waiting-loops.py` refuses a loop that waits by looking for a process name.
   - `runkit-experiment`, adapter key `alike`: numbers the log gives of the machine or the program (cores, clock, power). A run unlike the runs of the base is dropped.
+  - `alike` takes `steady_pct` and `per`: a scene that changed inside the window (draws a frame from 1,170 to 6,900) drops the run. `machine` takes `max_others_cpu_pct` and
+    `max_others_gpu_pct`: a run beside busy programs is dropped. Both runs of one comparison had counted as good without them.
   - A log that says `disturbs=WHAT` was made by a measuring that changes what it measures: `runkit-compare fields` refuses to compare it with a plain run (78).
   - `revfacts withdraw ID --why TEXT --by ID`: a claim that no longer holds is shown only with what holds now. `revfacts tried WORDS --notes DIR`: was this tried, from the store and from
     notes, the last line of each note first. `find_fact` does both. Hook `refuse-untried-brief.py` refuses the brief of an agent that has no line `Tried before:`.

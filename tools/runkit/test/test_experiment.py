@@ -1151,6 +1151,56 @@ class Series(unittest.TestCase):
             with self.assertRaises(E.EngineError):
                 E.load_adapter(adapter(os.path.join(TEST, "alike-typo"), alike=bad))
 
+    def test_a_run_whose_scene_changes_on_the_way_does_not_count(self):
+        # a running count beside the samples: 10 draws a frame in every run, and in the second one 60 from the middle of the window on
+        import types
+        def tail(jump):
+            t = types.SimpleNamespace(lines=[], samples=[])
+            n = 0
+            for f in range(0, 100):
+                n += 60 if jump and f >= 50 else 10
+                t.samples.append({"t": f / 10.0, "frame": str(f)})
+                if f % 10 == 0:
+                    t.lines.append((0, f / 10.0, "queue: draws=%d" % n))
+            return t
+        spec = [{"name": "draws a frame", "log": r"draws=([0-9]+)", "per": "frame", "max_diff_pct": 15, "steady_pct": 15}]
+        good, bad = E.alike_values(spec, tail(False), 1, 9), E.alike_values(spec, tail(True), 1, 9)
+        self.assertEqual(good["draws a frame"], {"median": 10.0, "low": 10.0, "high": 10.0})
+        self.assertEqual(E.unsteady(spec, good), [])
+        self.assertEqual(E.unsteady(spec, bad), ["draws a frame changed inside the window: 10 to 60"])
+        self.assertEqual(E.unsteady(spec, E.alike_values(spec, tail(False), 1.0, 1.5)), ["draws a frame could not be read in the window"])
+        self.assertEqual(E.unsteady([dict(spec[0])], {}), ["draws a frame could not be read in the window"])
+        # through the engine: a state that goes from 10 to 60 on the way drops the run, the base's as well
+        d = os.path.join(TEST, "series-steady")
+        n = os.path.join(d, "n")
+        sh = write(os.path.join(d, "s.sh"), 'echo x >> "%s"; N=$(wc -l < "%s"); { while :; do echo "load 10"; [ $N = 1 ] && echo "load 60"; sleep 0.05; done; } & k=$!; trap "kill $k" EXIT; trap "exit 143" TERM; "$1" "$2" run & wait $!\n' % (n, n))
+        over = dict(launch=["bash", sh, sys.executable, FAKE], alike=[{"name": "load", "log": r"load ([0-9]+)", "max_diff_pct": 15, "steady_pct": 15}], decision={"min_n": 1})
+        r, v, _ = self.run_it("steady", [("base", "-"), ("cand", "APP_FAST=1")], extra=("--mode", "abab", "--repeats", "2"), **over)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["VOID", "PASS", "PASS", "PASS"], r.stdout)
+        self.assertIn("load changed inside the window: 10 to 60", r.stdout)
+        for bad in ({"steady_pct": "x"}, {"per": 3}, {"per": "frame", "field": "y", "log": None}):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(os.path.join(TEST, "steady-typo"), alike=[dict({"name": "a", "log": "(x)"}, **bad)]))
+
+    def test_a_run_beside_busy_programs_does_not_count(self):
+        d = os.path.join(TEST, "series-crowded")
+        rep = {"format": "runkit.machine-report", "window": {"seconds": 9.0}, "words": {}, "values": {}, "gpu_users": [{"role": "other", "gpu_pct_of_window": 4.0}],
+               "cpu_users": [{"role": "other", "cpu_pct_of_window": 413.0}, {"role": "run", "cpu_pct_of_window": 700.0}, {"role": "other", "cpu_pct_of_window": 87.0}],
+               "lines": ["Compiler used 413 % of a core for 9 of 9 s"]}
+        b = write(os.path.join(d, "recorder"), "#!/bin/bash\nif [ $1 = report ]; then echo '%s'; exit; fi\ntrap 'exit 0' TERM\necho start > \"$3\"\nwhile :; do sleep 0.1; done\n" % json.dumps(rep))
+        os.chmod(b, 0o755)
+        for limit, want in ((300, "VOID"), (600, "PASS")):
+            x = os.path.join(d, str(limit))
+            adapter(x, machine={"max_others_cpu_pct": limit, "max_others_gpu_pct": 15}, decision={"min_n": 1})
+            arms(x, [("base", "-"), ("fast", "APP_FAST=1")])
+            r, v = experiment(x, ("--mode", "abab", "--repeats", "1"), env={"MPK_RUNKIT_MACHINE_BIN": b})
+            self.assertEqual(v["runs"][0]["verdict"], want, r.stdout + r.stderr)
+            if want == "VOID":
+                self.assertIn("other programs used 500 % of a core, at most 300 is allowed: Compiler used 413", r.stdout)
+        # a limit without a recording is not met: not known is not quiet
+        self.assertEqual(E.crowded({"max_others_cpu_pct": 300}, {"unknown": "not built"}), ["the load of other programs is not known (not built)"])
+        self.assertEqual(E.crowded({}, {"unknown": "not built"}), [])
+
     def test_a_run_with_a_broken_picture_does_not_count(self):
         try:
             import numpy  # noqa: F401

@@ -81,5 +81,6 @@ def summary(path, start=None, end=None, own=()):
         return {"unknown": (p.stderr.strip() or "no report")[:200]}
     others = [u for u in r["gpu_users"] if u["role"] == "other"]
     return {"file": os.path.basename(path), "seconds": r["window"]["seconds"], "others_gpu_pct": round(sum(u["gpu_pct_of_window"] for u in others), 1),
+            "others_cpu_pct": round(sum(u["cpu_pct_of_window"] for u in r.get("cpu_users", []) if u["role"] == "other"), 1),
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
             "lines": [l for l in r["lines"] if not l.startswith("the run itself")]}
