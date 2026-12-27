@@ -39,7 +39,7 @@ class Queue(unittest.TestCase):
         return f()
 
     def rec(self, j):
-        with open(self.d + "/home/jobs/%s.json" % j) as f:
+        with open(os.path.join(self.d, "home", "jobs", j + ".json")) as f:
             return json.load(f)
 
     def beside(self, judges):
@@ -49,7 +49,7 @@ class Queue(unittest.TestCase):
         self.assertTrue(self.until(lambda: os.path.exists(go + ".up")))
         o = subprocess.run([ROOT + "/bin/runkit", "start", "--class", "cpu", "--need-mb", "100", "--json", "--", "true"], env=self.env, capture_output=True, text=True).stdout
         j = json.loads(o.strip().split("\n")[-1])["id"]
-        looks = self.d + "/home/jobs/%s.looks" % j
+        looks = os.path.join(self.d, "home", "jobs", j + ".looks")
         self.until(lambda: self.rec(j)["state"] == "finished" or os.path.exists(looks) and os.path.getsize(looks) >= 2)
         r = self.rec(j)
         open(go, "w").close()
@@ -71,10 +71,10 @@ class Queue(unittest.TestCase):
             d = "%s/%s" % (self.d, judges)
             X.adapter(d, judges=judges, need_mb=200, **({"metric": {"field": "tris", "unit": "count"}} if judges == "memory" else {}))
             X.arms(d, [("base", "-"), ("slow", "NO_SUCH_SWITCH=1")])       # void before the first run: only the booking is asked here
-            shutil.rmtree(self.d + "/home/jobs", ignore_errors=True)
+            shutil.rmtree(os.path.join(self.d, "home", "jobs"), ignore_errors=True)
             r = subprocess.run([sys.executable, X.BIN, "run", "--adapter", d + "/adapter.json", "--arms", d + "/arms.tsv", "--out", d + "/out", "--binary", X.FAKE], env=self.env, capture_output=True, text=True)
             self.assertIn("EXPERIMENT", (r.stdout + r.stderr).upper())
-            jobs = [n[:-5] for n in os.listdir(self.d + "/home/jobs") if n.endswith(".json") and ".env" not in n] if os.path.isdir(self.d + "/home/jobs") else []
+            jobs = [n[:-5] for n in os.listdir(os.path.join(self.d, "home", "jobs")) if n.endswith(".json") and ".env" not in n] if os.path.isdir(os.path.join(self.d, "home", "jobs")) else []
             self.assertEqual([self.rec(j)["kind"] for j in jobs], kinds, r.stdout + r.stderr)
             self.assertEqual([(self.rec(j)["need_mb"], self.rec(j)["no_hold"]) for j in jobs], [(200, "an experiment")] * len(kinds))
 
