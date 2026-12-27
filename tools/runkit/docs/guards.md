@@ -69,13 +69,18 @@ verdict. `--artefacts` does not see this: it reads what a file says.
 
 ## Reservations that are not used
 
-A declared or guessed reservation is what other jobs wait behind. `runkit jobs` says `HOLDS n MB IT HAS NOT USED`. After `[sched] give_back_s`
-(180) with a flat peak the job keeps 25 % above its peak and gives the rest back; when it grows after all it takes its first
-reservation again. The wired guard watches all the time. A measured kind is left alone: its peak may come late. After one complete run
-the measured peak counts, also over `--need-mb`; `--force-need` keeps the declared number.
+A reservation is what other jobs wait behind. A complete run records its memory curve, and a job books what the highest recorded run still took
+from this age on, plus the margin: after its peak the rest is free. Without a curve a measured kind keeps its peak; a declared, forced or guessed
+figure is given back after `[sched] give_back_s` (180) with a flat peak, down to 25 % above it. `runkit jobs` says `gave back n MB of the m MB`.
+
+Two jobs whose peaks come at different times run together. A job starts only when an order exists in which all can end at their known peaks, the
+others standing still. When peaks meet all the same the youngest get SIGSTOP and go on when an older one has ended (`held still while the peaks
+of older jobs pass`); a stop of all but one that does nothing for `hold_idle_s` ends, for it may wait for a lock of the stopped one. When standing still does
+not help, because a job takes more than any run before it, the youngest is ended and queued once more; the second time it ends with 77. `timing`
+and `measured` jobs and those with `--no-yield` never stand still. The wired guard watches all the time.
 
 A kind that never ran and has no `--need-mb` gets a guess, a quarter of the memory. The first line of `runkit start` says so (`reserves n MB, a guess:
-name it with --need-mb N`), and when another job waits the guess goes back after `[sched] give_back_guess_s` (45) and not after 180 s.
+name it with --need-mb N`), nothing large starts beside it in its first minute, and when another job waits the guess goes back after `[sched] give_back_guess_s` (45) and not after 180 s.
 
 ## Two runs that cannot be compared
 

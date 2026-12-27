@@ -2,14 +2,14 @@
 """Tests of the admission by memory (lib/runkit_sched.py, runkit_jobs.py). No real memory is filled: the machine is fake.
 
   test_sched.py plan        the decision, with a simulated clock and machine (jobs ramp up over minutes in milliseconds)
-  test_sched.py live PART   real processes and the real lock, fake memory figures (PART: race dead foreign misc guard idle)
+  test_sched.py live PART   real processes and the real lock, fake memory figures (PART: race dead foreign misc guard peaks idle)
 Every scenario runs twice: on the code (must pass) and on a copy with a seeded fault (must fail). Prints `ok`/`FAIL` lines."""
 import json, os, re, shutil, signal, subprocess, sys, threading, time
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(os.environ.get("MPK_RUNKIT_TEST_DIR") or os.path.join(ROOT, "scratch", "sched-%d" % os.getpid()), "sched")
 GB = 1024
-NEVER = 120      # s: only against hanging; when it passes the awaited state never came
+NEVER = float(os.environ.get("MPK_TEST_NEVER_S", 120))      # s: only against hanging; when it passes the awaited state never came
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 SRC = open(os.path.join(ROOT, "lib", "runkit_sched.py")).read()
 passed = failed = 0
@@ -664,6 +664,96 @@ def guard(box):
     return hit and b.rec(c)["exit"] == 76 and b.rec(c)["outcome"] == "wired-guard" and b.state(a) == "running", (hit, b.state(a), b.rec(c)["exit"])
 
 
+def stands_still(box):
+    """Two that grow together: the younger is stopped with SIGSTOP, goes on when the older has ended, and ends well. The time it stood still is told."""
+    b = box()
+    fake = open(b.fake).read()
+    a = b.start("--class", "cpu", "--kind", "elder", "--need-mb", "7000", "--cores", "1", "--", *b.held("a"))
+    c = b.start("--class", "cpu", "--kind", "younger", "--need-mb", "4500", "--cores", "1", "--", *b.held("c"))
+    both = b.until(lambda: b.state(a) == b.state(c) == "running")
+    b.mem(fake.replace("avail_mb=15360", "avail_mb=6348") + ",use_elder=4000,use_younger=200")
+    still = b.until(lambda: b.rec(c).get("held_mem"))
+    stat = lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(b.rec(c)["pid"])], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()[:1]
+    stopped = b.until(lambda: stat() == "T") if still else False
+    first = b.rec(a).get("held_mem") == "" and b.state(a) == "running"
+    b.release("c")
+    b.release("a")
+    b.until(lambda: b.state(a) == "finished")
+    b.mem(fake)
+    end = b.until(lambda: b.state(c) == "finished")
+    return both and still and stopped and first and end and b.rec(c)["outcome"] == "ok" and b.rec(a)["outcome"] == "ok", (both, still, stopped, first, end, b.rec(c)["outcome"])
+
+
+def makes_room(box):
+    """Both have grown over what was known and no order is left: the younger ends, is queued once more under its own id, runs again and ends well."""
+    b = box()
+    fake = open(b.fake).read()
+    a = b.start("--class", "cpu", "--kind", "elder", "--need-mb", "5000", "--cores", "1", "--", *b.held("a"))
+    c = b.start("--class", "cpu", "--kind", "younger", "--need-mb", "5000", "--cores", "1", "--", *b.held("c"))
+    both = b.until(lambda: b.state(a) == b.state(c) == "running")
+    b.mem(fake.replace("avail_mb=15360", "avail_mb=2600") + ",use_elder=6000,use_younger=6000")
+    again = b.until(lambda: b.rec(c).get("again"))
+    b.mem(fake)
+    b.release("c")
+    b.release("a")
+    end = b.until(lambda: b.state(a) == b.state(c) == "finished")
+    log = "queued once more" in open(os.path.join(b.env["MPK_RUNKIT_HOME"], "jobs", c + ".log")).read()
+    return both and again and end and log and not b.rec(a).get("again") and b.rec(a)["outcome"] == b.rec(c)["outcome"] == "ok", (both, again, end, log, b.rec(c)["outcome"])
+
+
+def passes(box):
+    """A large job waits for the first one; a small one of unknown length that comes later starts at once, and with starve_s passed it does not."""
+    out = []
+    for starve in ("3600", "0"):
+        b = box(MPK_RUNKIT_SCHED_PASS_S="0", MPK_RUNKIT_SCHED_STARVE_S=starve)
+        a = b.start("--class", "cpu", "--kind", "first", "--need-mb", "9000", "--cores", "1", "--", *b.held("a"))
+        c = b.start("--class", "cpu", "--kind", "large", "--need-mb", "11800", "--cores", "1", "--", "true")
+        d = b.start("--class", "cpu", "--kind", "small", "--need-mb", "300", "--cores", "1", "--", *b.held("d"))
+        b.looked(c, d)
+        out.append((b.state(a), b.state(c), b.state(d)))
+    return out == [("running", "queued", "running"), ("running", "queued", "queued")], out
+
+
+def no_room_for_it(box):
+    """Other programs hold the memory and no job of ours is in the way: the job ends with its own code and says so; what can never fit is refused at once."""
+    b = box(MPK_RUNKIT_JOBS_NO_ROOM_S="1")
+    b.mem("memsize_mb=24576,wired_mb=3072,avail_mb=5000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=15000,ncpu=15")
+    a = b.start("--class", "cpu", "--kind", "big", "--need-mb", "9000", "--", "true")
+    mark = os.path.join(b.dir, "never")
+    never = b.start("--class", "cpu", "--kind", "huge", "--need-mb", "90000", "--after-mark", mark + ":done", "--", "true")
+    at_once = b.state(never) == "finished" and b.rec(never)["exit"] == 78
+    ended = b.until(lambda: b.state(a) == "finished")
+    return at_once and ended and (b.rec(a)["outcome"], b.rec(a)["exit"]) == ("no-room", 77), (at_once, b.rec(a)["outcome"], b.rec(a)["exit"])
+
+
+def gpu_void(box):
+    """The GPU restarted while two jobs ran: the one that used it ends VOID (79), the build beside it is only told."""
+    b = box(MPK_RUNKIT_GPULOG="1")
+    log = os.path.join(b.dir, "log.txt")
+    with open(log, "w") as f:
+        f.write("Timestamp               Ty Process[PID:TID]\n2026-12-26 22:00:00.000 Df kernel[0:1] GPURestartBegin\n")
+    b.env["MPK_RUNKIT_GPULOG_CMD"] = "sh -c 'cat %s' x" % log
+    a = b.start("--class", "gpu", "--kind", "draws", "--need-mb", "500", "--", "true")
+    c = b.start("--class", "cpu", "--kind", "builds", "--need-mb", "500", "--", "true")
+    b.until(lambda: b.state(a) == b.state(c) == "finished")
+    w = subprocess.run([b.rk, "wait", "--job", a], env=b.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    got = (b.rec(a)["outcome"], b.rec(a)["exit"], b.rec(c)["outcome"], b.rec(c).get("gpu_restarts"), w.returncode != 0, "VOID" in w.stdout)
+    return got == ("void", 79, "ok", 1, True, True), (got, w.stdout[-300:])
+
+
+def told(box):
+    """A kind that looks like a known one with a tag is named; a machine that is half free while jobs wait says why they wait."""
+    b = box(MPK_RUNKIT_JOBS_WAIT_MIN="0")
+    a = b.start("--class", "cpu", "--kind", "gate-tests", "--need-mb", "300", "--", "sh", "-c", "sleep 1")
+    b.until(lambda: b.state(a) == "finished")
+    c = b.start("--class", "cpu", "--kind", "gate-tests-v2-9f3a1c7", "--need-mb", "300", "--", *b.held("c"))
+    d = b.start("--class", "timing", "--drain-max", "0", "--kind", "bench", "--need-mb", "300", "--", "true")
+    b.looked(d)
+    log = open(os.path.join(b.env["MPK_RUNKIT_HOME"], "jobs", c + ".log")).read()
+    rep = b.text("jobs", "--report")
+    return "looks like `gate-tests`" in log and "half the machine is free" in rep and "1 wait" in rep and d in rep, (log[-300:], rep[-400:])
+
+
 def red_recorded(box):
     """Real jobs: how each ended is in the profile; two red ones make the declared need known, a timed out one does not."""
     b = box(MPK_RUNKIT_SCHED_RED_MIN_S="0")
@@ -747,8 +837,14 @@ LIVE = {
              ("the plain command: one answer line, the same in JSON, a fix in every refusal", easy,
               [(JB, 'return s + (". Fix: " + fix if fix else "")', "return s")]),
              ("a job inside a job does not wait for itself", nested, [(JB, "outer_job() if foreground", "None if foreground")])],
-    "guard": [("a job above its reservation raises it and its profile", exceeds, [(JB, 'self.meter.peak <= v["mem"]', "True")]),
+    "guard": [("a job above its reservation raises it and its profile", exceeds, [(JB, 'if m.peak > first:\n            self', 'if False:\n            self'), ("lib/runkit_book.py", "    if peak > first: ", "    if False: ")]),
               ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< gap_s for r in all_recs()", "< 0 for r in all_recs()")])],
+    "peaks": [("a small job passes a large one that waits, for a time", passes, [("lib/runkit_sched.py", "if small(q, w, st) and", "if False and")]),
+              ("the younger stands still while the older reaches its peak", stands_still, [(JB, "yields.memory = watch.hold", "pass")]),
+              ("ended to make room: queued once more, and it ends well", makes_room, [(JB, 'if verdict[0] == "no-room" and not job["again"]:', "if False:")]),
+              ("no room: ends with 77; never any room: refused when it is handed in", no_room_for_it, [(JB, "clock() - full_since >= no_room_s", "False")]),
+              ("a restart of the GPU voids the jobs that used it", gpu_void, [(JB, '("measured", "timing", "gpu") or used_gpu(job)', '("measured", "timing")')]),
+              ("a renamed kind and a half free machine are told", told, [(JB, "        if near:\n", "        if False:\n")])],
     "idle": [("GPU work and changing children are activity, sleeping is not", idle, [("lib/runkit_sched.py", "busy = other or wants_core", "busy = wants_core")]),
              ("runkit-lock: GPU work is progress for the stall rule", lock_idle,
               [("lib/runkit_lock.py", "    elif doing_more(hb, members - {root}, tab):", "    elif False:")])],

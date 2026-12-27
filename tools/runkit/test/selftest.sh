@@ -16,7 +16,7 @@ ok() { # ok NAME CONDITION-EXIT-STATUS
 }
 PART=${MPK_RUNKIT_SELFTEST_PART:-}     # set by the parallel run below: exactly this block
 want() { if [ -n "$PART" ]; then [ "$1" = "$PART" ]; else [ -z "$only" ] || [[ $1 == *$only* ]]; fi; }
-SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-idle"
+SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-peaks sched-idle"
 
 # ---------------------------------------------------------------- a full run: every block is a process of its own, several at a time
 # Each part has its own work directory and state. MPK_RUNKIT_SELFTEST_JOBS: how many at once (default: half the cores, 3 to 10).

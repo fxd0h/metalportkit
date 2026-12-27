@@ -766,7 +766,7 @@ def as_running(r, table):
     return dict(v, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
                 started=r.get("started_at") or r["admitted_at"], real=real, tree=tr,
                 worst=v.get("worst", v["mem"]), held=bool(r.get("held_mem")), may_hold=may_hold(r), quiet_s=max(0.0, t - u.get("busy_at", t)),
-                age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=curves_of(r["kind"]))
+                over=bool(r.get("over")), age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=curves_of(r["kind"]))
 
 
 def too_big(job):
@@ -818,7 +818,7 @@ def decision_state(st, note_base=True):
         write_json(bp, dict(wired=snap["wired"], gpu=snap["gpu_inuse"], foreign=foreign, at=now()))
     mach = sched.machine(snap)
     todo = [dict(sched.needs(r["class"], sched.profile(r["kind"], mach), snap["memsize"], snap["ncpu"], r.get("need_mb"),
-                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")), curves=curves_of(r["kind"]),
+                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")), curves=curves_of(r["kind"]), again=bool(r.get("again")),
                  id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"])
             for r in waiting]
     return todo, running, sched.world(snap, running, base, foreign)
@@ -1103,6 +1103,28 @@ def place_line(x):
         head, mins(x["for_s"]), after or "the machine", len(x["behind"]), ": " + ", ".join(x["behind"][:6]) if x["behind"] else "")
 
 
+def free_report(records, w, room_mb, t, wait_s):
+    """'' or the line for a machine that is half free while jobs wait. Pure. records: [(record, state)], w: sched.world(), room_mb: available now."""
+    waits = [r for r, s in records if s == "queued" and not r.get("mark_wait") and t - r["queued_at"] >= wait_s]
+    if not waits or room_mb * mem.MIB < w["memsize"] / 2.0:
+        return ""
+    why = {}
+    for r in waits:
+        k = re.sub(r"\d{8}-\d{6}-\w+", "a job", re.split(r"[:;(]", r.get("waiting") or "not known")[0]).strip()
+        why.setdefault(k, []).append(r["id"])
+    top = sorted(why.items(), key=lambda x: -len(x[1]))
+    return "half the machine is free (%d of %d MB) and %d wait, because: %s" % (
+        room_mb, w["memsize"] // mem.MIB, len(waits), "; ".join("%d x %s (%s)" % (len(v), k, v[0]) for k, v in top[:4]))
+
+
+def free_line():
+    recs = [(r, classify(r, reap=False)[0]) for r in all_recs()]
+    if not any(s == "queued" for _, s in recs):
+        return ""
+    snap = mem.snapshot(gpu=False)
+    return free_report(recs, snap, (snap["avail"] + snap.get("clean", 0)) // mem.MIB, now(), limits()[1])
+
+
 def current_report():
     """The report over the registry now. Reads only: a lost job is not recorded as lost here."""
     hold_s, wait_s = limits()[:2]
@@ -1378,7 +1400,13 @@ def _execute(job, foreground, pfx, adm, stop):
     never = None if outer or not job["fit"] else too_big(job)       # said now, not when its turn comes
     if never:
         say(pfx, "job %s refused: %s. Fix: %s" % (job["id"], never, never.fix))
+        job.set(ready=True, fix=never.fix)
         return finish(job, "refused", EX_REFUSED, str(never))
+    if job["fit"] and not outer and job["reserve"] is None:
+        near = sched.near_kind(sched.file_kind(job["kind"]), sched.known_kinds(sched.machine()))
+        if near:
+            say(pfx, "job %s: the kind `%s` is new and looks like `%s` with a tag or a number. A new name each time is a first run each time, "
+                "nothing is learnt from it. Fix: --kind %s" % (job["id"], job["kind"], near, near))
     full_since, no_room_s = None, float(conf("jobs", "no_room_s", 60.0))
     if outer:
         say(pfx, "inside job %s: runs within its reservation, without queueing%s" % (
@@ -2690,6 +2718,9 @@ def cmd_jobs(argv):
         hosts = parse_hosts(hosts)
         return EX_USAGE if hosts is None else runkit_hosts.report(hosts, as_json)
     if report:
+        half = "" if as_json else free_line()
+        if half:
+            print(half)
         for x in current_report():
             print(json.dumps(x, sort_keys=True) if as_json else report_line(x))
         for x in place_report():

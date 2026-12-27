@@ -10,7 +10,8 @@ order exists in which all jobs can end one after the other, each at its worst, w
   start   a job starts when the state with it is safe, also after everybody has grown by one more step, and when the curves laid
           side by side from now on fit: two peaks that come at different times do, two that come together do not
   going   before the next step would leave the safe states, the youngest stand still (SIGSTOP), until there is room again
-  ending  a job took more than anybody knew, and no order is left: all stand still, the youngest is ended and queued once more
+  ending  a job took more than anybody knew, and no order is left: all stand still, the youngest is ended and queued once more;
+          it starts again only when all fit side by side at their worst and none is over what was known of it
 The memory guard (runkit_mem.Danger) stays behind all this.
 
 A curve is the footprint of one run: {"step": seconds, "mb": [highest in each step]}, at most POINTS steps."""
@@ -138,6 +139,8 @@ def may_start(q, jobs, free, st):
     q = dict(q, started=float("inf"), real=0, age=0)
     go = [j["id"] for j in jobs if not j.get("held")] + [q["id"]]
     every = list(jobs) + [q]
+    if q.get("again"):                                  # ended once to make room: no bet a second time
+        return not any(j.get("over") for j in jobs) and sum(more(j) for j in every) <= free
     if not fits_after(every, go, free, int(st["hold_step_mb"]) * MIB):
         return False
     room = free + sum(j.get("real", 0) for j in jobs)

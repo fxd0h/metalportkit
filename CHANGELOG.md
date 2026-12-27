@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `runkit`: a job books what it may still ask for, not its highest peak ever for its whole run. Runs record a memory curve (`runkit_book.py`); the booking
+  follows the highest recorded run from this age on, also for a measured or forced need. A job starts when an order exists in which all can end at their known
+  peaks and the curves are not expected to meet; when peaks do meet the youngest stand still (SIGSTOP; not `timing`, `measured` or `--no-yield`), and when that does not
+  help the youngest is ended and queued once more. `[sched] hold = 0` turns that off. Cores are booked by their mean and at most `core_share_pct` (50) of them.
+- `runkit`: a kind whose `--need-mb` is named goes beside others in its first run; small jobs pass a large one that waits for up to `[sched] starve_s` (600). A kind
+  that looks like a known one with a tag or a number is told, and `runkit jobs --report` says why jobs wait while half the machine is free.
+- `runkit`: a job that can never fit is refused (78) when it is handed in. One that other programs leave no room for, for `[jobs] no_room_s` (60), ends with 77 (`no-room`).
+- `runkit`: every job that used the GPU while it restarted ends VOID (79), not only `timing` and `measured` ones.
 - A verdict on speed says what the series can see: `CANNOT TELL (sees 3.00 %, measured 1.20 %; 9 more pairs would see it in 8 of 10 series)`. The new rule
   (Student's t and all exchanges of the runs must agree) calls two equal programs faster or slower in at most 5 % of 10,000 made-up series for each of ten forms of
   noise; the bootstrap before it did so in 9 % with 3 runs a side and 35 % with 2. Two runs a side are no verdict any more, one gives figures only.

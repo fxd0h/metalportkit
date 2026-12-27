@@ -277,6 +277,30 @@ def kind_of(cmd):
     return " ".join(out)
 
 
+def stem(kind):
+    """A kind without what changes from one try to the next: numbers, hashes, a tag like v2 or try3."""
+    words = [w for w in re.split(r"[-_ .:/]+", kind) if not re.match(r"^(v|try|run|t|r|pr)?\d+$|^(?=.*\d)[0-9a-f]{6,}$", w)]
+    return "-".join(re.sub(r"\d+$", "", w) for w in words).lower()
+
+
+def near_kind(kind, known):
+    """The known kind that this new one seems to be, or None. A new name for each try is a first run each time: nothing is learnt."""
+    s = stem(kind)
+    return None if kind in known or not s else next((k for k in sorted(known, key=len) if stem(k) == s), None)
+
+
+def known_kinds(mach):
+    try:
+        names = os.listdir(os.path.dirname(profile_path("x", mach)))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n.endswith("." + mach + ".json"):
+            out.append(n[:-len("." + mach + ".json")][:-7])         # without the hash of profile_path
+    return out
+
+
 def machine(snap=None):
     ms = (snap or mem.snapshot(gpu=False))["memsize"] // MIB
     return "%s-%dMB-%dc" % (platform.machine(), ms, ncpu())
@@ -286,10 +310,14 @@ def ncpu():
     return mem._fake().get("ncpu") or os.cpu_count() or 1
 
 
+def file_kind(kind):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", kind)[:60]
+
+
 def profile_path(kind, mach):
     d = os.path.join(cfg.home(), "profiles")
     os.makedirs(d, exist_ok=True)
-    k = re.sub(r"[^A-Za-z0-9_.-]+", "_", kind)[:60]
+    k = file_kind(kind)
     return os.path.join(d, "%s-%s.%s.json" % (k, hashlib.sha1(kind.encode()).hexdigest()[:6], mach))
 
 

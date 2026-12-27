@@ -34,6 +34,7 @@ class Job(object):
         self.known, self.lock_of = known or peak, lock_of           # lock_of: a job that must have ended before this one goes on
         self.was = shape                # the shape of the recorded runs; this one may differ
         self.with_curves, self.started, self.ended, self.again = curves, None, None, 0
+        self.gave_up = False
         self.reset()
 
     def reset(self):
@@ -60,7 +61,7 @@ def play(B, jobs, room, until=100000.0, dt=1.0, start=None):
     """room: MB above the floor with no job running. -> dict(lowest: MB above the floor, held, ended, wrong)"""
     for j in jobs:
         j.curves = [recorded(B, j), recorded(B, j, 1.2)] if j.with_curves else []
-        j.first = B.margin(j.known * MIB, ST)
+        j.first = j.first0 = B.margin(j.known * MIB, ST)
     t, low, held, ended = 0.0, room, 0, 0
     while t < until and any(j.ended is None for j in jobs):
         run = [j for j in jobs if j.started is not None and j.ended is None]
@@ -77,7 +78,7 @@ def play(B, jobs, room, until=100000.0, dt=1.0, start=None):
             j.top = max(j.top, j.mem())
         free = room - sum(j.mem() for j in run)
         low = min(low, free)
-        view = lambda j: dict(id=j.id, started=j.started, real=int(j.mem() * MIB), age=j.age, curves=j.curves, held=j.held, may_hold=j.may_hold, quiet_s=j.quiet,
+        view = lambda j: dict(id=j.id, started=j.started, real=int(j.mem() * MIB), age=j.age, curves=j.curves, held=j.held, may_hold=j.may_hold, quiet_s=j.quiet, over=j.top * MIB > j.first0,
                               worst=B.worst_now(dict(first=j.first, basis="measured"), j.curves, int(j.mem() * MIB), int(j.top * MIB), j.age, 0, ST))
         vs = [view(j) for j in run]
         still, end = B.decide(vs, int(free * MIB), ST)
@@ -86,14 +87,17 @@ def play(B, jobs, room, until=100000.0, dt=1.0, start=None):
             held += j.held
         for j in run:
             if j.id == end:
+                if j.again:                          # a second time: it ends for good and its owner is told
+                    j.ended, j.gave_up = t, True
                 j.started, j.again, ended = None, j.again + 1, ended + 1
                 j.reset()
                 j.first = max(j.first, B.margin(int(j.top * MIB), ST))
         if end is None:
             vs = [dict(v, held=j.held) for v, j in zip(vs, run)]
             for j in sorted((j for j in jobs if j.started is None and j.at <= t and (t % 3 < dt or start)), key=lambda j: j.at):
-                q = dict(id=j.id, mem=j.first, worst=j.first, curves=j.curves)
+                q = dict(id=j.id, mem=j.first, worst=j.first, curves=j.curves, again=j.again)
                 if (start if start and not j.again else B.may_start)(q, vs, int(free * MIB), ST):
+                    free -= 1024 if start and not j.again else 0
                     j.started = t
                     vs.append(dict(q, started=t, real=0, age=0, held=False, may_hold=j.may_hold, quiet_s=0))
         t += dt
@@ -234,7 +238,7 @@ def mixes(n, first=0):
             room, js = mix(seed)
             r = play(B, js, room, start=ALWAYS if seed % 4 == 3 else None)      # every fourth: all start at once, against all advice
             held, ended = held + r["held"], ended + r["ended"]
-            if r["lowest"] < 0 or r["undone"] or max(j.again for j in js) > 1:
+            if r["lowest"] < 0 or r["undone"] or any(j.gave_up and j.peak <= j.known for j in js):      # only one that took more than known
                 bad.append((seed, r["lowest"], r["undone"], max(j.again for j in js)))
         f.note = "%d mixes: %d s held still, %d ended and started again" % (n, held, ended)
         return not bad, (len(bad), bad[:6], f.note)
