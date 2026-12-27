@@ -1627,6 +1627,7 @@ fi
 # ---------------------------------------------------------------- reading: fields of logs, GPU recordings, GPU profiles, pull requests, loose work
 if want reading; then suite "reading tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_reading.py"; fi
 if want gather; then suite "gather tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_gather.py"; fi
+if want book; then suite "what a running job books, who stands still" python3 "$ROOT/test/test_book.py"; fi
 if want decide; then suite "decision rule: 10,000 equal series for each noise" python3 "$ROOT/test/test_decide.py"; fi
 if want cancel; then suite "cancel tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_cancel.py"; fi
 

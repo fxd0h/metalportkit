@@ -68,7 +68,7 @@ class Sim(object):
                     gpu_limit=self.limit << 20, gpu_inuse=(gpu + f) << 20, ncpu=self.cpus)
         need = lambda j: self.M.needs(j.cls, dict(n=3, peak_mb=j.mb, peak_wired_mb=None, gpu=j.cls != "cpu", cores=j.cores,
                                                   seconds=j.secs) if j.known or j.kind in self.measured else None,
-                                      snap["memsize"], self.cpus, j.need, None, None, self.st)
+                                      snap["memsize"], self.cpus, j.need, None, j.cores if j.need and not j.known else None, self.st)
         view = lambda j, n: dict(n, id=j.id, kind=j.kind, cls=j.cls, prio=j.prio, queued_at=j.at)
         running = [dict(view(j, j.res), started=j.started, real=j.uses(t) << 20) for j in run]
         foreign_now = (5000 + f) << 20
@@ -258,15 +258,14 @@ def red_basis(M, *runs):
 
 
 def red_real_case(M):
-    """Three red runs, one of them just above the declared need: the job goes beside a first run that is large."""
+    """Three red runs, one of them just above the declared need: that one is what is booked."""
     p = red_prof(M, (2671, 1639, "red"), (1756, 1212, "red"), (2685, 1219, "red"))
     n = M.needs("gpu", p, 24 << 30, 15, 2650)
     other = dict(id="o", kind="other", basis="measured", mem=6 << 30, wired=1 << 30, cores=1.0, uses_gpu=False)
     w = dict(memsize=24 << 30, gpu_limit=18 << 30, ncpu=15, wired=3 << 30, gpu=0, avail=20 << 30)
     why = M.fits_beside(dict(n, id="j", kind="gate"), [other], w, M.settings())
     old = M.fits_beside(dict(M.needs("gpu", None, 24 << 30, 15, 3500), id="j", kind="gate"), [other], w, M.settings())
-    return n["basis"] == "declared, 3 red runs measured" and n["mem"] >> 20 == int(2685 * 1.1 + 128) and why == "" and \
-        old.startswith("first run of"), (n["basis"], n["mem"] >> 20, why, old)
+    return n["basis"] == "declared, 3 red runs measured" and n["mem"] >> 20 == int(2685 * 1.1 + 128) and why == old == "", (n["basis"], n["mem"] >> 20, why, old)
 
 
 def red_short(M):
@@ -295,7 +294,8 @@ def red_first(M):
     other = dict(id="o", kind="other", basis="measured", mem=6 << 30, wired=1 << 30, cores=1.0, uses_gpu=False)
     w = dict(memsize=24 << 30, gpu_limit=18 << 30, ncpu=15, wired=3 << 30, gpu=0, avail=20 << 30)
     why = M.fits_beside(dict(n, id="j", kind="gate"), [other], w, M.settings())
-    return a == b == "declared" and why.startswith("first run of"), (a, b, why)
+    g = M.fits_beside(dict(M.needs("gpu", None, 24 << 30, 15), id="j", kind="gate"), [other], w, M.settings())
+    return a == b == "declared" and why == "" and g.startswith("first run of"), (a, b, why, g)
 
 
 def kinds(M):
@@ -307,7 +307,8 @@ def kinds(M):
 NO_RES = ('wired=w["memsize"] - fw - w["wired"] - sum(j["wired"] for j in jobs)', 'wired=w["memsize"] - fw - w["wired"]')
 NO_RES_G = ('- w["gpu"] - sum(j["wired"] for j in jobs if j.get("uses_gpu"))', '- w["gpu"]')
 NO_RES_M = ('- fa - sum(max(j["mem"], j.get("real", 0)) for j in jobs)', '- fa')
-FREE_NOW = [NO_RES, NO_RES_G, NO_RES_M]              # judge by free memory at the start, as before
+NO_BANK = ('if not why and st["hold"] and not', "if False and not")
+FREE_NOW = [NO_RES, NO_RES_G, NO_RES_M, NO_BANK]              # judge by free memory at the start, as before
 DRAIN = 'if q.get("expect_s") is None or now + q["expect_s"] > p:'
 # ------------------------------------------------------------------ what the system can still give (file-backed pages)
 def vm_text(free, active, inactive, spec, wired, purgeable, backed, anon):
@@ -351,7 +352,48 @@ def linux_available(M):
     return fits == "" and not_fits.startswith("memory:"), (fits, not_fits)
 
 
+def many_small(M):
+    """The queue of 27 Dec: a guess and a large one wait for a long job; small ones came later and must not wait behind them for ever."""
+    s = Sim(M, [J("suite1", 9 * GB, 1500, cores=1), J("large1", 15600, 300, at=10), J("odd1", 500, 60, cls="cpu", cores=1, at=300, known=False, need=500)] +
+            [J("small%02d" % i, 400, 30, cls="cpu", cores=1, at=200 + 20 * i) for i in range(60)], limit=22 * GB, base_used=5 * GB)
+    s.run(1400)
+    began = [j.started - j.at for j in s.jobs[2:] if j.started is not None]
+    late = [j.id for j in s.jobs[2:] if j.started is not None and j.started > 10 + 600 and j.started + 30 * 1.2 + 2 > 1502 * 1.2]
+    odd, last = s.jobs[2], max(j.started for j in s.jobs[3:] if j.started is not None)
+    s.run(4000)
+    return odd.started is not None and odd.started <= 302 and max(began[:15]) <= 2 and all(j.ended for j in s.jobs) and not late, (odd.started, began[:3], last, late)
+
+
+def starve_limit(M):
+    """Small ones of unknown length pass a waiting large one for starve_s, not longer: else it would never start."""
+    s = Sim(M, [J("suite1", 9 * GB, 3000, cores=1), J("large1", 15600, 300, at=10)] +
+            [J("s%d-x" % i, 400, 200, cls="cpu", cores=1, at=100 + 50 * i, known=False, need=400) for i in range(40)], limit=22 * GB, base_used=5 * GB)
+    s.run(2500)
+    t = [j.started for j in s.jobs[2:] if j.started is not None]
+    return t and 500 < max(t) <= 10 + 600, max(t or [0])
+
+
+def mean_cores(M):
+    """A build that uses all cores for a tenth of its time and four on average books four; one that never uses less than all books a share."""
+    p = lambda **k: dict(n=3, peak_mb=1000, peak_wired_mb=0, gpu=False, seconds=100, **k)
+    a = M.needs("cpu", p(cores=14.0, cores_mean=4.0), 24 << 30, 15)
+    b = M.needs("cpu", p(cores=15.0, cores_mean=14.6), 24 << 30, 15)
+    s = Sim(M, [J("threads%d-x" % i, 500, 100, cls="cpu", cores=15) for i in range(2)]).run(5)
+    return a["cores"] == 4 and a["cores_all"] == 14 and b["cores"] == 7.5 and s.max_together == 2, (a["cores"], b["cores"], s.max_together)
+
+
+def refused_at_once(M):
+    st = M.settings()
+    v = lambda mb, **k: M.needs("auto", None, 24 << 30, 15, mb, st=st, **k)
+    big, ok_, guess = M.too_big(v(24000), 24 << 30, 16 << 30, st), M.too_big(v(9000), 24 << 30, 16 << 30, st), M.too_big(v(None), 24 << 30, 16 << 30, st)
+    return big is not None and big.never and "--need-mb" in big.fix and ok_ is None and guess is None, (big, ok_, guess)
+
+
 PLAN = [
+    ("small jobs pass a large one that waits", many_small, [("if small(q, w, st) and", "if False and")]),
+    ("small jobs pass a large one for a time, not for ever", starve_limit, [('now - o["queued_at"] < st["starve_s"]', "True")]),
+    ("cores are booked by their mean, and never more than a share", mean_cores, [('p.get("cores_mean") or ', ""), ('cores_n * st["core_share"]', "cores_n")]),
+    ("a job this machine can never hold is refused, a guess is not", refused_at_once, [("most = max(q[\"mem\"], q[\"wired\"])", "most = 0")]),
     ("clean file-backed pages count as available", clean_file_pages, [('snap["avail"] + snap.get("clean", 0)', 'snap["avail"]')]),
     ("anonymous and wired memory stay taken", anonymous_and_wired, [('snap["avail"] + snap.get("clean", 0)', 'snap["memsize"]')]),
     ("Linux: MemAvailable is what is left", linux_available, [('snap["avail"] + snap.get("clean", 0)', '0')]),
@@ -379,13 +421,13 @@ PLAN = [
     ("a job that other programs leave no room for holds nobody back", blocked_by_others,
      [("        if alone:\n", "        if False:\n")]),
     ("a guess shrinks to the room there is", guess_shrinks, [('if j["basis"] != "guess":', "if True:")]),
-    ("the wired guard stops one job at a time, the one above its reservation first", stop_one, [('-max(0, j.get("real", 0) - j["mem"])', "0")]),
+    ("the wired guard stops one job at a time, the one above its reservation first", stop_one, [('-max(0, j.get("real", 0) - j.get("first", j["mem"]))', "0")]),
     ("profile: highest run, failed runs never set it, null is not zero", profile_rules, [("    if p.get(\"n\"):\n        basis", "    if p:\n        basis")]),
     ("red runs make a declared need known", red_real_case, [("        if k:\n", "        if False:\n")]),
     ("a short red run beside long ones proves nothing", red_short, [('st["red_min_s"], longest / 2.0', '0, 0')]),
     ("a run over the declared need ends the proof", red_over, [("declared_mb * 1.1 for r in runs", "declared_mb * 9 for r in runs")]),
     ("a stopped run is no proof", red_killed, [('if r.get("end") == "red" and', "if")]),
-    ("a first run, or one red run, is as before", red_first, [("return n if n >= 2 else 0", "return n + 2")]),
+    ("a first run whose need is named goes beside others, one that is a guess does not", red_first, [('first = lambda x: x["basis"] == "guess"', 'first = lambda x: x["basis"] in ("guess", "declared")')]),
     ("kinds are named without paths", kinds, [('WRAPPERS = ("env", "nice",', 'WRAPPERS = ("env",')]),
 ]
 

@@ -61,6 +61,7 @@ class Yield(object):
     def __init__(self, specs, every_s=1.0):
         self.specs, self.every_s, self.next, self.got = list(specs or []), every_s, 0.0, ""
         self.since, self.total, self.held = None, 0.0, {}
+        self.memory = ""        # another reason to stand still, set from outside: older jobs reach their peaks (runkit_book)
 
     def who(self):
         """'' or which program runs. Looks at most once per every_s."""
@@ -71,9 +72,12 @@ class Yield(object):
             self.got = "%s runs (pid %d)" % (p[0][1], p[0][0]) if p else ""
         return self.got
 
+    def reason(self):
+        return self.got or self.memory
+
     def step(self, pid):
         """Beside the running job `pid`: -> 'held', 'on' (it goes on now) or ''. While held every look takes what is new below it."""
-        if self.who():
+        if self.who() or self.memory:
             self.stop(pid)
             if self.since is None:
                 self.since = time.monotonic()

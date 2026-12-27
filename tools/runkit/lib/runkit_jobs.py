@@ -37,6 +37,7 @@ import runkit_config as cfg  # noqa: E402
 import runkit_end
 import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_health as health  # noqa: E402
+import runkit_book as book  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
 import runkit_secrets as secrets  # noqa: E402
@@ -45,7 +46,7 @@ import runkit_sched as sched  # noqa: E402
 import runkit_yield
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
-EX_LOST, EX_IDLE, EX_BUSY, EX_REFUSED, EX_CAP = 70, 71, 75, 78, 124
+EX_LOST, EX_IDLE, EX_BUSY, EX_NOROOM, EX_REFUSED, EX_CAP = 70, 71, 75, 77, 78, 124
 CLASS_CAPS = {"build": 0, "check": 1800, "test": 3600, "heavy": 3600, "timing": 1800}   # seconds; 0 = no cap
 FINAL = ("finished", "lost")
 
@@ -232,7 +233,7 @@ def make_record(a):
         "after_jobs": a.get("after_jobs") or [], "after_ok": bool(a.get("after_ok")),
         "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") or a.get("after_jobs") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
-        "health": health_opts(a), "yield_to": yield_specs(a), "yielding": "", "yielded_s": 0,
+        "health": health_opts(a), "yield_to": yield_specs(a), "yielding": "", "yielded_s": 0, "no_hold": bool(a.get("no_yield")), "held_mem": "", "still_s": 0, "again": a.get("again") or "",
     }
 
 
@@ -551,7 +552,9 @@ class Admission(object):
             self._drop("gate")
             me = [sched.shrink_guess(q, w, st) for q in waiting if q["id"] == j["id"]][0]
             j.set(admitted_at=now(), gate=False, reserve=dict((k, me[k]) for k in (
-                "mem", "wired", "cores", "basis", "uses_gpu", "expect_s")))
+                "mem", "wired", "cores", "cores_all", "basis", "uses_gpu", "expect_s")), )
+            j.d["reserve"].update(first=me["mem"], first_wired=me["wired"], worst=me["mem"])
+            j.set(reserve=j.d["reserve"])
             return ""
         finally:
             os.close(fd)
@@ -756,12 +759,43 @@ def live_fit():
 
 def as_running(r, table):
     """The plan's view of an admitted job, with the memory its tree holds now."""
-    v = r["reserve"]
+    v, u, t = r["reserve"], r.get("use") or {}, now()
     tr = sched.tree(table, r["pid"]) if r.get("pid") else set()
     fk = mem._fake().get("use_" + re.sub(r"\W", "_", r["kind"]))
     real = sum(u["mem"] for u in (sched.usage(p) for p in tr) if u) if fk is None else fk * mem.MIB
     return dict(v, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
-                started=r.get("started_at") or r["admitted_at"], real=real, tree=tr)
+                started=r.get("started_at") or r["admitted_at"], real=real, tree=tr,
+                worst=v.get("worst", v["mem"]), held=bool(r.get("held_mem")), may_hold=may_hold(r), quiet_s=max(0.0, t - u.get("busy_at", t)),
+                age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=curves_of(r["kind"]))
+
+
+def too_big(job):
+    """Why this machine can never run this job, or None."""
+    snap = mem.snapshot()
+    st = sched.settings()
+    v = sched.needs(job["class"], sched.profile(job["kind"], sched.machine(snap)), snap["memsize"], sched.ncpu(), job["need_mb"],
+                    job["need_wired_mb"], job["need_cores"], st, job["force_need"])
+    return sched.too_big(v, snap["memsize"], snap["gpu_limit"], st)
+
+
+def may_hold(r):
+    """May this job stand still while an older one reaches its peak? Not one whose times count, and not one that said --no-yield."""
+    return r.get("class") not in ("timing", "measured") and not r.get("no_hold")
+
+
+_curves = {}
+
+
+def curves_of(kind):
+    """The recorded curves of a kind; the file is read again when it changed."""
+    p = sched.profile_path(kind, sched.machine())
+    try:
+        s = os.stat(p)
+    except OSError:
+        return []
+    if _curves.get(p, (None,))[0] != (s.st_mtime_ns, s.st_size):
+        _curves[p] = ((s.st_mtime_ns, s.st_size), book.curves(sched.profile(kind, sched.machine())))
+    return _curves[p][1]
 
 
 def decision_state(st, note_base=True):
@@ -784,7 +818,7 @@ def decision_state(st, note_base=True):
         write_json(bp, dict(wired=snap["wired"], gpu=snap["gpu_inuse"], foreign=foreign, at=now()))
     mach = sched.machine(snap)
     todo = [dict(sched.needs(r["class"], sched.profile(r["kind"], mach), snap["memsize"], snap["ncpu"], r.get("need_mb"),
-                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")),
+                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")), curves=curves_of(r["kind"]),
                  id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"])
             for r in waiting]
     return todo, running, sched.world(snap, running, base, foreign)
@@ -1254,14 +1288,20 @@ def gpu_restarts(job, outcome, exit_code, reason, ended):
     job.set(gpu_restarts=n, gpu_by=by)
     if n:
         what = "%s: the GPU restarted while this job ran, its GPU work may be lost or wrong" % gpurestart.words(n, by)
-        if job["class"] in ("measured", "timing") and conf("jobs", "gpu_void", True):
-            if outcome == "ok":
+        if conf("jobs", "gpu_void", True) and (job["class"] in ("measured", "timing", "gpu") or used_gpu(job)):
+            if outcome in ("ok", "failed", "red", "signal"):
+                reason = "" if outcome == "ok" else "it had ended with %s (exit %s)%s" % (outcome, exit_code, ": " + reason if reason else "")
                 outcome, exit_code = "void", gpurestart.EX_VOID
             reason = (reason + "; " if reason else "") + "VOID, " + what
             say("", "job %s VOID, %s" % (job["id"], what))
         else:
             say("", "job %s WARNING %s" % (job["id"], what))
     return outcome, exit_code, reason
+
+
+def used_gpu(job):
+    """Did this run, or a recorded one of its kind, use the GPU? The use is read every few seconds: a short one can be missed."""
+    return bool((job["use"] or {}).get("gpu") or (sched.profile(job["kind"], sched.machine()) or {}).get("gpu"))
 
 
 def finish(job, outcome, exit_code, reason="", rc=None, sig=None, state="finished"):
@@ -1335,6 +1375,11 @@ def _execute(job, foreground, pfx, adm, stop):
     if job["fit"]:
         poll = min(sched.settings()["poll"], float(conf("heavy", "poll", 10)))
     outer = outer_job() if foreground and job["fit"] else None
+    never = None if outer or not job["fit"] else too_big(job)       # said now, not when its turn comes
+    if never:
+        say(pfx, "job %s refused: %s. Fix: %s" % (job["id"], never, never.fix))
+        return finish(job, "refused", EX_REFUSED, str(never))
+    full_since, no_room_s = None, float(conf("jobs", "no_room_s", 60.0))
     if outer:
         say(pfx, "inside job %s: runs within its reservation, without queueing%s" % (
             outer["id"], "; it does NOT run alone, so its timings are not valid"
@@ -1362,6 +1407,11 @@ def _execute(job, foreground, pfx, adm, stop):
             return finish(job, "refused", EX_REFUSED, str(why))
         if not why:
             break
+        full_since = (full_since or clock()) if getattr(why, "alone", False) else None
+        if full_since and no_room_s and clock() - full_since >= no_room_s:
+            why = "for %d s other programs have left too little memory for it, with no job of ours in the way: %s" % (clock() - full_since, why)
+            say(pfx, "job %s ends without a start: %s. Fix: close one of them, or say less with --need-mb" % (job["id"], why))
+            return finish(job, "no-room", EX_NOROOM, why)
         if key(why) != key(last):
             say(pfx, "job %s waiting (%s) before: %s" % (job["id"], why, " ".join(job["cmd"])))
             last = why
@@ -1380,8 +1430,8 @@ def _execute(job, foreground, pfx, adm, stop):
     # MPK_RUNKIT_HEAVY_HELD: the heavy lock this job holds, so nested tools do not read their own lock as "another heavy job".
     env = dict(os.environ, MPK_RUNKIT_JOB_ID=job["id"], MPK_RUNKIT_HEAVY_HELD=lock_path())
     if job["reserve"]:      # what the job may use: a build passes it on as its number of parallel jobs
-        env.update(MPK_RUNKIT_CORES=str(max(1, int(round(job["reserve"]["cores"])))),
-                   MPK_RUNKIT_MEM_MB=str(job["reserve"]["mem"] // mem.MIB))
+        env.update(MPK_RUNKIT_CORES=str(max(1, int(round(job["reserve"].get("cores_all") or job["reserve"]["cores"])))),
+                   MPK_RUNKIT_MEM_MB=str(job["reserve"]["first"] // mem.MIB))
     light = lambda: mem.snapshot(gpu=False)
     wired0 = light()["wired"]
     kw = {}
@@ -1416,11 +1466,15 @@ def _execute(job, foreground, pfx, adm, stop):
         say(pfx, "cannot execute %s: %s" % (job["cmd"][0], e.strerror))
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
     try:
-        return supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig, yields, leash)
+        code = supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig, yields, leash)
+        if code is not None:
+            return code
     finally:
         if yields.since is not None:
             yields.go(p.pid)
         leash.done()
+    adm.release()                       # ended to make room: once more, from the start
+    return _execute(job, foreground, pfx, adm, stop)
 
 
 def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, keep, seen, out_sig, yields, leash):
@@ -1451,14 +1505,20 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
         beside.look(t)
         turn = yields.step(p.pid)
         if turn:
-            job.set(yielding=yields.got if turn == "held" else "", yielded_s=round(yields.total))
-            say(pfx, "job %s %s" % (job["id"], "held still while %s" % yields.got if turn == "held" else "goes on after %d s" % yields.total))
+            job.set(yielding=yields.reason() if turn == "held" else "", yielded_s=round(yields.total))
+            say(pfx, "job %s %s" % (job["id"], "held still while %s" % yields.reason() if turn == "held" else "goes on after %d s" % yields.total))
             if turn == "on":                    # the time it stood still is not its own: neither for the cap nor for the idle watch
                 idle, nxt = sched.Idle(idle_poll, t), t + idle_poll
                 if cap:
                     leash.hold(p.pid, pgid, time.monotonic() + cap + yields.total - (t - t_run), bool(job["fit"]))
+        watch.meter.still = yields.seconds()
         low = watch.step(t)
+        yields.memory = watch.hold
         looked(job)
+        if watch.end_me and not low:
+            verdict = ("no-room", EX_NOROOM, watch.end_me)
+            grace = min(grace, 2.0)
+            break
         if low:
             verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
             grace = min(grace, 2.0)
@@ -1512,6 +1572,14 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
             yields.go(p.pid)
         kill_group(pgid, p, grace)
         watch.end("cut")
+        if verdict[0] == "no-room" and not job["again"]:
+            say(pfx, "job %s %s; it is queued once more and starts from its beginning" % (job["id"], verdict[2]))
+            for f in (outf, keep):
+                if f:
+                    f.close() if f is outf else f.end(1.0)
+            job.set(again=verdict[2], state="queued", ready=False, admitted_at=None, reserve=None, started_at=None, pid=None, pid_start=None, pgid=None,
+                    gave_back=None, over=None, use=None, held_mem="", still_s=0, yielding="")
+            return None
         watch.judge(verdict[2])
         say(pfx, verdict[2])
         if outf:
@@ -1669,6 +1737,7 @@ class Watch(object):
         self.danger = mem.Danger(self.st)
         self.next_sample = self.next_guard = 0.0
         self.low, self.low_since, self.told, self.named = 0, None, False, False
+        self.hold = self.end_me = ""
         self.mach = sched.machine()
         self.flat, self.flat_at, self.settings = 0, time.time(), sched.settings()
         self.count, self.next_count, self.health = health.Counter(pid), 0.0, None
@@ -1702,11 +1771,10 @@ class Watch(object):
                 m = self.meter
                 with self.job.mu:        # written with the next heartbeat
                     self.job.d["use"] = dict(mem=m.now_mem, peak=m.peak, cores=round(m.cores[-1], 2) if m.cores else None,
-                                             gpu=m.gpu > 0)
+                                             gpu=m.gpu > 0, busy_at=round(m.busy_at, 1))
                 if m.n == 1:
                     self.job.beat()
-                self.over()
-                self.give_back(t)
+                self.book(snap, t)
                 self.name_hoarder(t)
             if self.job["fit"]:
                 return self.guard(snap, t)
@@ -1718,7 +1786,7 @@ class Watch(object):
         v, m = self.job["reserve"], self.meter
         if self.named or not self.job["fit"] or not v or t - m.t0 < float(conf("jobs", "name_unused_s", 60.0)):
             return
-        if v["mem"] < 2 * m.peak or v["mem"] - m.peak < 2048 * mem.MIB:
+        if v["mem"] < 2 * m.peak or v["mem"] - m.peak < 2048 * mem.MIB:      # what it gave back holds nobody
             return
         waiting = sum(1 for r in all_recs() if r.get("state") == "queued")
         if not waiting:
@@ -1727,40 +1795,50 @@ class Watch(object):
         say(self.pfx, "job %s booked %d MB and has used at most %d MB after %.0f s, while %d job(s) wait: say less for it (--need-mb %d), "
             "or its `%s` profile is wrong" % (self.job["id"], v["mem"] // mem.MIB, m.peak // mem.MIB, t - m.t0, waiting, m.peak * 1.3 // mem.MIB, self.job["kind"]))
 
-    def over(self):
-        v = self.job["reserve"]
-        if not self.job["fit"] or not v or self.meter.peak <= v["mem"]:
+    def book(self, snap, t):
+        """What this job may still ask for, read again at every sample, and whether it must stand still (runkit_book)."""
+        v, m, st = self.job["reserve"], self.meter, self.settings
+        if not self.job["fit"] or not v:
             return
-        back = self.job["gave_back"]
-        if back and not back.get("retaken") and self.meter.peak <= back["from"]:      # it had asked for this much: no breach
-            self.job.set(reserve=dict(v, mem=back["from"], wired=back["wired"]), gave_back=dict(back, retaken=now()))
-            say(self.pfx, "job %s grew to %d MB: it holds its first reservation of %d MB again" % (
-                self.job["id"], self.meter.peak // mem.MIB, back["from"] // mem.MIB))
-            return
-        had, now_b = v["mem"], int(self.meter.peak * 1.1)
-        self.job.set(reserve=dict(v, mem=now_b, wired=max(v["wired"], now_b if v["uses_gpu"] else 0)),
-                     over={"reserved": self.job["over"]["reserved"] if self.job["over"] else had, "peak": self.meter.peak})
-        if not self.told:
-            self.told = True
-            say(self.pfx, "job %s uses %d MB, more than the %d MB reserved for `%s`: reservation raised, profile updated" % (
-                self.job["id"], self.meter.peak // mem.MIB, had // mem.MIB, self.job["kind"]))
-        sched.record(self.job["kind"], self.mach, self.meter.run_record(self.job["id"], False, False))
-
-    def give_back(self, t):
-        """A declared or guessed reservation much larger than the use keeps other jobs waiting beside free memory. After
-        [sched] give_back_s (180; 0 = off), with the peak flat for the last minute, the rest is given back. A guess, which nobody
-        asked for, goes back after give_back_guess_s (45) when another job waits. The guard stays."""
-        m, wait_s = self.meter, give_back_after(self.job["reserve"], lambda: any(r.get("state") == "queued" for r in all_recs()))
         if m.peak > self.flat * 1.05:
             self.flat, self.flat_at = m.peak, t
-        if not wait_s or not self.job["fit"] or self.job["gave_back"] or self.job["over"] or t - m.t0 < wait_s or t - self.flat_at < min(60.0, wait_s / 3):
-            return
-        v = self.job["reserve"]
-        new = sched.spare(v, m.peak, self.settings, (sched.profile(self.job["kind"], self.mach) or {}).get("peak_mb"))
-        if new:
-            self.job.set(reserve=new, gave_back={"from": v["mem"], "wired": v["wired"], "to": new["mem"], "at": now()})
+        first = v.get("first", v["mem"])
+        v = dict(v, first=first)
+        if m.peak > first:
+            self.job.set(over={"reserved": self.job["over"]["reserved"] if self.job["over"] else first, "peak": m.peak})
+            if not self.told:
+                self.told = True
+                say(self.pfx, "job %s uses %d MB, more than the %d MB reserved for `%s`: reservation raised, profile updated" % (
+                    self.job["id"], m.peak // mem.MIB, first // mem.MIB, self.job["kind"]))
+                sched.record(self.job["kind"], self.mach, m.run_record(self.job["id"], False, False))
+        wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in all_recs()))
+        worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s)
+        wired = min(v.get("first_wired", v["wired"]), worst) if worst <= first else max(v["wired"], worst if v["uses_gpu"] else 0)
+        new = dict(v, mem=worst, worst=worst, wired=wired)
+        if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"]:
+            self.job.set(reserve=new)
+        if first - worst >= max(256 * mem.MIB, first // 10) and not self.job["gave_back"]:
+            self.job.set(gave_back={"from": first, "wired": v.get("first_wired", v["wired"]), "to": worst, "at": now()})
             say(self.pfx, "job %s reserved %d MB and used at most %d MB: %d MB given back" % (
-                self.job["id"], v["mem"] // mem.MIB, m.peak // mem.MIB, (v["mem"] - new["mem"]) // mem.MIB))
+                self.job["id"], first // mem.MIB, m.peak // mem.MIB, (first - worst) // mem.MIB))
+        self.stand(snap, t)
+
+    def stand(self, snap, t):
+        """Sets self.hold (why this job stands still, "" = it goes on) and self.end_me (why it ends to make room)."""
+        self.hold = ""
+        holding = live_fit()[1] if self.settings["hold"] else []
+        if len(holding) > 1:
+            table = sched.procs()
+            jobs = [as_running(r, table) for r in holding]
+            free = snap["avail"] + snap.get("clean", 0) - mem.floor_bytes(snap["memsize"], self.st["rt_gb"], self.st["rt_pct"])
+            still, end = book.decide(jobs, free, self.settings)
+            me = self.job["id"]
+            if me in still:
+                self.hold = "the peaks of older jobs pass (%s)" % ", ".join(j["id"] for j in jobs if j["id"] not in still) if len(still) < len(jobs) else "memory comes back"
+            if end == me and me in still and not any(r.get("outcome") == "no-room" and now() - (r.get("finished_at") or 0) < 3 for r in all_recs()):
+                self.end_me = "ended to make room: together the running jobs want more than there is and standing still does not help (%d MB above the floor)" % (free // mem.MIB)
+        if bool(self.hold) != bool(self.job["held_mem"]) or self.meter.still:
+            self.job.set(held_mem=self.hold, still_s=round(self.meter.still, 1))
 
     def guard(self, snap, t):
         """Several jobs see the same low memory. One stops at a time, in sched.stop_order(); the next one only when the
@@ -2457,13 +2535,8 @@ def share_text(r):
 
 
 def unused_text(r, v, u):
-    back = r.get("gave_back")
-    if back:
-        return "; %s" % ("took its first reservation back" if back.get("retaken") else "gave back %sMB at %s" % (mb(back["from"] - back["to"]), sched.at(back["at"])))
-    age, wait_s = now() - (r.get("started_at") or now()), give_back_after(v, lambda: any(x.get("state") == "queued" for x in all_recs()))
-    new = sched.spare(v, u.get("peak"), sched.settings()) if age > min(20.0, wait_s or 20.0) else None
-    return "" if not new else "; HOLDS %sMB IT HAS NOT USED (%s)" % (
-        mb(v["mem"] - new["mem"]), "[sched] give_back_s = 0: never given back" if not wait_s else "given back from %s on" % sched.at(r["started_at"] + wait_s))
+    first = v.get("first", v["mem"])
+    return "; gave back %sMB of the %sMB it was admitted with" % (mb(first - v["mem"]), mb(first)) if first - v["mem"] >= 256 * mem.MIB else ""
 
 
 def room_line():
