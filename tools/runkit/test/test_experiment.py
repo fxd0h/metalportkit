@@ -1117,7 +1117,7 @@ print('walk sent=%d answered=%d of=%d' % (n, n, n))
     def given(self, name, n, stop, dt=0.05, **over):
         d = os.path.join(TEST, "orders-" + name)
         sender = write(os.path.join(d, "sender.py"), self.SENDER)
-        write(os.path.join(d, "orders.txt"), "size 1\n")
+        write(os.path.join(d, "orders.txt"), "# a list\n" + "size 1\n" * over.pop("lines", n))
         adapter(d, decision={"min_n": 1}, orders=dict({"argv": [sys.executable, sender, "{file}", str(n), str(stop), str(dt)], "file": "orders.txt"}, **over))
         arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
         return experiment(d, extra=["--mode", "abab", "--repeats", "1"])
@@ -1135,6 +1135,16 @@ print('walk sent=%d answered=%d of=%d' % (n, n, n))
         self.assertLess(time.time() - t0, 60, r.stdout)
         self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
         self.assertIn("sent=3 answered=2 of=400, exit 2: 3\tsize\tno answer", v["runs"][0]["reasons"][0])
+
+    def test_a_sender_that_read_another_list(self):
+        r, v = self.given("other", 3, 0, lines=40)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
+        self.assertIn("the list has 40 orders and the sender speaks of 3", v["runs"][0]["reasons"][0])
+
+    def test_orders_for_an_arm_that_does_not_exist(self):
+        r, v = self.given("nobody", 3, 0, arms=["cnad"])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cnad", r.stdout + r.stderr)
 
     def test_a_sender_that_prints_its_usage_gave_nothing(self):
         r, v = self.given("usage", 1, -1)

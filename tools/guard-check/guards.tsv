@@ -1,0 +1,125 @@
+# mpk.guards 1 owed 15
+guard	promise	kind	proof	note
+runkit-guard.time	A command that runs too long is ended, with everything below it	live	tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_in_a_session_of_its_own + tools/runkit/test/test_attacks.py::test_time_limit_holds_when_the_clock_goes_back	a daemon that left the tree before the limit is not found
+runkit-guard.idle	A command that hangs is ended	live	tools/runkit/test/selftest.sh::guard aborts an idle job with 97	by default the GPU's use by other programs counts as activity (--gpu-busy 0 turns that off)
+runkit-guard.end	A command never outlives its guard	live	tools/runkit/test/test_attacks.py::test_a_killed_guard_leaves_no_command_unwatched + tools/runkit/test/test_attacks.py::test_a_terminated_guard_ends_its_command + tools/runkit/test/test_attacks.py::test_a_leash_whose_shell_is_dead + tools/runkit/test/test_attacks.py::test_a_signal_that_comes_with_the_start	guard and leash both killed with SIGKILL: nobody is left
+runkit-guard.free	A command is ended when free memory or swap passes its limit	live	tools/runkit/test/test_attacks.py::test_a_memory_limit_that_cannot_be_read_is_refused + tools/runkit/test/test_attacks.py::test_swap_told_in_another_unit + tools/runkit/test/selftest.sh::guard aborts when free memory stays below the limit	the readers are real programs with planted answers; full memory by hand: runkit-guard.wired
+runkit-guard.wired	A command is ended before memory that cannot be paged out, or dirty memory, brings the machine down	real	2026-12-26 24-GB-Mac 22 GB of dirty memory: stopped at 12.75 GB held (76); a reader of 23.6 GB of files was not stopped	decision and stop also in CI on made-up figures. Wired memory itself was never filled by hand
+runkit.memwatch	The biggest process of ours is stopped at the memory floor however it was started, never a foreign one	unit	tools/runkit/test/test_memwatch.py::test_stops_ours_biggest_first_and_never_the_foreign_one + tools/runkit/test/test_memwatch.py::test_many_small_ones_are_stopped_as_one_big_one_is + tools/runkit/test/test_memwatch.py::test_it_stops_also_when_nothing_can_be_written + tools/runkit/test/test_memwatch.py::test_a_job_that_ignores_sigterm_is_killed_after_the_grace	real processes are stopped, the figures of the machine are made up. Owed: the watcher itself on a machine with full memory
+runkit-memfit	A job whose memory does not fit is not started	unit	tools/runkit/test/selftest.sh::memfit: says REFUSE	owed: a real job on a machine whose memory is taken
+runkit.cap	A job is ended at its time cap, with everything below it, also when its supervisor was killed	live	tools/runkit/test/test_attacks.py::test_cap_ends_a_child_in_a_session_of_its_own_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_cap_holds_when_the_clock_goes_back + tools/runkit/test/test_attacks.py::test_the_cap_holds_after_the_supervisor_was_killed	
+runkit.floor	A job admitted by memory is ended at the memory floor, also when its supervisor was killed	unit	tools/runkit/test/test_attacks.py::test_the_memory_floor_holds_after_the_supervisor_was_killed	a real job is ended, the figures are made up. Owed: full memory by hand. A job with an exclusive class has no memory floor of its own
+runkit.lost	A job whose supervisor died is never silent	live	tools/runkit/test/selftest.sh::running job whose supervisor died is LOST and its orphan is named	
+runkit.cases	A test step that ran nothing is red	live	tools/runkit/test/test_cancel.py::test_zero_cases_is_red	
+runkit.after	A step does not start when the one before it failed	live	tools/runkit/test/test_cancel.py::test_after_ok_refuses_when_the_step_before_failed	
+runkit.outside	A program of somebody else sees no repository and no name of ours	live	tools/runkit/test/test_reading.py::test_a_program_of_somebody_else_sees_nothing_of_ours	
+runkit.health	A run whose log shows a red line is ended or red	live	tools/runkit/test/test_guards.py::test_red_while_it_runs + tools/runkit/test/test_guards.py::test_missing_line	
+runkit-heavy	Two heavy jobs never run at once, and none beside a measured run	live	tools/runkit/test/selftest.sh::heavy waits behind a busy measured run, gives up with 75 + tools/runkit/test/selftest.sh::heavy timeout exit code	
+runkit-heavy-wait	A measured run waits for the heavy job that is still going	live	tools/runkit/test/selftest.sh::heavy-wait gives up with 75 while a job holds the lock + tools/runkit/test/selftest.sh::home: heavy-wait sees a lock in the old home	
+runkit-lock.hold	A stuck holder of a lock is ended, a busy one is left alone	live	tools/runkit/test/test_lock.sh::stuck holder: exit 124 + tools/runkit/test/test_lock.sh::max-hold kills a busy holder + tools/runkit/test/test_lock.sh::watchdog killed the orphan + tools/runkit/test/test_attacks.py::test_a_lock_whose_longest_hold_is_over_when_the_clock_goes_back	
+runkit-lock.timeout	A command is ended at its limit, and never runs without one	live	tools/runkit/test/test_attacks.py::test_a_child_in_a_session_of_its_own_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_a_killed_timeout_leaves_no_command_without_a_limit	
+runkit-stall-watch	A job whose output stands still is ended	live	tools/runkit/test/test_attacks.py::test_a_silent_job_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_a_file_dated_in_the_future_is_no_sign_of_life	a job that never wrote a file is not looked at
+runkit-remote-guard	Nothing is deleted on a network mount	live	tools/runkit/test/test_attacks.py::test_a_local_folder_that_holds_a_share + tools/runkit/test/test_attacks.py::test_a_share_mounted_through_ssh + tools/runkit/test/test_attacks.py::test_the_path_as_the_value_of_an_option + tools/runkit/test/test_attacks.py::test_the_share_in_other_letters + tools/runkit/test/test_attacks.py::test_the_share_inside_a_command_of_a_shell + tools/runkit/test/test_attacks.py::test_the_word_that_allows_belongs_to_the_guard_and_not_to_the_command	real folders, a written mount table. A path built from a variable or a wildcard is not seen
+runkit-timing	A measured run has the machine for itself	live	tools/runkit/test/test_attacks.py::test_a_run_whose_holder_was_killed_still_holds_the_machine + tools/runkit/test/test_attacks.py::test_many_that_find_a_dead_holder_never_run_at_once	
+runkit-hush	Nothing stays held when the holder is killed	live	tools/runkit/test/test_hush.py::test_a_killed_holder_leaves_nothing_held	
+runkit-app	A second copy of the application is not started	live	tools/runkit/test/test_experiment.py::test_runner_refuses_beside_a_running_app	
+runkit-ssh	An ssh that hangs is ended	unit	tools/runkit/test/selftest.sh::help: $t --help prints its text	owed: a host that takes the connection and never answers; the limit itself is runkit-lock.timeout
+runkit-sharedbuild	Two builds never share a state at once	unit	tools/runkit/test/selftest.sh::runkit-$t --selftest	its own selftest runs in CI; owed: a build killed while it holds the lock
+runkit-thermal	A run on a hot machine waits or is refused	unit	tools/runkit/test/selftest.sh::runkit-$t --selftest	owed: a machine that is really hot
+runkit-fresh-gate	A run with an old binary, a stale or cold cache, or an unknown variable is refused	live	tools/runkit/test/selftest.sh::gate: unknown variable inside a config file is refused + tools/runkit/test/selftest.sh::gate: missing switch ledger is refused + tools/runkit/test/selftest.sh::gate: a gate run that checks nothing is refused + tools/runkit/test/test_guards.py::test_changed_source	
+runkit-contention	A measurement beside other work is not clean	live	tools/runkit/test/selftest.sh::contention: a spike shorter than --sustain is ignored	owed besides: work on the GPU by another program (no GPU in CI)
+runkit-budget-gate	Frames over the budget, or figures that are none, never pass	live	tools/runkit/test/test_attacks.py::test_budget	
+runkit-speed-gate	A slower stage, or figures that are none, never pass	live	tools/runkit/test/test_attacks.py::test_speed	a stage that is gone is listed and passes, by design
+runkit-compare	An output that changed, lacks parts or is empty is never called the same	live	tools/runkit/test/test_attacks.py::test_compare	
+runkit-kernel	No stage of a rewrite opens without the proof of the one before	live	tools/runkit/test/test_kernel.py::test_refusals + tools/runkit/test/test_kernel.py::test_a_changed_log_undoes_the_stage + tools/runkit/test/test_kernel.py::test_changed_after_the_hand_in	
+runkit-switches	Settings that must not go together, or never act, are told	live	tools/runkit/test/selftest.sh::switches: equality conflict found + tools/runkit/test/test_experiment.py::test_old_logs_are_asked_which_switches_never_acted	
+runkit-prs	Only the tested commit is merged, and only when it is green	unit	tools/runkit/test/test_reading.py::test_merge_takes_only_the_tested_commit_when_it_is_green	the service is a script with recorded answers; owed: a real request that is red
+runkit-pending	A queued job whose result never came is told	live	tools/runkit/test/selftest.sh::pending check exits 1 when something is LOST	
+runkit-gpucap	A capture that is not whole is refused	unit	tools/runkit/test/selftest.sh::test_gpucap.sh	the debugger is a script with recorded answers; owed: a cut capture of a real program (no GPU in CI)
+runkit-parity	Two runs under unlike settings are told apart	live	tools/runkit/test/test_lessons.py::test_parity	
+runkit-windows	A window that does not cover the run is told	live	tools/runkit/test/test_lessons.py::test_windows	
+runkit-stackcheck	A stack too small for its thread is told	live	tools/runkit/test/test_lessons.py::test_stack	
+runkit-trigger	A trigger that never fired is told	live	tools/runkit/test/test_lessons.py::test_trigger	
+runkit-verdict	A verdict without its proof is told	live	tools/runkit/test/test_lessons.py::test_verdict	
+runkit-fingerprint	A fingerprint that no longer fits is told	live	tools/runkit/test/test_lessons.py::test_fingerprint	
+runkit-gpusane	A GPU that gives wrong answers is told	unit	tools/runkit/test/test_lessons.py::test_gpusane	owed: a GPU after a restart
+runkit-difftrace	The first place where two runs part is named	live	tools/runkit/test/selftest.sh::test_difftrace.sh	
+runkit-cache	A cache that is not there is never named as ready	live	tools/runkit/test/selftest.sh::cache: a failing key_cmd is an error, not zero keys	
+runkit-waitfor	A wait ends as failed at a line that says so, and never waits past its limit	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	a line of an earlier run in the same file is believed: give each run a file of its own
+runkit-loose	Finished work that is in no build is named	live	tools/runkit/test/test_reading.py::test_what_is_in_no_build	
+runkit-hazards	A read before its write landed is reported	unit	tools/runkit/test/test_probejack_hazards.py::test_every_class_positive_and_negative	traces are written by hand; owed: a planted hazard on a real GPU
+runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/selftest.sh::runkit-$t --selftest	owed: a real recording whose clock is missing
+runkit-ab-read	-	-		reads the verdicts of finished series
+runkit-cost-drift	-	-		shows how a cost moved over runs
+runkit-critpath	-	-		explains a recorded frame
+runkit-gpubusy	-	-		reads a recording of the GPU
+runkit-liftgaps	-	-		lists gaps of a translation
+runkit-machine	-	-		records the machine, judges nothing
+runkit-experiment:alike	A run in another state of the machine does not count	live	tools/runkit/test/test_experiment.py::test_a_run_in_another_state_of_the_machine_does_not_count	
+runkit-experiment:app	No run starts beside a copy that is still running	live	tools/runkit/test/test_experiment.py::test_runner_refuses_beside_a_running_app	
+runkit-experiment:criteria_may	Criteria of one experiment are frozen and stay inside what the adapter allows	live	tools/runkit/test/test_experiment.py::test_frozen_and_judged_again_with_others	
+runkit-experiment:disk	No run without the room it needs on the disk	live	tools/runkit/test/test_experiment.py::test_disk_budget	
+runkit-experiment:gpu_alone	No run beside another program on the GPU	unit	tools/runkit/test/test_experiment.py::test_no_run_beside_another_program_on_the_gpu	the list of GPU programs is planted (no GPU in CI); owed: another program on a real GPU
+runkit-experiment:gpu_errors	A run with a GPU error does not count	live	tools/runkit/test/test_experiment.py::test_dropped_runs_are_reported	
+runkit-experiment:held_back	A run on a machine that was held back does not count	unit	tools/runkit/test/test_experiment.py::test_half_power_is_void_with_the_supplies	the power figures are recorded ones; owed: a machine on a weak supply
+runkit-experiment:labels	Runs of unlike scenes are not compared	live	tools/runkit/test/test_experiment.py::test_cross_label_refused	
+runkit-experiment:lock	Two series never run at once	live	tools/runkit/test/test_experiment.py::test_lock_busy	
+runkit-experiment:orders	A run whose orders were not all answered ends there and does not count	live	tools/runkit/test/test_experiment.py::test_the_first_missing_answer_ends_the_run + tools/runkit/test/test_experiment.py::test_a_sender_that_read_another_list + tools/runkit/test/test_experiment.py::test_orders_for_an_arm_that_does_not_exist + tools/runkit/test/test_experiment.py::test_a_sender_that_prints_its_usage_gave_nothing	
+runkit-experiment:picture	A run with a broken picture does not count	live	tools/runkit/test/test_experiment.py::test_a_run_with_a_broken_picture_does_not_count	
+runkit-experiment:prebake	A cache that could not be prepared starts no run	live	tools/runkit/test/test_experiment.py::test_prebake_failure_is_void	
+runkit-experiment:preflight	An arm that a check refuses is not started	live	tools/runkit/test/test_experiment.py::test_one_bad_arm_is_left_out_and_the_others_go_on	
+runkit-experiment:proofs	A condition without its good and bad log judges nothing	live	tools/runkit/test/test_experiment.py::test_without_proof_nothing_starts	
+runkit-experiment:put_back	Settings that were not put back end the series	live	tools/runkit/test/test_experiment.py::test_settings_not_put_back_end_it	
+runkit-experiment:quiet	A machine that is not quiet gets no run	live	tools/runkit/test/test_experiment.py::test_quiet_gate	
+runkit-experiment:require	A run that lacks a wanted line, or shows a forbidden one, does not count	live	tools/runkit/test/test_experiment.py::test_a_broken_absent_condition_ends_the_run	
+runkit-experiment:screen	A run with a locked session or a dark screen does not count	unit	tools/runkit/test/test_experiment.py::test_a_change_between_the_looks_is_kept	the state of the screen is planted; owed: a locked session
+runkit-experiment:stop	A program that does not stop voids its run	live	tools/runkit/test/test_experiment.py::test_stop_command_timeout_voids_the_run_and_the_series_continues	
+runkit-experiment:stop_after_void	Two runs void for one reason end the series	live	tools/runkit/test/test_experiment.py::test_two_runs_void_for_one_reason_end_it	
+runkit-experiment:work	Arms that did different work are not compared	live	tools/runkit/test/test_experiment.py::test_arms_that_did_different_work_are_refused	
+runkit-experiment:inrun	Blocks judged before the change settled are void	live	tools/runkit/test/test_experiment.py::test_a_short_settle_is_refused_and_a_long_one_passes	
+runkit-experiment:machine	A run beside busy programs does not count	live	tools/runkit/test/test_experiment.py::test_a_run_beside_busy_programs_does_not_count	
+runkit-experiment:world_timeout_s	A program that never shows its world ends the run	live	tools/runkit/test/test_experiment.py::test_a_program_that_ends_at_the_start_shows_its_last_words	
+runkit-experiment:recordings	A run whose recording is too thin does not count	unit	tools/runkit/test/test_recordings.py::test_exit_code_is_the_answer	owed: a recorder killed in the middle of a run
+runkit-experiment.engine	A stopped engine leaves no program behind	live	tools/runkit/test/test_experiment.py::test_a_stopped_engine_stops_its_program + tools/runkit/test/test_experiment.py::test_stop_after_a_killed_engine	
+runkit-experiment:context	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:env_mode	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:log	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:samples	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:strip_ansi	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:metric	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:window	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:samples_grace_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:effect_deadline_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:fingerprint	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:poll_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:max_run_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:stop_grace_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:stop_cmd_timeout_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:stop_escalate_wait_s	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:min_coverage	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:decision	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:control	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:extends	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:app_run_dir_regex	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:binary_names	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:registry_source	-	-		a setting of the other keys: refuses nothing by itself
+runkit-experiment:registry_hint	-	-		a setting of the other keys: refuses nothing by itself
+labfarm.ci	A commit is logged as built only when it was built	live	tools/labfarm/test/selftest.sh::ci: nothing is built after a refused checkout	
+labfarm.rotate	Protected artefacts are never moved out	live	tools/labfarm/test/selftest.sh::unreadable protect file: nothing moves + tools/labfarm/test/selftest.sh::empty protect file: nothing moves	
+labfarm.build	Artefacts that are not whole never arrive as verified, and a host that cannot tell its queue gets no build	live	tools/runkit/test/selftest.sh::build artefacts: corrupted copy -> exit 1 + tools/runkit/test/selftest.sh::build artefacts: one that cannot be read -> exit 1 + tools/runkit/test/selftest.sh::build artefacts: an empty directory -> exit 1 + tools/runkit/test/selftest.sh::build: a remote runkit that crashes is no empty queue, 75	
+labfarm.verify	A changed file is refused before the start	live	tools/runkit/test/selftest.sh::verify: a changed file is refused (78)	a file that was added beside is not looked at
+labfarm.slot	Jobs of one machine wait for each other and for a measured run	live	tools/labfarm/test/selftest.sh::stale slot lock (dead pid) is reclaimed	a job whose wrapper was killed gives its slot free while it still runs: open
+framediff.compare	A run that lacks targets, or an empty one, is never called the same	live	tools/framediff/tests/test_framediff.py::test_a_run_that_lacks_targets_is_never_the_same	
+framediff.verdict	A result that is not exact is never called a match	live	tools/framediff/tests/test_framediff.py::test_the_word_for_not_exact_in_any_letters + tools/framediff/tests/test_framediff.py::test_a_file_without_a_row_is_no_verdict	
+framediff.sanity	A broken picture never passes	live	tools/framediff/tests/test_framediff.py::test_the_command_compares_by_name_and_says_when_it_did_not	a picture of the base that the run lacks is not named: open
+revfacts	A finding needs two independent reads	live	tools/revfacts/tests/test_revfacts.py::test_promotion_needs_two_independent_reads	
+metalportkit	Setup leaves a settings file alone that it cannot read, and doctor names faults	live	tools/metalportkit/tests/test_setup.py::test_broken_file_is_left_alone + tools/metalportkit/tests/test_setup.py::test_doctor_sees_planted_faults	
+hook block-rm	A command that deletes is blocked wherever a shell runs it	live	agent/hooks/tests/test_hooks.py::test_block_rm	a variable that holds the command, or a script file, is not seen
+hook dispatch	A guard that is on looks at the command	live	tools/metalportkit/tests/test_setup.py::test_dispatch	a broken settings file turns the guards off and only doctor says so: open
+hook fresh-gate-before-run	A measured run goes through the freshness gate	live	agent/hooks/tests/test_hooks.py::test_gate	settings written before the command are not seen by the gate: open
+hook refuse-heavy-while-timing	No heavy job while the timing lock is held	live	agent/hooks/tests/test_hooks.py::test_timing	
+hook refuse-untried-brief	A brief that does not say what was tried is refused	live	agent/hooks/tests/test_hooks.py::test_a_brief_without_what_was_tried	
+hook refuse-waiting-loops	A loop that waits for a name is refused	live	agent/hooks/tests/test_hooks.py::test_waiting_loops	
+hook refuse-wide-search	A search of a whole disk is refused	live	agent/hooks/tests/test_hooks.py::test_a_search_of_a_whole_disk	
+hook warn-machine-role	A job for a machine with another role is asked about	live	agent/hooks/tests/test_hooks.py::test_role	`ssh -p N host` is read as host N: open
+crates/ringctl	An order that was not answered is never told as given	live	crates/ringctl/tests/ring.rs::a_walk_counts_its_answers + crates/ringctl/tests/ring.rs::a_ring_under_another_name_is_told	

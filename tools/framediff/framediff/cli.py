@@ -190,22 +190,29 @@ def cmd_judge(a):
         d = os.path.join(a.work, "%02d" % i)
         export_mod.write(r, d, a.grid)
         dirs.append(d)
-    rc = 0
+    got = []
     if a.json:
         out = {"format": "framediff.judge", "version": 1, "runs": a.runs, "work": os.path.abspath(a.work)}
         for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
             r = subprocess.run(launch(rk) + [kind, "--json"] + extra + dirs, stdout=subprocess.PIPE, universal_newlines=True)
-            if r.returncode not in (0, 1):
+            if r.returncode not in (0, 1, 3):
                 return r.returncode
             out[kind] = json.loads(r.stdout)
-            rc = max(rc, r.returncode)
         print(json.dumps(out))
-        return rc
+        return together(out["sig"], out["digest"])
     for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
         print("== runkit-compare %s" % kind)
         sys.stdout.flush()
-        rc = max(rc, subprocess.call(launch(rk) + [kind] + extra + dirs))
-    return rc
+        r = subprocess.call(launch(rk) + [kind] + extra + dirs)
+        if r not in (0, 1, 3):
+            return r
+        got.append(json.loads(subprocess.run(launch(rk) + [kind, "--json"] + extra + dirs, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout))
+    return together(*got)
+
+
+def together(sig, digest):
+    """One answer for pictures and buffers: a run without buffers is judged by its pictures, and the other way round."""
+    return judged(len(sig["changed"]) + len(digest["differ"]), len(sig["missing"]) + len(digest["missing"]), sig["keys"] + digest["stable"])
 
 
 def _parse_set(items, base):

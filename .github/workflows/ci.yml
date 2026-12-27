@@ -53,6 +53,8 @@ jobs:
         run: tools/runkit/bin/runkit doctor --scripts tools install.sh .github
       - name: tools selftest
         run: bash tools/selftest.sh | tee target/selftest-tools.log
+      - name: every guard has a proof that this run makes (tools/guard-check/guards.tsv)
+        run: tools/guard-check/guard-check
       - name: architecture rules (ARCHITECTURE.md)
         run: tools/arch-check/arch-check
       - name: selftest counts (one source - the summary line each selftest prints)

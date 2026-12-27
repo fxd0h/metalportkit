@@ -28,6 +28,9 @@ if [ -e "$here/../.git" ]; then
   # names in the documents (commands, options, settings, paths, links) and the version, against the source
   suite "documents against the code (tools/doc-check/doc-check)" "$here/doc-check/doc-check"
   suite "settings files changed in place (mpk_jsonedit)" python3 "$here/metalportkit/tests/test_jsonedit.py"
+  suite "hooks" python3 "$here/../agent/hooks/tests/test_hooks.py"
+  suite "mcp server" python3 "$here/../agent/mcp/tests/test_server.py"
+  suite "guard-check: the faults it exists for" "$here/guard-check/guard-check" --selftest
   suite "setup, doctor and hooks for each coding agent" python3 "$here/metalportkit/tests/test_setup.py"
   # the name of crates/ without git is git's own name for it (compared on a clean checkout only)
   if [ -z "$(git -C "$here/.." status --porcelain -- crates)" ]; then

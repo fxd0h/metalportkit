@@ -184,6 +184,10 @@ class Orders:
         m = list(re.finditer(self.spec.get("said") or ORDERS_SAID, text))
         n = [int(x) for x in m[-1].groups()] if m else []
         if self.p is not None and self.p.returncode == 0 and n and n[-1] > 0 and len(set(n)) == 1:
+            with open(self.spec["file"], errors="replace") as f:
+                want = sum(1 for l in f if l.split("#")[0].strip())
+            if not self.spec.get("said") and n[-1] != want:         # a sender that read another list
+                return True, "the list has %d orders and the sender speaks of %d" % (want, n[-1])
             return True, None
         # the order that failed stands on the line before the count
         last = [l for l in text.strip().splitlines() if not (m and m[-1].group(0) in l)]
@@ -982,6 +986,9 @@ def disk_gate(a, out, app_dirs):
 # ---------------------------------------------------------------------------------------------- the engine
 class Engine:
     def __init__(self, adapter, arms, out, binary=None, base_env=None, mode="auto", repeats=None, echo=True):
+        lost = sorted(set((adapter.get("orders") or {}).get("arms") or []) - {x["label"] for x in arms})
+        if lost:
+            raise EngineError("adapter: orders name arms that are not in the arms table (%s): nobody would get them" % ", ".join(lost), 2)
         self.a, self.arms, self.out = adapter, arms, os.path.abspath(out)
         self.binary, self.base_env = binary, dict(base_env or {})
         self.mode_req, self.repeats, self.echo = mode, repeats, echo

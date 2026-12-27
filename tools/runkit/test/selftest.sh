@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=665
+  DECLARED=672
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -405,6 +405,14 @@ fi
 if want attacks; then
   for c in Guard Start Timeout Jobs Stall RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
 fi
+
+# ---------------------------------------------------------------- suites that stood in the tree and that nobody ran
+if want hushes; then
+  for t in test_hush.py test_recordings.py test_hazards.py test_probejack_hazards.py; do suite "$t" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/$t"; done
+  mkdir -p "$T/dt" "$T/gc"; suite "test_difftrace.sh" env MPK_RUNKIT_TEST_DIR="$T/dt" bash "$ROOT/test/test_difftrace.sh"
+  suite "test_gpucap.sh" env MPK_RUNKIT_TEST_DIR="$T/gc" bash "$ROOT/test/test_gpucap.sh"
+fi
+if want locks; then mkdir -p "$T/lk"; suite "test_lock.sh" env MPK_RUNKIT_TEST_DIR="$T/lk" bash "$ROOT/test/test_lock.sh"; fi
 
 # ---------------------------------------------------------------- memfit / wired guard (injected fake limits)
 if want memfit; then
