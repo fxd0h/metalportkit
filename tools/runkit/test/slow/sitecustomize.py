@@ -1,8 +1,8 @@
 """A slow machine, made on purpose: loaded by every python3 of a test run whose PYTHONPATH names this folder (slow-machine.sh).
-TEST_SLOW_S = the longest delay: before every program start, and before every look at a job record or at the process table."""
+MPK_TEST_SLOW_S = the longest delay: before every program start, and before every look at a job record or at the process table."""
 import builtins, os, random, subprocess, time
 
-_top = float(os.environ.get("TEST_SLOW_S") or 0)
+_top = float(os.environ.get("MPK_TEST_SLOW_S") or 0)
 if _top > 0:
     def _late():
         time.sleep(random.random() * _top)

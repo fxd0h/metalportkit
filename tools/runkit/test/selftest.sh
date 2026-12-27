@@ -9,6 +9,8 @@ source "$ROOT/test/looks.sh"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
 export MPK_RUNKIT_GPULOG=0    # the kernel log takes over a second a job; the part `gpulog` turns it on, with a recorded log
 pass=0; fail=0; only=${1:-}
+# a job that runs until the file "$0" is there; for blocks of every part
+hold='for i in $(seq 9000); do [ -e "$0" ] && exit 0; sleep 0.1; done; exit 1'    # runkit-lint: ok (waits for a file, with an end)
 ok() { # ok NAME CONDITION-EXIT-STATUS
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1"; fi
 }
@@ -773,7 +775,7 @@ if want drain; then
   st() { jf "$1" state; }
   gone() { "$R" wait --job "$1" --timeout $NEVER >/dev/null 2>&1; }   # an event: the job ended
   stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
-  hold='for i in $(seq 9000); do [ -e "$0" ] && exit 0; sleep 0.1; done; exit 1'; rm -f "$T/drain-release"    # runkit-lint: ok (waits for a file, with an end)
+  rm -f "$T/drain-release"
   seed longjob 1800
   JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- bash -c "$hold" "$T/never")")
   # control: with no limit the waiting job keeps a free slot empty

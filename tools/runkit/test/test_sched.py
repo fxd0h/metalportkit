@@ -422,7 +422,7 @@ class Box(object):
         self.fake = os.path.join(self.dir, "mem.txt")
         self.mem(fake)
         self.rk = os.path.join(rk, "bin", "runkit")
-        e = dict((k, v) for k, v in os.environ.items() if not k.startswith(("MPK_", "RUNKIT_")))
+        e = dict((k, v) for k, v in os.environ.items() if k == "MPK_TEST_SLOW_S" or not k.startswith(("MPK_", "RUNKIT_")))
         self.env = dict(e, MPK_HOME=os.path.join(self.dir, "mpk"), MPK_RUNKIT_HOME=os.path.join(self.dir, "home"), MPK_RUNKIT_MEM_FAKE_FILE=self.fake,
                         MPK_RUNKIT_HEAVY_GRACE="1", MPK_RUNKIT_LOOKS="1", MPK_RUNKIT_JOBS_HEARTBEAT="1", MPK_RUNKIT_SCHED_POLL="0.3", MPK_RUNKIT_HEAVY_POLL="1",
                         MPK_RUNKIT_CONFIG=os.path.join(self.dir, "none.toml"))
