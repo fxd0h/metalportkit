@@ -74,7 +74,6 @@ tools/runkit/test/test_lock.sh	sleep 2003 & sp=$!; disown	OPEN: not yet converte
 tools/runkit/test/test_lock.sh	sleep 4	OPEN: not yet converted
 tools/runkit/test/test_lock.sh	/usr/bin/lockf -k $T/k.lock sleep 2005 & lp=$!; sleep 1; /usr/bin/lockf -k $T/k.lock true & wl=$!; sleep 1	OPEN: not yet converted
 tools/runkit/test/test_lock.sh	$L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 4; $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 1	OPEN: not yet converted
-tools/runkit/test/test_lock.sh	echo "99999 2026-12-13T05:48:41 old" > $T/s.lock; /usr/bin/lockf -k $T/h.lock sleep 4 & hp=$!; sleep 0.5	OPEN: not yet converted
 tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
 tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
 tools/runkit/test/test_attacks.py	time.sleep(1.0)	OPEN: not yet converted
