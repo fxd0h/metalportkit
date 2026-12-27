@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runkit-experiment`: adapter key `judges`. `picture` and `memory` are booked in the queue by their memory and close it no longer; they give no verdict on
+  speed. `time` closes the queue without a `busy_pattern`.
 - `runkit`: a job books what it may still ask for, not its highest peak ever for its whole run. Runs record a memory curve (`runkit_book.py`); the booking
   follows the highest recorded run from this age on, also for a measured or forced need. A job starts when an order exists in which all can end at their known
   peaks and the curves are not expected to meet; when peaks do meet the youngest stand still (SIGSTOP; never `timing`, `measured`, `runkit-experiment` or

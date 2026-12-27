@@ -37,6 +37,7 @@ import runkit_config as cfg  # noqa: E402
 import runkit_end
 import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_health as health  # noqa: E402
+import runkit_judges as judges  # noqa: E402
 import runkit_book as book  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
@@ -420,6 +421,8 @@ class Admission(object):
         old = cfg.old_heavy_lock()
         if not self.busy_val and old and cfg.lock_held(old):
             self.busy_val = "an older runkit holds %s" % old
+        if not self.busy_val and not self.job["no_hold"] == "started by an experiment":
+            self.busy_val = judges.closes(tree_up(os.getpid()))
         if not self.busy_val and self.busy_exe:
             import runkit_app
             app = runkit_app.running(self.busy_exe)
@@ -451,6 +454,9 @@ class Admission(object):
                 continue
             if r.get("pid"):
                 out |= tree_of(rows, r["pid"])
+        for x in judges.running():              # its times are not judged: others may run beside its program
+            if x["judges"] != "time":
+                out |= tree_of(rows, x["pid"])
         return out
 
     def not_asking(self, r):

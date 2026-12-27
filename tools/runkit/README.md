@@ -325,6 +325,11 @@ reason than a guard (it ended early, no samples) stays void.
 Each thing a guard does is a `GUARD` line on stdout and in the engine log, and a row of `guards` in `verdict.json`.
 `judge` on a directory recorded without `work` cannot check it and says so.
 
+**What may run beside it.** Adapter key `judges`. `"time"`: nothing starts while the experiment runs. `"picture"` and `"memory"`: other jobs start
+beside it; it is booked in the queue by the memory it needs (`need_mb` until that is measured), also when it is started by hand, and excludes only a
+second experiment with the same `lock.path`. It gives no verdict on speed: the decision reads `NOT JUDGED` when the metric is a time. Without the key
+`busy_pattern` decides, as before.
+
 **Rehearse before a series.** `runkit-experiment rehearse --adapter A --arms T --out DIR [--binary B] [--env-file E]` makes one
 short run of the base (`--arm LABEL`: of that arm, `--all`: of each) with the engine's own code and says of every step whether it works:
 preparation, launch, run folder, log, samples, each field the adapter names, world-ready, conditions, effects, stop, and what
