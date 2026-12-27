@@ -158,8 +158,25 @@ def one_blip(faults):
         p.close()
 
 
+def slot_stays_open(faults):
+    """The first timing job of a quiet slot has ended and the second has not started: the slot is open, a build does not come between them."""
+    shutil.rmtree(os.path.join(WORK, "home"), ignore_errors=True)
+    J, t, me = module(faults), 1.8e9, os.getpid()
+    J["now"] = lambda: t
+    start = J["sched"].start_of(me)
+    J["classify"] = lambda r, reap=True: (r["state"], "")
+    recs = [("one", "timing", dict(state="finished", asked_at=t - 60, started_at=t - 30, finished_at=t - 1)), ("two", "timing", dict(asked_at=t - 50)), ("build", "cpu", {})]
+    for jid, cls, more in recs:
+        r = J["make_record"](dict(cmd=["true"], cls=cls, kind=jid, id=jid, timeout=20))
+        r.update(dict(queued_at=t - 60, heartbeat=t, waiter=me, waiter_start=start, short=True if cls == "timing" else None), **more)
+        J["Job"](r)._save()
+    what, why = J["Admission"](J["Job"](J["read_rec"]("build"))).quiet_slot()
+    return what == "wait" and "is open" in why, (what, why)
+
+
 SEEN = ('                if r["id"] != self.job["id"] and (now()', '                if False and (now()')
 RULES = [
+    ("a quiet slot stays open between two of its jobs", slot_stays_open, [("in live_recs() + [r for r in _done.values() if (r.get(\"finished_at\") or 0) > t - 6 * 3600]:", "in live_recs():")]),
     ("one shortage, several supervisors, old readings: one job ends at a time", plays(12, lambda n: 6000 * n + 500), [SEEN]),
     ("under the floor, where the memory guard has nothing to say: they do not all stand still for ever", plays(6, lambda n: 6000 * n - 700),
      [("if end == me and not self.why else 0", "if end == me and not self.why and free >= 0 else 0")]),

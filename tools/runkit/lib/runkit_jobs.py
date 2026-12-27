@@ -600,7 +600,7 @@ class Admission(object):
             j.set(asked_at=t)
         recs, waiting, others = [], set(), []
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-        for r in live_recs():
+        for r in live_recs() + [r for r in _done.values() if (r.get("finished_at") or 0) > t - 6 * 3600]:     # a slot is told by its ended jobs too
             r = j.d if r["id"] == j["id"] else r
             if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
                 others.append((r, known_left(r, t)))
