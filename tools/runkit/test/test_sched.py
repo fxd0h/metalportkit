@@ -917,7 +917,7 @@ JB = "lib/runkit_jobs.py"
 LIVE = {
     "race": [("20 starts at once: exactly the 5 that fit", race, [(JB, "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n                os.ftruncate", "os.ftruncate"),
               (JB, "            waiting, running, w = decision_state(st)\n", "            waiting, running, w = decision_state(st)\n            waiting = [q for q in waiting if q['id'] == j['id']]\n            time.sleep(1)\n")])],
-    "dead": [("a killed job frees its share, an orphan keeps it", dead, [(JB, 'sched.same_process(r.get("pid"), r.get("pid_start")):', "True:")])],
+    "dead": [("a killed job frees its share, an orphan keeps it", dead, [(JB, 'if up or sched.same_process(r.get("pid"), r.get("pid_start")):', "if True:")])],
     "foreign": [("a foreign program that grows holds the next start, and its end frees it", foreign,
                  [(JB, '    snap = dict(mem.snapshot(), ncpu=sched.ncpu())\n', '    snap = dict(mem.snapshot(), ncpu=sched.ncpu(), wired=3 << 30, avail=15 << 30)\n')])],
     "misc": [("a red run of a real job counts, a timed out one does not", red_recorded,
