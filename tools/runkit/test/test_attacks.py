@@ -412,20 +412,23 @@ time.sleep(40)
         self.assertIsNone(small.poll(), "the small one goes on")
 
     def test_no_start_when_the_memory_is_taken(self):
-        s = self.now()
-        room = (s["memsize"] - s["wired"]) >> 20
-        env = dict(MPK_RUNKIT_MEMGUARD_MARGIN_GB=str((room - 900) / 1024.0), MPK_RUNKIT_MEMGUARD_MARGIN_PCT="0")
-        rc, out = self.run_("runkit-memfit", "--need-mb", 100, "--", "true", **env)
-        self.assertEqual(rc, 0, out)
+        """The limit stays, only the memory changes: taken = refused, given back = it starts."""
         p = subprocess.Popen([str(x) for x in self.hog("wired")])
         self.left.append(p.pid)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
         self.until("the memory is wired", lambda: os.path.exists(self.d + "/hog") or p.poll() is not None, 25)
         self.assertIsNone(p.poll(), "the memory could not be wired")
+        time.sleep(3)                           # seen: for about a second macOS went on telling the figure from before
+        s = self.now()
+        env = dict(MPK_RUNKIT_MEMGUARD_MARGIN_GB=str((((s["memsize"] - s["wired"]) >> 20) + 600) / 1024.0), MPK_RUNKIT_MEMGUARD_MARGIN_PCT="0")
         rc, out = self.run_("runkit-memfit", "--need-mb", 100, "--", "touch", self.d + "/ran", **env)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("REFUSE", out)
         self.assertFalse(os.path.exists(self.d + "/ran"))
+        p.kill()
+        p.wait()
+        self.until("it fits again", lambda: self.run_("runkit-memfit", "--need-mb", 100, "--", "touch", self.d + "/ran", **env)[0] == 0)
+        self.assertTrue(os.path.exists(self.d + "/ran"))
 
 
 class Remote(Base):
