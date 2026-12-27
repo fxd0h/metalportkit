@@ -1858,11 +1858,11 @@ class Watch(object):
             table = sched.procs()
             jobs = [as_running(r, table) for r in holding]
             free = snap["avail"] + snap.get("clean", 0) - mem.floor_bytes(snap["memsize"], self.st["rt_gb"], self.st["rt_pct"])
-            still, end = book.decide(jobs, free, self.settings)
+            still, end = book.decide(jobs, free, self.settings)         # under the floor already: ending one is for the memory guard
             me = self.job["id"]
             if me in still:
                 self.hold = "the peaks of older jobs pass (%s)" % ", ".join(j["id"] for j in jobs if j["id"] not in still) if len(still) < len(jobs) else "memory comes back"
-            if end == me and me in still and not any(r.get("outcome") == "no-room" and now() - (r.get("finished_at") or 0) < 3 for r in all_recs()):
+            if end == me and me in still and free >= 0 and not any(r.get("outcome") == "no-room" and now() - (r.get("finished_at") or 0) < 3 for r in all_recs()):
                 self.end_me = "ended to make room: together the running jobs want more than there is and standing still does not help (%d MB above the floor)" % (free // mem.MIB)
         if bool(self.hold) != bool(self.job["held_mem"]) or self.meter.still:
             self.job.set(held_mem=self.hold, still_s=round(self.meter.still, 1))
