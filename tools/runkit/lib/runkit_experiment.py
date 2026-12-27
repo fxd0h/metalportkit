@@ -82,7 +82,7 @@ DEFAULTS = {
     "orders": None,                     # {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS] (all), "said": REGEX}: a list of orders given to the ready program; the first one not answered ends the run, VOID
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
-    "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
+    "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped. The driver's own errors (GPU_ERROR) always drop it
     "require": [],                      # [{"name", "log": REGEX, "absent": bool, "where": "log"|"started"|"window"}]: what the log of EVERY run must (not) show, else VOID; a broken `absent` ends the run there
     "recordings": [],                   # [{"name", "argv": [...], "timeout_s"}]: run after every run, {run_dir} {log} {adapter_dir} filled in; not 0 = the recording beside the run is missing or cut: VOID
     "proofs": None,                     # TSV of logs whose answer is known: every guard must let its good ones through and refuse its bad ones, else nothing starts (runkit_proofs)
@@ -546,12 +546,17 @@ def work_value(samples, t0, t1, field):
     return D.median(w) if w else None
 
 
+# The system's own names for a command buffer that ended in an error, whatever words the program puts around them. The buffer that is only
+# the victim of a GPU restart counts too: its work is lost all the same, and the driver does not always name a guilty one.
+GPU_ERROR = re.compile(r"kIOGPUCommandBufferCallbackError|MTL4CommandQueueErrorDomain|MTLCommandBufferErrorDomain|victim of GPU error|Caused GPU [A-Z]\w+ (Fault )?Error")
+
+
 def gpu_errors(spec, samples, lines):
-    """(count, first): log lines matching spec["log"] plus samples whose spec["field"] counter is above 0."""
-    hits = []
-    if spec.get("log"):
-        rx = re.compile(spec["log"])
-        hits += [l.strip() for l in lines if rx.search(l)]
+    """(count, first): log lines with an error of the GPU driver (GPU_ERROR, always) or matching spec["log"], plus samples whose
+    spec["field"] counter is above 0. spec None: the driver's errors alone."""
+    spec = spec or {}
+    rx = re.compile(spec["log"]) if spec.get("log") else None
+    hits = [l.strip() for l in lines if GPU_ERROR.search(l) or (rx and rx.search(l))]
     if spec.get("field"):
         for s in samples:
             x = R.num(s.get(spec["field"]))
@@ -1617,13 +1622,12 @@ class Engine:
     def _gpu_guard(self, res, tail, run_dir):
         """A run with GPU errors drew something else: it is dropped (VOID), and says so."""
         spec = self.a.get("gpu_errors")
-        if not spec:
-            return
         lines, out = [l for _, _, l in tail.lines] if tail is not None else [], os.path.join(run_dir, "launcher.out")
         if res.get("log") != out and os.path.isfile(out):
             lines += open(out, errors="replace").read().splitlines()
         n, first = gpu_errors(spec, tail.samples if tail is not None else [], lines)
-        res["gpu_errors"] = {"n": n, "first": first}
+        if spec or n:
+            res["gpu_errors"] = {"n": n, "first": first}
         if n:
             res["verdict"] = "VOID"
             res["reasons"].append("dropped: %d GPU error(s), first: %s" % (n, first))
@@ -2258,15 +2262,16 @@ def judge_again(out, adapter):
             if not off and not reasons:
                 for n, v in new["same"].items():
                     first_same.setdefault(n, (v, old.get("idx")))
-            if adapter.get("gpu_errors"):
-                lines, lo = [l for _, _, l in t.lines], os.path.join(rd, d, "launcher.out")
-                if os.path.isfile(lo) and lo != old["log"]:
-                    with open(lo, errors="replace") as f:
-                        lines += f.read().splitlines()
-                k, first = gpu_errors(adapter["gpu_errors"], t.samples, lines)
+            # The driver's errors count without a guard in the adapter.
+            lines, lo = [l for _, _, l in t.lines], os.path.join(rd, d, "launcher.out")
+            if os.path.isfile(lo) and lo != old["log"]:
+                with open(lo, errors="replace") as f:
+                    lines += f.read().splitlines()
+            k, first = gpu_errors(adapter.get("gpu_errors"), t.samples, lines)
+            if adapter.get("gpu_errors") or k:
                 new["gpu_errors"] = {"n": k, "first": first}
-                if k:
-                    reasons.append("dropped: %d GPU error(s), first: %s" % (k, first))
+            if k:
+                reasons.append("dropped: %d GPU error(s), first: %s" % (k, first))
             if adapter.get("alike") and (old["mode"] == "abab" or new.get("blocks")):
                 new["alike"] = alike_values(adapter["alike"], t, *(new["metric"]["window"] if old["mode"] == "abab" else (w, 1e18)))
                 why_alike, values = alike_guard(adapter, t, old["arm"], old["mode"], new.get("blocks"), new["alike"])

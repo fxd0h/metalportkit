@@ -268,6 +268,8 @@ Verdict guards (off unless the adapter sets them):
   value: a running total grows with the length of the run.
 - `"gpu_errors": {"log": "REGEX", "field": "NAME"}` (one or both): a run with a matching log line, or a sample where the
   counter is above 0, is dropped (VOID) with the count and the first one. The other runs are judged, if `min_n` still holds.
+  Errors that Metal's queues or the GPU driver name themselves (`kIOGPUCommandBufferCallbackError...`, `MTL4CommandQueueErrorDomain`,
+  `MTLCommandBufferErrorDomain`) drop a run without this key too, also a buffer that was only the victim of a GPU restart: its work is lost.
 
 - `"require": [{"name": TEXT, "log": REGEX, "absent": false}, ...]`: conditions both sides must run under, read back from the
   log of every run (`"absent": true`: no line may match). A run that does not show one is dropped (VOID) and says which. Use

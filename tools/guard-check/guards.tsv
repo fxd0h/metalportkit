@@ -64,7 +64,7 @@ runkit-experiment:app	No run starts beside a copy that is still running	live	too
 runkit-experiment:criteria_may	Criteria of one experiment are frozen and stay inside what the adapter allows	live	tools/runkit/test/test_experiment.py::test_frozen_and_judged_again_with_others	
 runkit-experiment:disk	No run without the room it needs on the disk	live	tools/runkit/test/test_experiment.py::test_disk_budget	
 runkit-experiment:gpu_alone	No run beside another program on the GPU	real	2026-12-26 24-GB-Mac another program at 98 % of the GPU: held with 75 and named; free before and after: went on	the decision also in CI on a planted list (no GPU there)
-runkit-experiment:gpu_errors	A run with a GPU error does not count	live	tools/runkit/test/test_experiment.py::test_dropped_runs_are_reported	
+runkit-experiment:gpu_errors	A run with a GPU error does not count; those of the GPU driver itself count without the adapter asking, a victim of a restart too	live	tools/runkit/test/test_experiment.py::test_dropped_runs_are_reported + tools/runkit/test/test_experiment.py::test_the_drivers_errors_count_whatever_the_adapter_asks + tools/runkit/test/test_experiment.py::test_a_run_with_a_victim_is_void_without_a_guard_in_the_adapter	
 runkit-experiment:held_back	A run on a machine that was held back does not count	unit	tools/runkit/test/test_experiment.py::test_half_power_is_void_with_the_supplies	cannot be made here: it needs a supply too weak for the machine. The power figures are recorded ones
 runkit-experiment:labels	Runs of unlike scenes are not compared	live	tools/runkit/test/test_experiment.py::test_cross_label_refused	
 runkit-experiment:lock	Two series never run at once	live	tools/runkit/test/test_experiment.py::test_lock_busy	

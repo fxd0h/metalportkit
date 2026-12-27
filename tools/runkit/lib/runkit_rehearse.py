@@ -89,8 +89,8 @@ def read_steps(add, a, tail, registry, assigns, env, world, res=None):
             add("condition " + c["name"], OK, "no line matches %s" % c["log"] if c.get("absent") else "in the log")
         else:
             add("condition " + c["name"], MISSING, bad[0] + ("" if c.get("absent") else "; " + near(c["log"], lines)), "the program did not run under this condition: set it, or correct require")
-    if a.get("gpu_errors"):
-        k, first = E.gpu_errors(a["gpu_errors"], tail.samples, lines)
+    k, first = E.gpu_errors(a.get("gpu_errors"), tail.samples, lines)
+    if a.get("gpu_errors") or k:
         add("GPU errors", MISSING if k else OK, "%d, first: %s" % (k, first) if k else "none")
     if world is not None:
         got = res.get("effects") if res else None

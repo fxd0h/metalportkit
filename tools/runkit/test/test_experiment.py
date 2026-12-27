@@ -1057,6 +1057,29 @@ class Guards(unittest.TestCase):
         self.assertEqual(v["verdict"], "VOID")
         self.assertIn("dropped for GPU errors", v["comparisons"][0]["why"])
 
+    def test_the_drivers_errors_count_whatever_the_adapter_asks(self):
+        victim = ("app: queue error: MTL4CommandQueueErrorDomain 1 (Discarded (victim of GPU error/recovery) "
+                  "(00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim))")
+        old = "app: command buffer error: domain=MTLCommandBufferErrorDomain code=2"
+        fault = "Caused GPU Address Fault Error (0000000b:kIOGPUCommandBufferCallbackErrorPageFault)"
+        for spec in (None, {}, {"log": "gpu_errors=[1-9]"}, {"field": "errs"}):
+            for line in (victim, old, fault):
+                self.assertEqual(E.gpu_errors(spec, [], ["frame 1", line, "frame 2"]), (1, line[:200]), (spec, line))
+            self.assertEqual(E.gpu_errors(spec, [], ["frame 1 gpu_errors=0", "MTLCommandBuffer made", "GPU 36.3 ms"]), (0, None), spec)
+        self.assertEqual(E.gpu_errors({"log": "GPU: bad"}, [], ["GPU: bad", victim])[0], 2)
+
+    def test_a_run_with_a_victim_is_void_without_a_guard_in_the_adapter(self):
+        class Tail:
+            samples, lines = [], [(0, 0, "x kIOGPUCommandBufferCallbackErrorInnocentVictim")]
+        class Me:
+            a = {}
+        res = {"verdict": "PASS", "reasons": []}
+        E.Engine._gpu_guard(Me, res, Tail, TEST)
+        self.assertEqual((res["verdict"], res["gpu_errors"]["n"]), ("VOID", 1))
+        Tail.lines, res = [(0, 0, "all is well")], {"verdict": "PASS", "reasons": []}
+        E.Engine._gpu_guard(Me, res, Tail, TEST)
+        self.assertEqual(res, {"verdict": "PASS", "reasons": []})
+
     def test_guard_typos_are_refused(self):
         d = os.path.join(TEST, "guard-typo")
         for bad in ({"work": {"feild": "draws"}}, {"work": {"field": "draws", "action": "ignore"}},
