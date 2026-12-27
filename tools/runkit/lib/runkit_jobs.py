@@ -1311,8 +1311,7 @@ def gpu_restarts(job, outcome, exit_code, reason, ended):
     if n:
         what = "%s: the GPU restarted while this job ran, its GPU work may be lost or wrong" % gpurestart.words(n, by)
         if conf("jobs", "gpu_void", True) and (job["class"] in ("measured", "timing", "gpu") or used_gpu(job)):
-            if outcome in ("ok", "failed", "red", "signal"):
-                reason = "" if outcome == "ok" else "it had ended with %s (exit %s)%s" % (outcome, exit_code, ": " + reason if reason else "")
+            if outcome == "ok":
                 outcome, exit_code = "void", gpurestart.EX_VOID
             reason = (reason + "; " if reason else "") + "VOID, " + what
             say("", "job %s VOID, %s" % (job["id"], what))
