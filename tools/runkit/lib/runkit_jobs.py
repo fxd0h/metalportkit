@@ -856,6 +856,14 @@ def holder_of_queue():
                  and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"), None)
 
 
+def looked(job):
+    """MPK_RUNKIT_LOOKS: one mark in jobs/ID.looks for every look the job's supervisor finishes, whether it still waits or runs. A test
+    that says "nothing happened" waits for marks made after its event, not for a time: see test/looks.sh."""
+    if os.environ.get("MPK_RUNKIT_LOOKS"):
+        with open(rec_path(job["id"])[:-len(".json")] + ".looks", "a") as f:
+            f.write(".")
+
+
 def outer_job():
     """The registered job this command runs inside (its process is one of our ancestors), or None. Such a command must not
     queue: the job around it would wait for itself."""
@@ -1348,6 +1356,7 @@ def _execute(job, foreground, pfx, adm, stop):
         if why and (not job["ready"] or why != (last or "")):
             job.set(ready=True, waiting=str(why), waiting_for=getattr(why, "ids", []), expected_start=getattr(why, "start", None),
                     fix=getattr(why, "fix", ""))
+        looked(job)
         if getattr(why, "never", False):
             say(pfx, "job %s refused: %s. Fix: %s" % (job["id"], why, why.fix))
             return finish(job, "refused", EX_REFUSED, str(why))
@@ -1449,6 +1458,7 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
                 if cap:
                     leash.hold(p.pid, pgid, time.monotonic() + cap + yields.total - (t - t_run), bool(job["fit"]))
         low = watch.step(t)
+        looked(job)
         if low:
             verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
             grace = min(grace, 2.0)

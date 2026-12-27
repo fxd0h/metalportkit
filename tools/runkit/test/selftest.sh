@@ -5,6 +5,7 @@
 # Usage: test/selftest.sh [name-filter]      (a filter runs the matching blocks one after another)
 ROOT=$(cd "$(dirname "$0")/.." && pwd); B=$ROOT/bin; LF=$(cd "$ROOT/../labfarm/bin" && pwd)/labfarm
 T=${MPK_RUNKIT_TEST_DIR:-$ROOT/scratch/selftest-$$}; mkdir -p "$T"
+source "$ROOT/test/looks.sh"
 export MPK_RUNKIT_HOME=$T/home MPK_HOME=$T/mpkhome MPK_LIB=$ROOT/../lib; mkdir -p "$MPK_RUNKIT_HOME" "$MPK_HOME"; unset MPK_RUNKIT_CONFIG MPK_CONFIG MPK_RUNKIT_JOB_KIND
 export MPK_RUNKIT_GPULOG=0    # the kernel log takes over a second a job; the part `gpulog` turns it on, with a recorded log
 pass=0; fail=0; only=${1:-}
@@ -422,28 +423,28 @@ if want locks; then mkdir -p "$T/lk"; suite "test_lock.sh" env MPK_RUNKIT_TEST_D
 # ---------------------------------------------------------------- memfit / wired guard (injected fake limits)
 if want memfit; then
   # 24 GB machine, 10 GB wired already, GPU limit 18 GB, nothing in use: floor = max(3 GB, 10 %) = 3 GB (3072 MB; 10 % = 2457)
-  export MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=10240,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=0"
+  export MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=10240,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=0,ncpu=15"
   "$B/runkit-memfit" --need-mb 8000 2>/dev/null; eq "memfit: 10 GB wired + 8 GB on 24 GB fits" $? 0
   "$B/runkit-memfit" --need-mb 12000 2>"$T/mf.err"; eq "memfit: 10 GB wired + 12 GB refuses with 75" $? 75
   grep -q 'REFUSE' "$T/mf.err"; ok "memfit: says REFUSE" $?
   "$B/runkit-memfit" --need-mb 11264 2>/dev/null; eq "memfit: exactly the room (11264) fits" $? 0
   "$B/runkit-memfit" --need-mb 11265 2>/dev/null; eq "memfit: 1 MB past the floor edge (room 11264) refuses" $? 75
-  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=1000,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=12000" "$B/runkit-memfit" --need-mb 8000 2>"$T/mf.err"; eq "memfit: GPU room (in use 12 GB of 18) refuses" $? 75
+  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=1000,avail_mb=8000,gpu_limit_mb=18432,gpu_inuse_mb=12000,ncpu=15" "$B/runkit-memfit" --need-mb 8000 2>"$T/mf.err"; eq "memfit: GPU room (in use 12 GB of 18) refuses" $? 75
   grep -q 'GPU room' "$T/mf.err"; ok "memfit: names the GPU limit" $?
   "$B/runkit-memfit" --need-mb 100 --json 2>/dev/null | grep -q '"ok": true'; ok "memfit: --json" $?
   "$B/runkit-memfit" --need-mb 100 -- bash -c 'exit 9'; eq "memfit: runs the command when it fits, returns its code" $? 9
   "$B/runkit-memfit" --need-mb 99999 -- bash -c 'touch '"$T"'/memfit-ran'; [ ! -e "$T/memfit-ran" ]; ok "memfit: a refused command is not started" $?
   # the incident: 24 GB, 22.5 GB wired, 14 MB free
-  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=23040,avail_mb=14,gpu_limit_mb=18432,gpu_inuse_mb=0" "$B/runkit-memfit" --need-mb 1 2>/dev/null; eq "memfit: the panic state refuses even 1 MB" $? 75
+  MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=23040,avail_mb=14,gpu_limit_mb=18432,gpu_inuse_mb=0,ncpu=15" "$B/runkit-memfit" --need-mb 1 2>/dev/null; eq "memfit: the panic state refuses even 1 MB" $? 75
   # runtime: the file changes while the job runs
-  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000\n' > "$T/mem.txt"
-  ( sleep 2; printf 'memsize_mb=24576,wired_mb=23000,avail_mb=14\n' > "$T/mem.txt" ) &
+  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000,ncpu=15\n' > "$T/mem.txt"
+  ( sleep 2; printf 'memsize_mb=24576,wired_mb=23000,avail_mb=14,ncpu=15\n' > "$T/mem.txt" ) &
   t0=$(date +%s)
   MPK_RUNKIT_MEM_FAKE_FILE="$T/mem.txt" "$B/runkit-guard" --wired-guard -- sleep 60 2>"$T/wg.err"; rc=$?
   eq "wired guard: aborts with 76 when wired grows past the floor" $rc 76
   [ $(( $(date +%s) - t0 )) -lt 8 ]; ok "wired guard: reacts within seconds" $?
   grep -q 'abort wired' "$T/wg.err"; ok "wired guard: says why" $?
-  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000\n' > "$T/mem.txt"
+  printf 'memsize_mb=24576,wired_mb=10000,avail_mb=8000,ncpu=15\n' > "$T/mem.txt"
   MPK_RUNKIT_MEM_FAKE_FILE="$T/mem.txt" "$B/runkit-guard" --wired-guard -- sleep 2 2>/dev/null; eq "wired guard: healthy machine, exit 0" $? 0
   unset MPK_RUNKIT_MEM_FAKE
 fi
@@ -508,6 +509,7 @@ if want jobs || want wait || want slots || want idle || want queue || want cap |
   export MPK_RUNKIT_HOME=$T/jhome; rm -rf "$MPK_RUNKIT_HOME" 2>/dev/null; mkdir -p "$MPK_RUNKIT_HOME"
   export MPK_RUNKIT_HEAVY_LOCK=$T/jobs.lock MPK_RUNKIT_HEAVY_POLL=1 MPK_RUNKIT_JOBS_HEARTBEAT=1 MPK_RUNKIT_JOBS_IDLE_POLL=1
   export MPK_RUNKIT_HEAVY_GRACE=1 MPK_RUNKIT_FREE_MB_FAKE=8000
+  export MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15"   # not the cores and memory of this machine
   export MPK_RUNKIT_JOBS_DEFAULT_CLASS=heavy      # these blocks test the exclusive lock; the default (auto) has the sched blocks
   R=$B/runkit
   jf() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]+"/jobs/"+sys.argv[2]+".json")).get(sys.argv[3]); print("" if v is None else v)' "$MPK_RUNKIT_HOME" "$1" "$2"; }
@@ -769,64 +771,75 @@ if want drain; then
   export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_SCHED_POLL=0.2
   seed() { PYTHONPATH="$ROOT/lib" python3 -c 'import sys, runkit_sched as s; s.record(sys.argv[1], s.machine(), dict(id="seed", mem_mb=10, wired_mb=None, wired_src="no GPU use seen", cores=1, seconds=float(sys.argv[2]), gpu=False, full=True, at=0))' "$1" "$2"; }
   st() { jf "$1" state; }
-  gone() { "$R" wait --job "$1" --timeout ${2:-20} >/dev/null 2>&1; }
+  gone() { "$R" wait --job "$1" --timeout $NEVER >/dev/null 2>&1; }   # an event: the job ended
   stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
+  hold='for i in $(seq 9000); do [ -e "$0" ] && exit 0; sleep 0.1; done; exit 1'; rm -f "$T/drain-release"    # runkit-lint: ok (waits for a file, with an end)
   seed longjob 1800
-  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- bash -c "$hold" "$T/never")")
   # control: with no limit the waiting job keeps a free slot empty
-  JM=$(jid "$("$R" start --class measured --drain-max 0 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  JM=$(jid "$("$R" start --class measured --drain-max 0 -- true)"); looked $JM
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); looked $JB
   eq "drain: with --drain-max 0 a waiting measured job keeps a free slot idle (the control)" "$(st "$JB")" queued
   stop "$JM"; gone "$JB"
-  JM=$(jid "$("$R" start --class measured --drain-max 30 --priority 5 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  JM=$(jid "$("$R" start --class measured --drain-max 30 --priority 5 -- true)"); looked $JM
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB"
   eq "drain: behind a job with 30 min to go it stands aside, and a lower priority job starts" "$(st "$JB") $(st "$JM")" "finished queued"
   out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*--drain-max 30s stands aside for .*, blocks nobody; waits for $JH .* left"
   ok "drain: the report says who it waits for and that it blocks nobody" $?
   stop "$JM" "$JH"
   # no history: it may close the queue, until the limit
-  hold='for i in $(seq 3600); do [ -e "$0" ] && exit 0; sleep 0.1; done; exit 1'; rm -f "$T/drain-release"    # runkit-lint: ok (waits for a file, with an end)
   JH=$(jid "$("$R" start --class check --slots 2 --kind nohistory --timeout 0 -- bash -c "$hold" "$T/drain-release")")
-  JM=$(jid "$("$R" start --class measured --drain-max 25 -- true)"); sleep 0.6
+  JM=$(jid "$("$R" start --class measured --drain-max 25 -- true)"); looked $JM
   out=$("$R" jobs --report); echo "$out" | grep -q "QUEUE job $JM .*closes the queue for .*waits for $JH "
   ok "drain: inside the limit the report says it closes the queue, and after whom" $?
   JB=$(jid "$("$R" start --class check --slots 2 -- true)")
   eq "drain: inside the limit the others wait" "$(st "$JB")" queued
-  gone "$JB" 90
+  gone "$JB"
   eq "drain: when the limit passes it gives its place back" "$(st "$JB") $(st "$JH") $(st "$JM")" "finished running queued"
-  : > "$T/drain-release"; gone "$JM" 90
+  : > "$T/drain-release"; gone "$JM"
   eq "drain: it runs once the job that was too long has ended" "$(jf "$JM" outcome)" ok
   # the same for a timing job, admitted by memory
   seed longfit 1800
-  JH=$(jid "$("$R" start --class auto --kind longfit --need-mb 32 --cores 1 -- sleep 60)"); sleep 1.5
-  JM=$(jid "$("$R" start --class timing --drain-max 30 --need-mb 32 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class auto --kind short --need-mb 32 --cores 1 -- true)"); gone "$JB" 10
+  JH=$(jid "$("$R" start --class auto --kind longfit --need-mb 32 --cores 1 -- bash -c "$hold" "$T/never")"); looked $JH
+  JM=$(jid "$("$R" start --class timing --drain-max 30 --need-mb 32 -- true)"); looked $JM
+  JB=$(jid "$("$R" start --class auto --kind short --need-mb 32 --cores 1 -- true)"); gone "$JB"
   eq "drain: a timing job stands aside too" "$(st "$JB") $(st "$JM")" "finished queued"
   stop "$JM" "$JH"
   "$R" start --class check --slots 2 --drain-max 5 -- true >/dev/null 2>&1; eq "drain: --drain-max on a slot job is a usage error" $? 2
   # no history, or past it: the wall cap says how long a job may go on, and the queue is not closed for it
   seed pasthistory 0.5
   for kind in unseen pasthistory; do
-    JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- sleep 7)"); [ $kind = pasthistory ] && sleep 3.5
-    JM=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
-    w=$(jf "$JM" waiting); JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 2
+    JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- bash -c "$hold" "$T/h-$kind")"); [ $kind = pasthistory ] && sleep 3.5
+    JM=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); looked $JM
+    w=$(jf "$JM" waiting); JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB"
     case $w in ("waits for $JH,"*"does not hold the queue") w=says ;; esac
     eq "drain: $kind job with a long cap: the exclusive job does not close the queue, and says whom it waits for" "$(st "$JB") $w" "finished says"
-    gone "$JM" 20; eq "drain: ... and runs when that job has ended" "$(jf "$JM" outcome) $(st "$JH")" "ok finished"
+    : > "$T/h-$kind"; gone "$JM" 20; eq "drain: ... and runs when that job has ended" "$(jf "$JM" outcome) $(st "$JH")" "ok finished"
   done
   # a sure turn: slots that are refilled all the time must not keep a job that runs alone out for ever
   W=$T/drain; mkdir -p "$W"; rm -f "$W"/*
   faulty() { # faulty NAME SED: a copy of the tool with a fault in it; it must differ and still run
     local w=$W/$1/runkit; rm -rf "$W/$1"; mkdir -p "$w"; cp -R "$ROOT/bin" "$ROOT/lib" "$w/"; cp -R "$ROOT/../lib" "$W/$1/lib"
     sed "$2" "$ROOT/lib/runkit_jobs.py" > "$w/lib/runkit_jobs.py"; ! cmp -s "$ROOT/lib/runkit_jobs.py" "$w/lib/runkit_jobs.py" && "$w/bin/runkit" jobs >/dev/null 2>&1; [ $? -le 1 ]; }
-  refilled() { # refilled RUNKIT SECONDS: a measured job behind slot jobs of 3 s that keep coming -> its state after SECONDS at most
-    local r=$1 f i M; rm -f "$W/stop" "$W/fed"
-    ( while [ ! -e "$W/stop" ]; do jid "$("$r" start --class check --slots 2 --kind refill -- sleep 8)" >> "$W/fed"; sleep 2; done ) & f=$!
-    sleep 2; M=$(jid "$("$r" start --class measured --drain-max 1 -- true)"); "$r" wait --job "$M" --timeout $2 >/dev/null 2>&1
-    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
-  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 120)" finished
+  handover() { # handover RUNKIT KIND: until $W/stop, the next job of KIND is started (and the job in $W/m has looked at it)
+    local i=0 j          # before the one before it is let end: the slots are never found free by chance
+    while [ ! -e "$W/stop" ]; do
+      i=$((i + 1)); j=$(jid "$("$1" start --class check --slots 2 --kind $2 --timeout 0 -- bash -c "$hold" "$W/go.$i")"); echo "$j" >> "$W/fed"
+      if [ -s "$W/m" ]; then looked "$(cat "$W/m")"; fi
+      [ $i -gt 1 ] && : > "$W/go.$((i - 1))"; echo $i > "$W/hands"; sleep 0.1
+    done; : > "$W/go.$i"; }
+  fed() { # fed RUNKIT KIND HANDOVERS PATIENCE START-OPTIONS... -> M's state after that many handovers, or as soon as it ended
+    local r=$1 kind=$2 n=$3 pat=$4 f i M h; shift 4; rm -f "$W/stop" "$W/fed" "$W/m" "$W/hands" "$W"/go.*
+    handover "$r" $kind & f=$!
+    await '[ -s "$W/hands" ]'
+    M=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=$pat "$r" start --class measured "$@" -- true)"); h=$(cat "$W/hands"); echo "$M" > "$W/m"
+    await '[ "$(st "$M")" = finished ] || { [ '$n' -gt 0 ] && [ "$(cat "$W/hands")" -ge '$((h + n))' ]; }'
+    st "$M"; : > "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
+  seed refill 30
+  refilled() { fed "$1" refill $2 1200 --drain-max 1; }      # refilled RUNKIT HANDOVERS (0 = until it ran)
+  eq "drain: slots that are refilled all the time do not starve it: each drain given up makes the next longer" "$(refilled "$R" 0)" finished
   faulty same 's/2 \*\* min(n, 20)/1/'; ok "drain: the fault of a drain that never grows is in" $?
-  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 25)" queued
+  eq "drain: with that fault it is still waiting, so the check sees it" "$(refilled "$W/same/runkit/bin/runkit" 8)" queued
   # one drain for all of them: they run one after the other, before the slot job that came later.
   # No step leans on how fast the machine is: the slot job holds until all the others are queued, and each job that runs
   # alone stays until the next has closed the queue behind it (which it does at its next poll). Both waits have an end.
@@ -870,41 +883,36 @@ PY
   faulty nocap 's/if not left and r.get("cap_s"):/if False:/'; ok "drain: the fault of a cap not looked at is in" $?
   # each step waits for the state of the one before: the long job holds until it is told, and the third comes when the queue is closed
   rm -f "$W/go"
-  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- python3 "$W/until.py" "$W/go" 110)")
+  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- python3 "$W/until.py" "$W/go" 900)")
   JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 600 -- true)")
-  MPK_RUNKIT_HEAVY_HELD=$MPK_RUNKIT_HEAVY_LOCK python3 "$W/until.py" closed 60
+  await '[[ $(jf "$JM" waiting) == "the heavy lock is busy"* ]]'       # it has closed the queue and waits for the lock
   JB=$(jid "$("$R" start --class check --slots 2 -- true)")       # answers when the job runs or has said why it waits
   eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
   : > "$W/go"
   for j in $JM $JB $JH; do gone $j; done
   # standing aside has an end: a queue that always has a new long job
   seed longrefill 1800
-  longfed() { # longfed PATIENCE SECONDS: a measured job behind long jobs that keep coming -> its state after SECONDS at most
-    local f i M; rm -f "$W/stop" "$W/fed"
-    ( while [ ! -e "$W/stop" ]; do jid "$("$R" start --class check --slots 2 --kind longrefill -- sleep 8)" >> "$W/fed"; sleep 2; done ) & f=$!
-    sleep 2; M=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=$1 "$R" start --class measured --drain-max 1 -- true)"); "$R" wait --job "$M" --timeout $2 >/dev/null 2>&1
-    st "$M"; touch "$W/stop"; wait $f; gone "$M"; for i in $(cat "$W/fed"); do gone "$i"; done; }
-  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(longfed 0 25)" queued
-  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(longfed 3 90)" finished
+  eq "drain: standing aside without end: with a new long job always there it never runs (today's rule, patience 0)" "$(fed "$R" longrefill 6 0 --drain-max 1)" queued
+  eq "drain: after its patience it holds the queue and runs when the running jobs end" "$(fed "$R" longrefill 0 3 --drain-max 1)" finished
   seed bg 400; seed quick 0.2; seed slow 1000; rm -f "$W/go"
   JH=$(jid "$("$R" start --class check --slots 3 --kind bg -- python3 "$W/until.py" "$W/go" 120)")
   JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=1 "$R" start --class measured --drain-max 1 -- true)")
-  for _ in $(seq 200); do case $(jf "$JM" waiting) in "holds the queue"*) break ;; esac; sleep 0.1; done
+  await '[[ $(jf "$JM" waiting) == "holds the queue"* ]]'
   case $(jf "$JM" waiting) in "holds the queue until the running jobs end"*) w=says ;; *) w=$(jf "$JM" waiting) ;; esac
   eq "drain: a job that holds the queue says so" "$w" says
   case $("$R" jobs) in *"holds the queue until the running jobs end"*) true ;; *) false ;; esac; ok "drain: and runkit jobs shows it" $?
-  JL=$(jid "$("$R" start --class check --slots 3 --kind slow -- true)"); JU=$(jid "$("$R" start --class check --slots 3 --kind never-seen --timeout 0 -- true)"); sleep 0.5
-  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS" 30
+  JL=$(jid "$("$R" start --class check --slots 3 --kind slow -- true)"); JU=$(jid "$("$R" start --class check --slots 3 --kind never-seen --timeout 0 -- true)"); looked $JL $JU
+  JS=$(jid "$("$R" start --class check --slots 3 --kind quick -- true)"); gone "$JS"
   eq "drain: meanwhile a job that ends before the running ones starts, though longer ones queued before it" "$(st "$JS") $(st "$JH") $(st "$JM")" "finished running queued"
   eq "drain: a longer one and one of unknown length wait" "$(st "$JL") $(st "$JU")" "queued queued"
   : > "$W/go"
-  gone "$JM" 30; gone "$JL"; gone "$JU"
+  gone "$JM"; gone "$JL"; gone "$JU"
   eq "drain: all run in the end" "$(st "$JM") $(st "$JL") $(st "$JU")" "finished finished finished"
   # and when the first stands aside, the others do too: none of them closes the queue in its place
-  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- sleep 60)")
-  M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); sleep 0.6
-  M2=$(jid "$("$R" start --class measured --drain-max 3000 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 10
+  JH=$(jid "$("$R" start --class check --slots 2 --kind longjob -- bash -c "$hold" "$T/never")")
+  M1=$(jid "$("$R" start --class measured --drain-max 30 -- true)"); looked $M1
+  M2=$(jid "$("$R" start --class measured --drain-max 3000 -- true)"); looked $M2
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB"
   eq "drain: when the first stands aside, one behind it does not close the queue in its place" "$(st "$JB") $(st "$M1") $(st "$M2")" "finished queued queued"
   stop "$M2" "$M1" "$JH"
   unset MPK_RUNKIT_HEAVY_POLL MPK_RUNKIT_SCHED_POLL
@@ -915,40 +923,40 @@ if want limit; then
   export MPK_RUNKIT_HEAVY_POLL=0.2 MPK_RUNKIT_SCHED_POLL=0.2; unset MPK_RUNKIT_JOBS_DRAIN_MAX_S MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S
   seed() { PYTHONPATH="$ROOT/lib" python3 -c 'import sys, runkit_sched as s; s.record(sys.argv[1], s.machine(), dict(id="seed", mem_mb=10, wired_mb=None, wired_src="no GPU use seen", cores=1, seconds=float(sys.argv[2]), gpu=False, full=True, at=0))' "$1" "$2"; }
   st() { jf "$1" state; }
-  gone() { "$R" wait --job "$1" --timeout ${2:-20} >/dev/null 2>&1; }
+  gone() { "$R" wait --job "$1" --timeout $NEVER >/dev/null 2>&1; }   # an event: the job ended
   stop() { for j in "$@"; do kill "$(jf "$j" waiter)" 2>/dev/null; gone "$j"; done; }
   small() { jid "$("$R" start --class cpu --kind "$1" --need-mb 32 --cores 1 -- "${@:2}")"; }
   # the case: one cpu job of one core for minutes, a timing job waits for it, and others come
   seed longone 480; JH=$(small longone sleep 60); sleep 1
-  JM=$(jid "$("$R" start --class timing --need-mb 32 -- true)"); sleep 0.6
-  J1=$(small new1 true); J2=$(small new2 true); gone "$J1" 8; gone "$J2" 3
+  JM=$(jid "$("$R" start --class timing --need-mb 32 -- true)"); looked $JM
+  J1=$(small new1 true); J2=$(small new2 true); gone "$J1"; gone "$J2" 3
   eq "limit: a timing job behind a job of 8 min does not close the queue for the others" "$(st "$J1") $(st "$J2") $(st "$JM") $(st "$JH")" "finished finished queued running"
   eq "limit: the default is in its record" "$(jf "$JM" drain_max)" 120.0
   # it blocks nobody, and it waits by its own rule: neither is news
   out=$(MPK_RUNKIT_JOBS_HOLD_MIN=0.01 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 "$R" wait --report --poll 0.3 --timeout 2); rc=$?
   eq "limit: a job that stands aside does not end wait --report" "$rc" 75
   stop "$JM"
-  JM=$(jid "$("$R" start --class measured -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB" 8
+  JM=$(jid "$("$R" start --class measured -- true)"); looked $JM
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); gone "$JB"
   eq "limit: the same for a measured job" "$(st "$JB") $(st "$JM")" "finished queued"
   stop "$JM"
   # the old behaviour, by an explicit value: for one job, and for the machine
-  JM=$(jid "$("$R" start --class timing --need-mb 32 --drain-max 0 -- true)"); sleep 0.6; JB=$(small new3 true); sleep 1.5
+  JM=$(jid "$("$R" start --class timing --need-mb 32 --drain-max 0 -- true)"); looked $JM; JB=$(small new3 true); looked $JB
   eq "limit: --drain-max 0 closes the queue until the job has run" "$(st "$JB") $(jf "$JM" drain_max)" "queued 0.0"
   stop "$JM"; gone "$JB"
   out=$("$R" jobs relaunch "$JM"); JM=$(jid "$out"); eq "limit: a relaunch keeps the 0" "$(jf "$JM" drain_max)" 0.0
   stop "$JM"
-  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_MAX_S=0 "$R" start --class timing --need-mb 32 -- true)"); sleep 0.6; JB=$(small new4 true); sleep 1.5
+  JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_MAX_S=0 "$R" start --class timing --need-mb 32 -- true)"); looked $JM; JB=$(small new4 true); looked $JB
   eq "limit: [jobs] drain_max_s = 0 is the old behaviour for all" "$(st "$JB")" queued
   stop "$JM" "$JH"; gone "$JB"
   "$R" start --class measured --drain-max -1 -- true >/dev/null 2>&1; eq "limit: a negative one is a usage error" $? 2
   JM=$(jid "$("$R" start --class heavy -- true)"); eq "limit: class heavy has none unless it is given" "$(jf "$JM" drain_max)" ""; gone "$JM"
   # a job that was killed with its supervisor still says `running` in its record: nobody stands aside for it
-  JH=$(jid "$("$R" start --class check --slots 1 -- sleep 60)"); killjob "$JH"
-  JM=$(jid "$("$R" start --class measured -- true)"); gone "$JM" 8; eq "limit: it does not stand aside for a dead job" "$(st "$JM") $(st "$JH")" "finished running"
+  JH=$(jid "$("$R" start --class check --slots 1 -- bash -c "$hold" "$T/never")"); killjob "$JH"
+  JM=$(jid "$("$R" start --class measured -- true)"); gone "$JM"; eq "limit: it does not stand aside for a dead job" "$(st "$JM") $(st "$JH")" "finished running"
   "$R" jobs --ack-lost >/dev/null
   # a job past the time its kind usually takes is named so, by the job that waits for it and by the queue report
-  seed usual 0.2; JH=$(jid "$("$R" start --class check --slots 1 --kind usual --timeout 600 -- sleep 60)"); JM=$(jid "$("$R" start --class measured -- true)")
+  seed usual 0.2; JH=$(jid "$("$R" start --class check --slots 1 --kind usual --timeout 600 -- bash -c "$hold" "$T/never")"); JM=$(jid "$("$R" start --class measured -- true)")
   JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3
   out=$(MPK_RUNKIT_JOBS_HOLD_MIN=0.01 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 "$R" jobs --report)
   eq "limit: a job past its usual time is named" "$(grep -c "QUEUE job $JM .*waits for $JH .*LONGER THAN USUAL" <<<"$out") $(grep -c "QUEUE job $JH .*LONGER THAN USUAL.*1 waiting: $JB" <<<"$out")" "1 1"
@@ -956,7 +964,7 @@ if want limit; then
   # no starvation, no overlap: long jobs keep coming, the timing job still gets its turn, alone
   seed longfeed 1800; W=$T/limit; mkdir -p "$W"; rm -f "$W"/*
   ( while [ ! -e "$W/stop" ]; do small longfeed sleep 2.5 >> "$W/fed"; sleep 1; done ) & f=$!
-  sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM" 30
+  sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM"
   eq "limit: with a new long job always there it runs after drain_patience_s" "$(st "$JM")" finished
   touch "$W/stop"; wait $f; for i in $(cat "$W/fed"); do gone "$i"; done
   python3 -I - "$MPK_RUNKIT_HOME/jobs" "$JM" $(cat "$W/fed") <<'PY'; ok "limit: jobs started while it stood aside, and none ran beside it" $?

@@ -20,9 +20,9 @@ TEST = os.path.realpath(os.path.join(os.environ.get("MPK_TEST_DIR") or os.path.j
 sys.path.insert(0, LIB)
 import runkit_memwatch as W  # noqa: E402
 
-OK = "memsize_mb=24576 wired_mb=4000 avail_mb=12000"
-HIGH = "memsize_mb=24576 wired_mb=21000 avail_mb=3000"      # under the high mark, above the floor
-FLOOR = "memsize_mb=24576 wired_mb=23040 avail_mb=900"
+OK = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 ncpu=15"
+HIGH = "memsize_mb=24576 wired_mb=21000 avail_mb=3000 ncpu=15"      # under the high mark, above the floor
+FLOOR = "memsize_mb=24576 wired_mb=23040 avail_mb=900 ncpu=15"
 
 RUNNER = """import os, sys
 sys.path.insert(0, %r)

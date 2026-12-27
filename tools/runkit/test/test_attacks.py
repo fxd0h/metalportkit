@@ -240,7 +240,7 @@ class Jobs(Base):
         self.until("the job is gone at its cap", lambda: not alive(job))
 
     def test_the_memory_floor_holds_after_the_supervisor_was_killed(self):
-        good = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 gpu_limit_mb=16384 gpu_inuse_mb=0"
+        good = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 gpu_limit_mb=16384 gpu_inuse_mb=0 ncpu=15"
         job = self.orphan("--timeout", 60, MPK_RUNKIT_MEM_FAKE_FILE=self.file("mem", good))
         self.file("mem", good.replace("wired_mb=4000", "wired_mb=23900"))
         self.until("the job is gone at the floor", lambda: not alive(job))

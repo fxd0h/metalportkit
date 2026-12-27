@@ -36,7 +36,7 @@ def home(name, **more):
     h = path(name + "-home")
     os.makedirs(h, exist_ok=True)
     # the machine's memory is a given one: on a small CI machine a job that declares 3000 MB would wait and not start
-    return dict(BASE, MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000", MPK_RUNKIT_HOME=h, MPK_RUNKIT_TEST="1", MPK_RUNKIT_HEALTH_NOTIFY_CMD=write("notify-%s.sh" % name, "") and "%s %s" % ("sh", write("notify-%s.sh" % name, 'echo "$*" >> "%s"\n' % path(name + ".notes"))),
+    return dict(BASE, MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15", MPK_RUNKIT_HOME=h, MPK_RUNKIT_TEST="1", MPK_RUNKIT_HEALTH_NOTIFY_CMD=write("notify-%s.sh" % name, "") and "%s %s" % ("sh", write("notify-%s.sh" % name, 'echo "$*" >> "%s"\n' % path(name + ".notes"))),
                 MPK_RUNKIT_MEDIA_LOG_CMD="sh " + write("log-quiet.sh", "echo 'Timestamp               Ty Process'\n"), **more)
 
 
@@ -534,7 +534,7 @@ class Reservation(unittest.TestCase):
 
     def test_a_guess_says_so_and_gives_back_sooner_when_others_wait(self):
         env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="600", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="20", MPK_RUNKIT_HEAVY_POLL="1",
-                   MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000")
+                   MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
         start = lambda name, *o: sh([PY, B("runkit"), "start", "--class", "cpu", "--name", name, "--kind", name] + list(o) + ["--", PY, "-c", "import time; time.sleep(300)"], env)[1]
         job = lambda out: next(l.split()[1] for l in out.splitlines() if l.startswith("JOB "))
         rec = lambda j: json.loads(text(os.path.join(env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
