@@ -12,8 +12,8 @@ if [ "${1:-}" = --selftest ]; then
   T=${MPK_RUNKIT_TEST_DIR:-$here/../scratch}/sharedbuild-selftest; mkdir -p "$T/a" "$T/b" "$T/m"
   echo one > "$T/a/x"; echo two > "$T/a/y"; cp -p "$T/a/x" "$T/a/y" "$T/b/"
   rs() { /usr/bin/rsync -rl --checksum --delete --exclude .git/ "$1/" "$T/m/"; }
-  rs "$T/a"; m1=$(stat -f %m "$T/m/x"); sleep 1.2
-  echo changed > "$T/b/y"; rs "$T/b"; m2=$(stat -f %m "$T/m/x"); [ "$m1" = "$m2" ] || { echo "FAIL: unchanged file touched"; exit 1; }
+  rs "$T/a"; m1=$(stat -c %Y "$T/m/x" 2>/dev/null || stat -f %m "$T/m/x"); sleep 1.2
+  echo changed > "$T/b/y"; rs "$T/b"; m2=$(stat -c %Y "$T/m/x" 2>/dev/null || stat -f %m "$T/m/x"); [ "$m1" = "$m2" ] || { echo "FAIL: unchanged file touched"; exit 1; }
   [ "$(cat "$T/m/y")" = changed ] || { echo "FAIL: changed file not synced"; exit 1; }
   echo "PASS runkit-sharedbuild selftest"; exit 0
 fi

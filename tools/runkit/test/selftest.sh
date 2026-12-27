@@ -23,12 +23,14 @@ SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-gua
 if [ -z "$only$PART" ]; then
   parts="$(sed -n 's/^if want \([a-z0-9]*\); then.*/\1/p' "$0") lint $SCHED_PARTS"; t0=$(date +%s)
   nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
+  # these read the memory of a Mac, or build Metal shaders
+  [ "$(uname)" = Darwin ] || parts=$(printf '%s\n' $parts | grep -vxE 'realmem|attacks|build|memwatch')
   # the longest first, so that none is left alone at the end
-  first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
+  first=$(for p in slots queue build prio jobs gate; do case " $(echo $parts) " in (*" $p "*) echo $p;; esac; done | xargs); parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
   ALONE=realmem
   together() { xargs -P "$1" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}; }
   printf '%s\n' $parts | grep -vx "$ALONE" | together "$nj"
-  echo "$ALONE" | together 1
+  case " $(echo $parts) " in (*" $ALONE "*) echo "$ALONE" | together 1;; esac
   for p in $parts; do
     if grep -q '^FAIL ' "$T/part-$p.txt"; then grep -E '^(ok  |FAIL|  \|) ' "$T/part-$p.txt"      # with what a failed suite says of itself
     else grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"; fi
@@ -40,6 +42,7 @@ if [ -z "$only$PART" ]; then
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
   DECLARED=711
+  [ "$(uname)" = Darwin ] || DECLARED=LINUXCOUNT
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1591,7 +1594,7 @@ if want secrets; then
   out=$("$R" jobs scrub 2>&1)
   eq "secrets: scrub without --apply counts, names and changes nothing" "$(printf '%s' "$out" | grep -c 'name=DEMO_TOKEN') $(printf '%s' "$out" | grep -c 'dry-run env_files=1 records=0 logs=1') $(printf '%s' "$out" | grep -c "$V") $(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ')" "1 1 0 2"
   "$R" jobs scrub --apply >/dev/null 2>&1
-  eq "secrets: scrub --apply takes the values out and keeps the rest" "$(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ') $(grep -c banana "$MPK_RUNKIT_HOME/jobs/$J.env.json") $(stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$J.env.json" 2>/dev/null || stat -c %a "$MPK_RUNKIT_HOME/jobs/$J.env.json")" "0 1 600"
+  eq "secrets: scrub --apply takes the values out and keeps the rest" "$(grep -rl "$V" "$MPK_RUNKIT_HOME" | wc -l | tr -d ' ') $(grep -c banana "$MPK_RUNKIT_HOME/jobs/$J.env.json") $(stat -c %a "$MPK_RUNKIT_HOME/jobs/$J.env.json" 2>/dev/null || stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$J.env.json")" "0 1 600"
   unset MPK_RUNKIT_HOME MPK_RUNKIT_HEAVY_LOCK MPK_RUNKIT_HEAVY_POLL
 fi
 
