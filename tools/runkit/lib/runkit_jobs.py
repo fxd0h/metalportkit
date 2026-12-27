@@ -34,6 +34,7 @@ import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threadi
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
 import runkit_config as cfg  # noqa: E402
+import runkit_end
 import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_health as health  # noqa: E402
 import runkit_mem as mem  # noqa: E402
@@ -287,22 +288,8 @@ def group_gone(pgid):
 
 
 def kill_group(pgid, proc, grace):
-    """TERM the group, wait up to `grace` s for it to empty, then KILL whatever is left."""
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except OSError:
-        pass
-    end = time.time() + grace
-    while time.time() < end:
-        if proc is not None:
-            proc.poll()
-        if group_gone(pgid):
-            return
-        time.sleep(0.1)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except OSError:
-        pass
+    """TERM the group and everything below it, wait up to `grace` s for them to end, then KILL whatever is left."""
+    runkit_end.end_tree(pgid, pgid, grace, proc)
     if proc is not None:
         try:
             proc.wait(timeout=5)
@@ -1303,7 +1290,8 @@ def _execute(job, foreground, pfx, adm, stop):
         if r.returncode:
             return finish(job, "refused", r.returncode, "pre_hook refused (exit %d)" % r.returncode)
     poll = min(0.5, float(conf("heavy", "poll", 10)))
-    t0, last = time.time(), None
+    clock = runkit_end.Clock()
+    t0, last = clock(), None
     said, look, marks = {}, 0.0, {}
     key = lambda s: re.sub(r"[\d.:]+", "#", s or "")       # a new number in the same reason is not a new reason
     if job["fit"]:
@@ -1335,14 +1323,14 @@ def _execute(job, foreground, pfx, adm, stop):
         if key(why) != key(last):
             say(pfx, "job %s waiting (%s) before: %s" % (job["id"], why, " ".join(job["cmd"])))
             last = why
-        if time.time() >= look:
+        if clock() >= look:
             hold_s, wait_s, again_s, every_s = limits()
-            look = time.time() + min(every_s, 10.0)
+            look = clock() + min(every_s, 10.0)
             if hold_s and now() - job["queued_at"] >= wait_s:
                 mine = [x for x in current_report() if job["id"] in [q["id"] for q in x["waiting"]]]
                 for x in due(mine, said, now(), again_s):
                     say(pfx, "job %s waiting: %s" % (job["id"], report_line(x)))
-        if time.time() - t0 >= job["wait_max"]:
+        if clock() - t0 >= job["wait_max"]:
             say(pfx, "waited %ds, giving up. Fix: `runkit jobs relaunch %s`, or --wait-max S to wait longer" % (job["wait_max"], job["id"]))
             return finish(job, "gave-up", EX_BUSY, "waited %ds: %s" % (job["wait_max"], why))
         time.sleep(poll)
@@ -1367,16 +1355,27 @@ def _execute(job, foreground, pfx, adm, stop):
     seen = [job["out"]] if job["out"] else keep.files
     out_sig = output_signature(seen)            # before the start: a first line written at once counts as output
     beside = Beside(job, pfx)
-    beside.look(time.time())
+    beside.look(clock())
+    leash = runkit_end.Leash("watch")           # keeps the cap and the memory floor when this supervisor is killed
     try:
         p = subprocess.Popen(job.argv, env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
                              start_new_session=True, **kw)
     except OSError as e:
+        leash.done()
         if keep:
             keep.end()
         code = 126 if e.errno == errno.EACCES else 127
         say(pfx, "cannot execute %s: %s" % (job["cmd"][0], e.strerror))
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
+    leash.hold(p.pid, p.pid, time.monotonic() + job["cap_s"] if job["cap_s"] else 0.0, bool(job["fit"]))
+    try:
+        return supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig)
+    finally:
+        leash.done()
+
+
+def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, keep, seen, out_sig):
+    """The command runs: its guards, and how it ended. Returns the wrapper's exit code."""
     pgid = p.pid
     if keep:
         keep.started()
@@ -1388,17 +1387,18 @@ def _execute(job, foreground, pfx, adm, stop):
     cap = job["cap_s"]
     idle_s = (job["idle_min"] or 0) * 60.0
     idle_poll = float(conf("jobs", "idle_poll", 10.0))
-    t_run, nxt = time.time(), time.time() + idle_poll
+    t_run = clock()
+    nxt = t_run + idle_poll
     idle = sched.Idle(idle_poll, t_run)
     verdict = None      # (outcome, exit, reason)
     act = sched.Activity() if idle_s else None
-    out_nxt = time.time()
+    out_nxt = t_run
     while p.poll() is None:
         try:
             p.wait(timeout=0.2)
         except subprocess.TimeoutExpired:
             pass
-        t = time.time()
+        t = clock()             # a limit and a look of the memory guard never wait for a wall clock that was set back
         beside.look(t)
         low = watch.step(t)
         if low:
@@ -1460,7 +1460,7 @@ def _execute(job, foreground, pfx, adm, stop):
         return finish(job, verdict[0], verdict[1], verdict[2], sig=None)
     s = p.returncode
     beside.next = 0.0
-    beside.look(time.time())
+    beside.look(clock())
     watch.end(sched.how_it_ended(s, stopped=bool(stop["sig"])))
     if outf:
         outf.close()

@@ -123,25 +123,8 @@ def tree(root, pgid, tab):
 
 def kill_tree(root, pgid, grace=5.0):
     """TERM, wait, KILL. Never touches this process or its ancestors."""
-    me = os.getpid()
-    victims, seen = [], set()
-    for step in ("term", "kill"):
-        tab = table()
-        safe = ancestors(me, tab) | {me}
-        victims = sorted(p for p in tree(root, pgid, tab) if p not in safe)
-        seen |= set(victims)
-        if not victims:
-            return sorted(seen)
-        for p in victims:
-            try:
-                os.kill(p, signal.SIGTERM if step == "term" else signal.SIGKILL)
-            except OSError:
-                pass
-        if step == "term":
-            end = now() + grace
-            while now() < end and any(alive(p) for p in victims):
-                time.sleep(0.2)
-    return sorted(seen | set(victims))
+    import runkit_end
+    return runkit_end.end_tree(root, pgid, grace)
 
 
 # ----------------------------------------------------------------------------------------------- holder records
@@ -185,7 +168,7 @@ def register(lock, kind="default", pid=None, pgid=0, cmd="", stall_min=None, max
     lock = os.path.expanduser(lock)
     ks, km = KINDS.get(kind, KINDS["default"])
     rec = {"lock": lock, "kind": kind, "pid": pid or os.getpid(), "pgid": pgid, "cmd": secrets.redact(cmd)[:300], "host": HOST,
-           "start": now(), "stall_s": 60 * (ks if stall_min is None else stall_min),
+           "start": now(), "mono": time.monotonic(), "stall_s": 60 * (ks if stall_min is None else stall_min),
            "max_hold_s": 60 * (km if max_hold_min is None else max_hold_min), "progress": list(progress),
            "on_kill": on_kill, "alerts": list(alerts), "label": label, "cpu_min": cpu_min,
            "beat": side(lock, tag + ".beat"), "tag": tag}
@@ -238,6 +221,8 @@ def verdict(rec, tab=None, t=None):
     tab = tab if tab is not None else table()
     lock = rec["lock"]
     held = t - rec["start"]
+    if rec.get("mono") is not None:         # the wall clock may have been set back since; after a restart of the machine this one is smaller
+        held = max(held, time.monotonic() - rec["mono"])
     root, pgid = rec["pid"], rec.get("pgid", 0)
     members = tree(root, pgid, tab)
     if not alive(root):
@@ -248,6 +233,9 @@ def verdict(rec, tab=None, t=None):
     hb = jload(side(lock, tag + ".hb")) or {"last_progress": t, "mark": cpu, "sig": sig, "ts": t}
     # Only time that somebody watched counts as idle: when the machine slept, or the watcher got no core, the job most likely had none
     # either. So one look adds LOOK_S at most, and a stall takes several looks.
+    if t < hb.get("ts", t):                 # the clock was set back: the silence before it still counts
+        hb["last_progress"] -= hb["ts"] - t
+        hb["ts"] = t
     look = min(LOOK_S, max(30.0, rec["stall_s"] / 2.0)) if rec["stall_s"] else LOOK_S
     hb["last_progress"] += max(0.0, t - hb.get("ts", t) - look)
     if sig != [tuple(x) for x in hb.get("sig", [])]:
@@ -514,12 +502,12 @@ def cmd_run(a):
             pass
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, fwd)
-    killed, nxt = "", now() + 5
+    killed, nxt = "", time.monotonic() + 5
     try:
         while child.poll() is None:
             time.sleep(0.5)
-            if now() >= nxt:
-                nxt = now() + 5
+            if time.monotonic() >= nxt:
+                nxt = time.monotonic() + 5
                 reason, idle, held, _ = verdict(rec)
                 if reason in ("stall", "max-hold"):
                     killed = reason
@@ -564,7 +552,7 @@ def cmd_watchdog(a):
 
 
 def cmd_wait(a):
-    end, me = now() + a.deadline, os.getpid()
+    end, me = time.monotonic() + a.deadline, os.getpid()
     last_reap = 0
     while True:
         if a.pid is not None and not alive(a.pid):
@@ -588,7 +576,7 @@ def cmd_wait(a):
                     check_lock(lk)
             finally:
                 os.close(fd)
-        if now() > end:
+        if time.monotonic() > end:
             print("runkit-lock: wait gave up after %ds" % a.deadline, file=sys.stderr)
             return 75
         time.sleep(a.poll)
@@ -604,8 +592,17 @@ def cmd_beat(a):
 
 def cmd_timeout(a):
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
-    ch = subprocess.Popen(cmd, start_new_session=True)
+    import runkit_end
+    leash = runkit_end.Leash()
+    try:
+        ch = subprocess.Popen(cmd, start_new_session=True)
+        leash.hold(ch.pid, ch.pid)
+        return timed(ch, cmd, a.secs)
+    finally:
+        leash.done()
 
+
+def timed(ch, cmd, secs):
     def fwd(sig, _f):
         try:
             os.killpg(ch.pid, sig)
@@ -614,9 +611,9 @@ def cmd_timeout(a):
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, fwd)
     try:
-        rc = ch.wait(timeout=a.secs)
+        rc = ch.wait(timeout=secs)
     except subprocess.TimeoutExpired:
-        print("runkit-lock: timeout %ds, killing the group of %s" % (a.secs, cmd[0]), file=sys.stderr)
+        print("runkit-lock: timeout %ds, killing the group of %s" % (secs, cmd[0]), file=sys.stderr)
         kill_tree(ch.pid, ch.pid, grace=3.0)
         ch.wait()
         return 124

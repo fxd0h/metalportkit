@@ -562,7 +562,9 @@ with a deprecation line. See tools/labfarm/README.md.
 process, its ancestors and other runkit supervisors are never counted, so a pattern found in the job's own arguments cannot block it.
 
 Limits: the registry is per `$MPK_RUNKIT_HOME` on one machine. A job whose supervisor is killed with SIGKILL keeps running as an orphan:
-it is reported as `lost` with its pid, and runkit does not adopt it. The idle check reads CPU time from `ps` every `[jobs] idle_poll`
+it is reported as `lost` with its pid, and runkit does not adopt it. What stays with it is a leash (`lib/runkit_end.py`, a waiting
+shell): it keeps the job's time cap and the memory floor until the job is over. At a cap, a cancel or the floor everything below the job
+is ended, also what ignores SIGTERM or opened a session of its own; a daemon that had left the tree before is not found. The idle check reads CPU time from `ps` every `[jobs] idle_poll`
 seconds and watches output growth only for jobs with an output file (`runkit start` always has one). CI runs the suite on macOS;
 on Linux x86_64 it was last run on 12 Dec 2026.
 

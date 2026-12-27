@@ -171,6 +171,34 @@ class Floor(Base):
         self.assertEqual(job.returncode, -signal.SIGKILL)
         self.until("logged", lambda: "by SIGKILL" in self.log())
 
+    def test_many_small_ones_are_stopped_as_one_big_one_is(self):
+        jobs = [self.python_job(30, self.ours) for _ in range(6)]
+        self.watcher(MPK_RUNKIT_MEMWATCH_MIN_MB="120")
+        write(self.mem, FLOOR)
+        self.until("all small jobs stopped", lambda: all(j.poll() is not None for j in jobs), 30)
+        self.assertIn("6 of them are stopped together", self.alerts())
+
+    def test_it_stops_also_when_nothing_can_be_written(self):
+        """A full disk, a folder that lost its rights: words are lost, the guard is not."""
+        job = self.python_job(30, self.ours)
+        self.watcher()
+        d = os.path.join(self.home, "memwatch")
+        for f in ("watch.log", "alerts.log"):
+            if os.path.exists(os.path.join(d, f)):
+                os.remove(os.path.join(d, f))
+            os.makedirs(os.path.join(d, f))
+        os.chmod(d, 0o555)
+        self.addCleanup(os.chmod, d, 0o755)
+        write(self.mem, FLOOR)
+        self.until("job stopped", lambda: job.poll() is not None, 15)
+
+    def test_small_ones_that_are_small_together_too_are_left(self):
+        job = self.python_job(30, self.ours)
+        self.watcher(MPK_RUNKIT_MEMWATCH_MIN_MB="500")
+        write(self.mem, FLOOR)
+        self.until("alert", lambda: "nothing of ours to stop" in self.alerts(), 30)
+        self.assertIsNone(job.poll())
+
     def test_without_roots_it_only_alerts(self):
         job = self.python_job(30, self.ours)
         self.watcher(MPK_RUNKIT_MEMWATCH_ROOTS="")
