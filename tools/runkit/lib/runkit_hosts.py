@@ -59,7 +59,7 @@ def look_far(name, cmd):
         rc, text, err = -1, "", str(e)
     lines = text.splitlines()
     if rc or END not in lines:
-        last = [x.strip() for x in err.splitlines() if x.strip()]
+        last = [x.strip() for x in err.splitlines() if x.strip() and not x.startswith("env: use -")]       # GNU env adds a hint behind its error
         return dict(out, error="exit %d%s" % (rc, ": " + last[-1][:200] if last else ""))
     try:
         for line in lines:

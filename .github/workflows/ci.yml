@@ -64,6 +64,26 @@ jobs:
       - name: selftest counts (one source - the summary line each selftest prints)
         if: always()
         run: grep -h -E '^(runkit|labfarm|tools) selftest:' target/selftest-*.log | tee -a "$GITHUB_STEP_SUMMARY"
+  scripts-linux:
+    # The same suite where runkit runs on Linux; the parts that need a Mac are named in selftest.sh.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: python dependencies (a failed install fails the job)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet numpy zstandard
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          mkdir -p target
+      - name: runkit selftest
+        # about 15 minutes; ended by itself at 30, so that what follows still runs and says which part stood
+        run: timeout 1800 bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
+      - name: the parts that did not finish
+        if: failure()
+        run: |
+          for f in tools/runkit/scratch/selftest-*/part-*.txt; do
+            tail -1 "$f" | grep -q '^runkit selftest:' || { echo "== $f"; tail -40 "$f"; }
+          done
   clean-machine:
     # The one command as a new Mac meets it: a release made of this commit, `curl | sh`, empty HOME, no git, cc, python3, Homebrew or Rust in reach.
     # On Linux the machine's own Python and zstd are used; the rest is the same.

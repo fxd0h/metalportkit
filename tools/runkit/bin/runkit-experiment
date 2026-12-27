@@ -66,6 +66,7 @@ Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; ex
 import json
 import os
 import signal
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
@@ -335,6 +336,9 @@ def main(a):
         return V.finish("experiment-check", "VOID" if void else "PASS", len(p["arms"]), mode=p["mode"])
     if not o.get("out"):
         raise E.EngineError("--out DIR is required (results never go to a temporary directory)")
+    job = E.J.book(ad, [cmd] + a)
+    if job:                                             # it is booked by its memory and closes no queue
+        return subprocess.run(job).returncode
     eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode,
                    repeats=int(o["repeats"]) if o.get("repeats") else None, echo=not o.get("json"))
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # else the program, its settings and its helpers would stay behind

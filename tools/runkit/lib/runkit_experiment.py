@@ -33,6 +33,7 @@ import runkit_config  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_disturb as DI  # noqa: E402
+import runkit_judges as J  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
 import runkit_screen  # noqa: E402
@@ -69,6 +70,8 @@ DEFAULTS = {
     "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
+    "judges": None,                     # "time" | "picture" | "memory": what may run beside it (runkit_judges); None: the busy pattern decides
+    "need_mb": None,                    # picture, memory: what one run needs, until the queue has measured it
     "screen": None,                     # "on": a lit, unlocked screen from start to end, else no start and VOID; "any" or left out: it runs and the verdict warns
     "held_back": None,                  # {"gpu_busy_pct" (60), "power_under_pct" (70), "clock_under_pct" (95), "usual": {"system_w","gpu_mhz"}, "min_earlier" (3)}: a run of a busy GPU in the fast mode far under the usual power and clock is VOID; on with `machine`, false = off
     "turns": None,                      # {"files": GLOB, "mine": NAME}: a file of that kind with another name = somebody else has the machine, no start
@@ -265,6 +268,8 @@ def _check_guards(a, path):
         raise EngineError('adapter %s: gpu_alone is {"max_pct": N, "ok": [PROGRAM...], "tools": [PROGRAM...]}, or false' % path, 2)
     if ga and a.get("machine") is None:
         raise EngineError('adapter %s: gpu_alone needs the recorder (adapter key "machine")' % path, 2)
+    if J.wrong(a):
+        raise EngineError("adapter %s: %s" % (path, J.wrong(a)), 2)
     if a.get("screen") not in (None, "on", "any"):
         raise EngineError('adapter %s: screen is "on" or "any"' % path, 2)
     hb = a.get("held_back")
@@ -1801,6 +1806,10 @@ class Engine:
                               % (len(bad), "; ".join("%s (%s)" % (p["guard"], p["why"]) for p in bad), self.a.get("_path")), 78)
 
     def run(self):
+        with J.Told(self.a):
+            return self.run_all()
+
+    def run_all(self):
         self.need_proofs()
         turn = not_my_turn(self.a.get("turns"), os.path.dirname(self.a["_path"]))
         if turn:
@@ -2138,6 +2147,9 @@ def judge(plan, runs, a):
                 for k in D.FIGURES + ("risk", "n_base", "n_cand", "why", "provenance", "clock", "work"):
                     if k != "work" or work:
                         comp[k] = judged[0].get(k)
+        if J.no_speed(a) and comp["decision"] != "VOID":
+            comp = {k: v for k, v in comp.items() if k in ("base", "cand", "n_base", "n_cand", "label", "runs_per_label")}
+            comp.update(decision="NOT JUDGED", verdict="PASS", why="the experiment judges the %s: other jobs ran beside it, its times say nothing" % a["judges"])
         comps.append(comp)
     many = sum(x["decision"] in ("FASTER", "SLOWER") or "sees" in x for x in comps)
     if many > 1:                                       # each comparison takes the risk by itself

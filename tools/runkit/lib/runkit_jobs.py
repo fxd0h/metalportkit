@@ -37,6 +37,7 @@ import runkit_config as cfg  # noqa: E402
 import runkit_end
 import runkit_gpurestart as gpurestart  # noqa: E402
 import runkit_health as health  # noqa: E402
+import runkit_judges as judges  # noqa: E402
 import runkit_book as book  # noqa: E402
 import runkit_mem as mem  # noqa: E402
 import runkit_memwatch
@@ -246,7 +247,7 @@ def make_record(a):
         "rc": None, "sig": None, "exit": None, "queued_at": now(), "started_at": None, "finished_at": None,
         "heartbeat": now(), "waiter": None, "pid": None, "pgid": None, "ready": False, "waiting": "",
         "waiting_for": [], "expected_start": None, "fix": "",
-        "asked_at": None, "short": None, "no_room": False, "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
+        "asked_at": None, "closing": None, "short": None, "no_room": False, "drain_max": drain, "held_since": None, "asides": 0, "asking_since": None, "holds": None,   # asides: the next drain is 2^asides longer
         # --after-mark: until the mark is there the job asks for nothing; `aside` makes older copies pass it too
         "after_mark": [os.path.abspath(a["after_mark"][0]), a["after_mark"][1]] if a.get("after_mark") else None,
         "mark_wait": bool(a.get("after_mark") or a.get("after_jobs")),
@@ -420,6 +421,8 @@ class Admission(object):
         old = cfg.old_heavy_lock()
         if not self.busy_val and old and cfg.lock_held(old):
             self.busy_val = "an older runkit holds %s" % old
+        if not self.busy_val and not self.job["no_hold"] == "started by an experiment":
+            self.busy_val = judges.closes(tree_up(os.getpid()))
         if not self.busy_val and self.busy_exe:
             import runkit_app
             app = runkit_app.running(self.busy_exe)
@@ -451,6 +454,9 @@ class Admission(object):
                 continue
             if r.get("pid"):
                 out |= tree_of(rows, r["pid"])
+        for x in judges.running():              # its times are not judged: others may run beside its program
+            if x["judges"] != "time":
+                out |= tree_of(rows, x["pid"])
         return out
 
     def not_asking(self, r):
@@ -592,27 +598,15 @@ class Admission(object):
 
     def quiet_slot(self):
         """(what, why) of runkit_gather for this job. A short timing job writes down once when it asked."""
-        gather_s = float(conf("jobs", "gather_s", 240.0))
-        if not gather_s:
+        if not float(conf("jobs", "gather_s", 240.0)):
             return "", ""
         j, t = self.job, now()
         if is_short(j.d) and not j["asked_at"]:
             j.set(asked_at=t)
-        recs, waiting, others = [], set(), []
-        fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-        for r in live_recs() + [r for r in _done.values() if (r.get("finished_at") or 0) > t - 6 * 3600]:     # a slot is told by its ended jobs too
-            r = j.d if r["id"] == j["id"] else r
-            if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
-                others.append((r, known_left(r, t)))
-            if t - r["queued_at"] > 6 * 3600 or not runkit_gather.known(r) or not is_short(r) or r.get("mark_wait"):
-                continue
-            if r["state"] == "queued" and r["id"] != j["id"] and (now() - (r.get("heartbeat") or 0) > fresh or classify(r, reap=False)[0] != "queued"):
-                continue                # its waiter is gone: it holds nobody
-            if r["state"] == "queued" or r.get("started_at"):
-                recs.append(r)
-                if r["state"] == "queued":
-                    waiting.add(r["id"])
-        what, text, ids, start = runkit_gather.decide(j.d, known_s(j.d), recs, waiting, others, t, gather_s, patience_s(), sched.at)
+        s, others = slot_now(t, j.d)
+        what, text, ids, start = runkit_gather.decide(j.d, known_s(j.d), s, others, t, patience_s(), sched.at)
+        if what == "go" and others and not s["begun"] and not j["closing"]:
+            j.set(closing=t)
         return what, sched.Why(text, ids, start) if text else ""
 
     def _give_up_place(self):
@@ -856,8 +850,9 @@ def decision_state(st, note_base=True):
     elif note_base:
         write_json(bp, dict(wired=snap["wired"], gpu=snap["gpu_inuse"], foreign=foreign, at=now()))
     mach = sched.machine(snap)
+    gather = float(conf("jobs", "gather_s", 240.0)) > 0
     todo = [dict(sched.needs(r["class"], sched.profile(r["kind"], mach), snap["memsize"], snap["ncpu"], r.get("need_mb"),
-                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")), curves=curves_of(r["kind"]), again=bool(r.get("again")),
+                             r.get("need_wired_mb"), r.get("need_cores"), st, r.get("force_need")), curves=curves_of(r["kind"]), again=bool(r.get("again")), gathered=gather and is_short(r),
                  id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"])
             for r in waiting]
     return todo, running, sched.world(snap, running, base, foreign)
@@ -871,6 +866,35 @@ def seconds_left(r, t):
         p = sched.profile(r.get("kind") or sched.kind_of(r.get("cmd") or []), sched.machine()) or {}
         e = p["seconds"] * 1.2 + 2 if p.get("n") and p.get("seconds") is not None else None
     return None if e is None else max(0.0, r["started_at"] + e - t)
+
+
+def slot_now(t, me=None):
+    """(the slot of short timing jobs that counts now or None, [(running job, seconds left at most)]). me: the record of the job that asks."""
+    recs, waiting, others, more = [], set(), [], False
+    fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
+    for r in live_recs() + [r for r in _done.values() if (r.get("finished_at") or 0) > t - 6 * 3600]:     # a slot is told by its ended jobs too
+        mine = bool(me) and r["id"] == me["id"]
+        r = me if mine else r
+        if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
+            others.append((r, drain_rest(r, t)))
+        if r["state"] == "queued" and not mine and (r.get("mark_wait") or t - (r.get("heartbeat") or 0) > fresh or classify(r, reap=False)[0] != "queued"):
+            continue                    # its waiter is gone, or it asks for nothing yet: it holds nobody
+        if t - r["queued_at"] > 6 * 3600 or not runkit_gather.known(r) or not is_short(r) or r.get("mark_wait"):
+            more = more or r["state"] == "queued"
+            continue
+        if r["state"] == "queued" or r.get("started_at"):
+            recs.append(dict(r, expect_s=known_s(r)) if r["state"] == "queued" else r)
+            if r["state"] == "queued":
+                waiting.add(r["id"])
+    return runkit_gather.slot(recs, waiting, others, t, float(conf("jobs", "gather_s", 240.0)), float(conf("jobs", "slot_every_s", 1200.0)), patience_s(),
+                              float(conf("jobs", "slot_worth_s", 60.0)), more), others
+
+
+def slot_line():
+    if not float(conf("jobs", "gather_s", 240.0)):
+        return ""
+    s, _ = slot_now(now())
+    return runkit_gather.line(s, now(), patience_s(), sched.at) if s else ""
 
 
 def drain_rest(r, t):
@@ -2908,6 +2932,9 @@ def cmd_jobs(argv):
                 print(timing_line(x))
             import runkit_loosewatch
             line = runkit_loosewatch.line()
+            if line:
+                print(line)
+            line = slot_line()
             if line:
                 print(line)
             line = room_line()

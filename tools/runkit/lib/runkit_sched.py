@@ -730,7 +730,7 @@ def plan(waiting, running, w, st, now):
         if not why:
             busy.append(dict(q, started=now, real=0, age=0))
         elif q["cls"] == "timing":
-            drain = drain or q
+            drain = drain or (None if q.get("gathered") else q)     # a slot has said already who may still start (runkit_gather)
         elif not timing and now - q["queued_at"] >= st["pass_s"]:
             older.append(q)
     return out

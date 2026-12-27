@@ -29,6 +29,8 @@ hold_min = 6                  # queue report: a job that held its place this lon
 wait_min = 2                  # ... while another waited behind it this long
 watch_every = 60              # runkit wait --report: seconds between looks
 # again = ["render-*", "class:cpu"]   # these kinds or classes may run twice: ended to make room, they are queued once more (--again)
+slot_every_s = 1200           # short timing jobs gather: at most one quiet slot in this time ...
+slot_worth_s = 60             # ... and it closes the queue when all that runs ends within its own length, or this
 no_room_s = 60                # a job that other programs leave no room for ends with 77 after this long (0 = waits)
 host_misses = 3               # ... --host: looks in a row without an answer that end the wait
 host_timeout_s = 25           # ... --host: seconds one machine has for one look
