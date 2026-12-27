@@ -615,17 +615,15 @@ class WatcherStoodStill(unittest.TestCase):
         d = path("still-out")
         write("still-out/f", "x")
         job = subprocess.Popen([PY, "-c", "import sys, time\nwhile 1:\n open(sys.argv[2] + '/f', 'a').write('x')\n time.sleep(0.3)", mark, d])
-        dead = subprocess.Popen([PY, "-c", "import time; time.sleep(60)", mark, os.path.dirname(write("still-dead/f", "x"))])
-        w = subprocess.Popen([PY, B("runkit-stall-watch"), "--match", mark, "--dir-regex=" + mark + r" (\S+)", "--stall", "4", "--interval", "1", "--log", path("still.log")],
+        dead = subprocess.Popen([PY, "-c", "import time; time.sleep(900)", mark, os.path.dirname(write("still-dead/f", "x"))])
+        w = subprocess.Popen([PY, B("runkit-stall-watch"), "--match", mark, "--dir-regex=" + mark + r" (\S+)", "--stall", "20", "--interval", "1", "--log", path("still.log")],
                              env=home("still"), stdout=subprocess.DEVNULL)
         try:
             time.sleep(1.5)
-            self.stopped_together(w, job, 6)
+            self.stopped_together(w, job, 24)          # longer than the stall time
             time.sleep(1)
             self.assertIsNone(job.poll(), "a job that slept with its watcher was ended")
-            end = time.time() + 15
-            while dead.poll() is None and time.time() < end:
-                time.sleep(0.2)
+            looks.until(lambda: dead.poll() is not None, "the silent job is ended")
             self.assertIsNotNone(dead.poll(), "a silent job must still be ended")
             self.assertIsNone(job.poll())
         finally:

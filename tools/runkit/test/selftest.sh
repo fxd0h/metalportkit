@@ -521,7 +521,11 @@ if want jobs || want wait || want slots || want idle || want queue || want cap |
   R=$B/runkit
   jf() { python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1]+"/jobs/"+sys.argv[2]+".json")).get(sys.argv[3]); print("" if v is None else v)' "$MPK_RUNKIT_HOME" "$1" "$2"; }
   jid() { sed -n 's/^JOB \([^ ]*\) .*/\1/p' <<<"$1"; }
-  killjob() { kill -9 -- "-$(jf "$1" pgid)" 2>/dev/null; kill -9 "$(jf "$1" waiter)" 2>/dev/null; }
+  # killed with its supervisor, once it has decided to run or to wait (before that it may have no pid yet); back when both are gone
+  killjob() {
+    looked "$1"; local w g; w=$(jf "$1" waiter); g=$(jf "$1" pgid)
+    kill -9 "$w" 2>/dev/null; kill -9 -- "-$g" 2>/dev/null          # the supervisor first, or it may write down the end of its job
+    [ -z "$w" ] || await "! ps -o stat= -p $w | grep -qv Z"; }
 fi
 
 if want wait; then
@@ -964,7 +968,7 @@ if want limit; then
   "$R" jobs --ack-lost >/dev/null
   # a job past the time its kind usually takes is named so, by the job that waits for it and by the queue report
   seed usual 0.2; JH=$(jid "$("$R" start --class check --slots 1 --kind usual --timeout 600 -- bash -c "$hold" "$T/never")"); JM=$(jid "$("$R" start --class measured -- true)")
-  JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3
+  JB=$(jid "$("$R" start --class check --slots 1 -- true)"); looked $JH $JM $JB; sleep 3
   out=$(MPK_RUNKIT_JOBS_HOLD_MIN=0.01 MPK_RUNKIT_JOBS_WAIT_MIN=0.01 "$R" jobs --report)
   eq "limit: a job past its usual time is named" "$(grep -c "QUEUE job $JM .*waits for $JH .*LONGER THAN USUAL" <<<"$out") $(grep -c "QUEUE job $JH .*LONGER THAN USUAL.*1 waiting: $JB" <<<"$out")" "1 1"
   stop "$JM"; killjob "$JH"; gone "$JB"; "$R" jobs --ack-lost >/dev/null
@@ -1016,11 +1020,7 @@ SH
   both wait --report --poll 0.3 --timeout 30 > "$H/wait.out"; grep -q "^local: QUEUE job $JS " "$H/wait.out"; ok "hosts: this machine is looked at too" $?
   # lost: what was lost before the first look is no news; what is lost later is, once, also between two waits
   killjob "$JS"; "$R" wait --job "$JW" --timeout 20 >/dev/null; rm -f "$here/report-lost-seen.json"
-  # it is killed once it runs (before that it has no pid to kill), and is lost once its supervisor is gone
-  lose1() {
-    local j w; j=$(jid "$(on host-a "$R" start --class check --slots 2 -- sleep 60)")
-    await "[ \"\$(MPK_RUNKIT_HOME=$H/host-a jf $j state)\" = running ]"; w=$(on host-a jf "$j" waiter)
-    on host-a killjob "$j"; await "! ps -o stat= -p $w | grep -qv Z"; echo "$j"; }
+  lose1() { local j; j=$(jid "$(on host-a "$R" start --class check --slots 2 -- sleep 60)"); on host-a killjob "$j"; echo "$j"; }
   JL=$(lose1); both wait --report --poll 0.3 --timeout 1 > "$H/lost.out" 2> "$H/lost.err"
   eq "hosts: a job lost before the first look does not end the wait, and is said on stderr" "$? $(grep -c 'host-a: 1 job(s) were lost before the first look' "$H/lost.err")" "75 1"
   JN=$(lose1); both wait --report --poll 0.3 --timeout 30 > "$H/lost.out"; rc=$?

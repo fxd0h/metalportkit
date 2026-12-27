@@ -33,7 +33,7 @@ tools/runkit/test/selftest.sh	sleep 4; kill $wp; wait $wp 2>/dev/null      # sev
 tools/runkit/test/selftest.sh	( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1	OPEN: not yet converted
 tools/runkit/test/selftest.sh	"$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)	OPEN: not yet converted
 tools/runkit/test/selftest.sh	JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- bash -c "$hold" "$T/h-$kind")"); [ $kind = pasthistory ] && sleep 3.5	OPEN: not yet converted
-tools/runkit/test/selftest.sh	JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	JB=$(jid "$("$R" start --class check --slots 1 -- true)"); looked $JH $JM $JB; sleep 3	subject is real time: the holder must be past the usual time of its kind, a slower machine is further past
 tools/runkit/test/selftest.sh	sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM"	OPEN: not yet converted
 tools/runkit/test/selftest.sh	( sleep 1.5; rm "$H/host-b/down" ) & both wait --report --poll 0.5 --misses 60 --timeout 5 > "$H/back.out" 2>/dev/null; rc=$?; wait $!	OPEN: not yet converted
 tools/runkit/test/selftest.sh	JH=$(jid "$(on host-a "$R" start --class check --slots 2 --timeout 600 -- sleep 60)"); JM=$(jid "$(on host-a "$R" start --class measured -- true)"); sleep 2	OPEN: not yet converted
