@@ -455,6 +455,9 @@ class Client:
         got = self.hook_commands()
         if not got:
             return ("absent", "hooks", "none of ours in %s" % self.hooks_file(), fix)
+        on, broken = guards()
+        if broken:                                               # said first: with it the hook of pre-tool refuses everything
+            return ("broken", "hooks", broken, "mend that file (JSON)")
         for event in ("session-start", "pre-tool"):
             if event not in got:
                 return ("broken", "hooks", "the %s hook is missing in %s" % (event, self.hooks_file()), fix)
@@ -465,12 +468,12 @@ class Client:
         left = self.left_for_user()
         if left:
             return ("absent", "hooks", "in place and running by hand, but " + left[0], left[1])
-        return ("ok", "hooks", "in %s, both run; guards on: %s" % (self.hooks_file(), guards()), "")
+        return ("ok", "hooks", "in %s, both run; guards on: %s" % (self.hooks_file(), on), "")
 
 
 def guards():
     rc, out, err = run([sys.executable, DISPATCH, "--guards"], timeout=20)
-    return out.strip() if rc == 0 else "unknown (%s)" % err.strip()[-200:]
+    return out.strip(), "" if rc == 0 else err.strip()[-300:] or "which guards are on cannot be told"
 
 
 def ask_server(command, env, cwd):

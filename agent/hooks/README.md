@@ -50,6 +50,8 @@ Check one: `echo '{"tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' 
 | `timing_check_cmd` | timing | exit 0 = free, default `runkit-timing status`. The batch hold of runkit's state directory is read too. Until 0.3.0 the default and the example named `labfarm timing status`, which labfarm no longer has: change it in a copied `hooks.json`, or every heavy command is blocked |
 | `local_roles`, `hosts`, `classes`, `forbid`, `role_mode` | role | see the script's docstring; `hosts` maps a name used with `ssh`, `scp`, `rsync`, `labfarm run` to roles |
 
+A settings file that is there and cannot be read refuses every shell command and names the file: which guards you wanted is then not known. `MPK_ASKED=1` in front of a command lets that one pass, to mend it.
+
 Environment `MPK_<KEY>` overrides a string key. A hook never breaks the session on input it does not understand
 (non-Bash tool, bad JSON): it allows. These hooks catch mistakes; they are not a security boundary, because a shell
 has many ways to delete or to run a job. Keep your permission rules as the real boundary.

@@ -155,6 +155,13 @@ def machine(name):
     die("unknown machine %r (known: %s)" % (name, ", ".join(m.name for m in all_machines())))
 
 
+# A slot belongs to the wrapper that took it and to the job below it: a wrapper that was killed leaves the job running, and the slot with it.
+TAKEN = r'''
+alive() { [ -s "$1" ] && { kill -0 "$(cat "$1")" 2>/dev/null || kill -0 -- "-$(cat "$1")" 2>/dev/null; }; }
+works() { alive "$1/runner" || alive "$1/job"; }
+taken() { alive "$1/pid" || works "$1"; }
+'''
+
 PROBE = r'''
 R=%(root)s; [ -d "$R" ] || R=$(dirname "$R"); [ -d "$R" ] || R=/
 os=$(uname -s)
@@ -165,7 +172,7 @@ if [ "$os" = Darwin ]; then cores=$(sysctl -n hw.ncpu); load=$(sysctl -n vm.load
 disk=$(df -Pk "$R" | awk 'NR==2{printf "%%d",$4/1048576}')
 [ -n "$MPK_LABFARM_TEST_DISK_GB" ] && disk=$MPK_LABFARM_TEST_DISK_GB
 [ -n "$MPK_LABFARM_TEST_LOAD" ] && load=$MPK_LABFARM_TEST_LOAD
-S=%(state)s; slots=0; for d in "$S"/locks/slot*; do [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null && slots=$((slots+1)); done
+S=%(state)s; slots=0; ''' + TAKEN + r'''for d in "$S"/locks/slot[0-9]*; do case $d in *.stale.*) continue;; esac; taken "$d" && slots=$((slots+1)); done
 tl=0; %(rk)s status --quiet >/dev/null 2>&1; [ $? -eq 1 ] && tl=1
 echo "freepct=${f:-0} cores=${cores:-1} load=${load:-0} diskgb=${disk:-0} busyslots=$slots timing=$tl"
 '''
@@ -299,8 +306,8 @@ def cmd_pick(a):
 
 
 # ------------------------------------------------------------------ remote run
-RUN = r'''
-S=%(state)s; mkdir -p "$S/locks"
+RUN = TAKEN + r'''
+S=%(state)s; mkdir -p "$S/locks"; S=$(cd "$S" && pwd)
 w=0
 got=
 while [ -z "$got" ]; do
@@ -308,8 +315,7 @@ while [ -z "$got" ]; do
   while [ "$i" -lt %(slots)d ]; do
     L=$S/locks/slot$i
     if mkdir "$L" 2>/dev/null; then echo $$ > "$L/pid"; got=$L; break; fi
-    p=$(cat "$L/pid" 2>/dev/null)
-    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then mv "$L" "$L.stale.$$" 2>/dev/null && { rm -f "$L.stale.$$/pid"; rmdir "$L.stale.$$"; }; fi
+    if [ -s "$L/pid" ] && ! taken "$L"; then mv "$L" "$L.stale.$$" 2>/dev/null && { rm -f "$L.stale.$$/pid" "$L.stale.$$/runner" "$L.stale.$$/job"; rmdir "$L.stale.$$"; }; fi
     i=$((i+1))
   done
   [ -n "$got" ] && break
@@ -318,9 +324,10 @@ while [ -z "$got" ]; do
   sleep %(poll)d; w=$((w+%(poll)d))
 done
 pid=
-cleanup() { rm -f "$got/pid"; rmdir "$got" 2>/dev/null; }
+cleanup() { rm -f "$got/pid" "$got/runner" "$got/job"; rmdir "$got" 2>/dev/null; }
 trap 'cleanup' EXIT
-trap '[ -n "$pid" ] && { kill -TERM $pid 2>/dev/null; kill -TERM -- -$pid 2>/dev/null; }; exit 143' HUP INT TERM
+# told to end: the job is told too. One that does not listen keeps the slot, the next caller takes it when that job has ended.
+trap '[ -n "$pid" ] && { kill -TERM $pid 2>/dev/null; kill -TERM -- -$pid 2>/dev/null; sleep 0.2; works "$got" && trap - EXIT; }; exit 143' HUP INT TERM
 %(freeblock)s
 cd %(cwd)s || exit 4
 export MPK_LABFARM_MACHINE=%(name)s MPK_LABFARM_JOBS=$J
@@ -328,12 +335,12 @@ export MPK_LABFARM_MACHINE=%(name)s MPK_LABFARM_JOBS=$J
 RKB=%(rkbin)s
 if [ -x "$RKB" ] || command -v "$RKB" >/dev/null 2>&1; then
   # runkit-timing waits while a timing run holds the machine (exit 75) and registers the job's process group for pausing
-  %(rk)s job --wait %(wait)d --poll %(poll)d %(nopause)s -- nice -n %(nice)d sh -c %(cmd)s &
+  %(rk)s job --wait %(wait)d --poll %(poll)d %(nopause)s -- nice -n %(nice)d sh -c 'echo $$ > "$0/job"; exec sh -c "$1"' "$got" %(cmd)s &
 else
   echo "labfarm: runkit-timing not found on %(name)s: this job cannot wait for or be paused by a timing run" >&2
-  perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' nice -n %(nice)d sh -c %(cmd)s &
+  perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' nice -n %(nice)d sh -c 'echo $$ > "$0/job"; exec sh -c "$1"' "$got" %(cmd)s &
 fi
-pid=$!
+pid=$!; echo $pid > "$got/runner"
 wait $pid; rc=$?
 exit $rc
 '''

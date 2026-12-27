@@ -66,6 +66,31 @@ class T(unittest.TestCase):
         rc, _, err = hook("fresh-gate-before-run.py", "./bench.sh", {"gate_cmd": "/nonexistent/gate --", "run_pattern": r"bench"})
         self.assertEqual(rc, 2); self.assertIn("could not run", err)
 
+    def test_gate_sees_the_settings_of_the_command(self):
+        """A setting written before the command reaches the gate as the run would get it."""
+        gate = stub("gate-env", '#!/bin/sh\n[ -z "${APP_BAD-}" ] || { echo "unknown variable APP_BAD=$APP_BAD"; exit 78; }\nexit 0\n')
+        cfg = {"gate_cmd": gate + " --wrap --", "run_pattern": r"^(\./)?bench\.sh"}
+        f = "fresh-gate-before-run.py"
+        for bad in ("APP_BAD=1 ./bench.sh", "env APP_BAD=1 ./bench.sh", "A=1 APP_BAD=1 nice -n 5 ./bench.sh", "export APP_BAD=1; ./bench.sh", "export APP_BAD=1\n./bench.sh",
+                    "APP_BAD=1 bash -c './bench.sh -s x'", "bash -c 'APP_BAD=1 ./bench.sh'", "APP_BAD=1; export APP_BAD; ./bench.sh", "set -a; APP_BAD=1; ./bench.sh"):
+            rc, _, err = hook(f, bad, cfg)
+            self.assertEqual(rc, 2, bad); self.assertIn("unknown variable APP_BAD=1", err, bad)
+        for good in ("./bench.sh", "GOOD=1 ./bench.sh", "APP_BAD=1 ls; ./bench.sh", "APP_BAD=1; ./bench.sh", "export APP_BAD=1; unset APP_BAD; ./bench.sh", "APP_BAD=1 env -u APP_BAD ./bench.sh"):
+            self.assertEqual(hook(f, good, cfg)[0], 0, good)
+        self.assertEqual(hook(f, "./bench.sh", cfg, {"APP_BAD": "1"})[0], 2)          # and what the session has set, as before
+        self.assertEqual(hook(f, "APP_BAD= ./bench.sh", cfg, {"APP_BAD": "1"})[0], 0)
+
+    def test_a_broken_settings_file_stops(self):
+        """A guard whose settings cannot be read is not off: it refuses and names the file."""
+        cp = os.path.join(WS, "broken.json")
+        for text in ('{"block_deletes": true,}', "[]", ""):
+            with open(cp, "w") as f:
+                f.write(text)
+            for script in ("fresh-gate-before-run.py", "refuse-heavy-while-timing.py", "warn-machine-role.py", "refuse-wide-search.py", "refuse-waiting-loops.py", "block-rm.py"):
+                rc, _, err = hook(script, "rm -rf x; ./bench.sh; cargo build; find / -name x; while pgrep x; do sleep 1; done", {}, {"MPK_HOOKS_CONFIG": cp})
+                self.assertEqual(rc, 2, (script, text)); self.assertIn("broken.json", err, script)
+        self.assertEqual(hook("warn-machine-role.py", "ls", {}, {"MPK_HOOKS_CONFIG": os.path.join(WS, "none.json")}), (0, "", ""))     # no file = no settings
+
     def test_timing(self):
         cfg = {"timing_check_cmd": self.timing}
         self.flag("held", False)
@@ -118,6 +143,14 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(hook("warn-machine-role.py", "ls", cfg), (0, "", ""))
 
+    def test_role_finds_the_host_behind_options(self):
+        cfg = {"local_roles": [], "hosts": {"timebox": ["timing"]}, "role_mode": "block"}
+        for bad in ("ssh timebox cargo build", "ssh -p 22 timebox cargo build", "ssh -p22 timebox cargo build", "ssh -o BatchMode=yes -i ~/.ssh/k me@timebox 'cargo build'", "ssh -tt -l me timebox make -j8",
+                    "ssh -vp 22 timebox cargo build", "ssh -J jump:22 timebox cargo build", "ssh ssh://me@timebox:22 cargo build", "ssh timebox -p 22 cargo build", "ssh timebox -- cargo build", "mosh -p 60001 timebox cargo build",
+                    "ssh timebox 'cd app && nice make'", "labfarm run --src wt timebox -- cargo build", "labfarm run --src=wt timebox -- cargo build"):
+            self.assertEqual(hook("warn-machine-role.py", bad, cfg)[0], 2, bad)
+        for good in ("ssh -p 22 other cargo build", "ssh -l timebox other cargo build", "ssh -p 22 timebox uptime", "ssh -p 22 timebox"):
+            self.assertEqual(hook("warn-machine-role.py", good, cfg)[0], 0, good)
 
     def test_waiting_loops(self):
         f = "refuse-waiting-loops.py"

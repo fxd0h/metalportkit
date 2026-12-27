@@ -12,6 +12,7 @@ import json, os, re, shlex, sys
 SEP = re.compile(r"\|\||&&|;|\||&|\n|\$\(|`|\(|\)")
 WRAPPERS = {"sudo", "command", "exec", "nice", "nohup", "time", "env", "xargs", "taskpolicy", "builtin", "doas", "caffeinate", "timeout", "gtimeout",
             "stdbuf", "setsid", "chronic", "ionice", "arch"}
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 
 
@@ -19,13 +20,30 @@ def config_path():
     return os.environ.get("MPK_HOOKS_CONFIG") or os.path.expanduser("~/.metalportkit-agent/hooks.json")
 
 
-def config():
+def load():
+    """-> (settings, why): why is None, or says why the file that is there cannot be used. No file = no settings."""
+    p = config_path()
     try:
-        with open(config_path()) as f:
+        with open(p) as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    except (FileNotFoundError, NotADirectoryError):
+        return {}, None
+    except ValueError as e:
+        return {}, "%s is not JSON (%s)" % (p, e)
+    except OSError as e:
+        return {}, "%s cannot be read (%s)" % (p, e)
+    return (d, None) if isinstance(d, dict) else ({}, "%s holds no JSON object" % p)
+
+
+BROKEN = """The settings of the metalportkit guards are broken: %s. Which guards should look at this command is not known, so no shell command passes.
+Mend the file (it is JSON) with your editing tool, or put MPK_ASKED=1 in front of the one shell command that mends it."""
+
+
+def config():
+    d, why = load()
+    if why:                             # a broken file must not turn the guards off in silence
+        block(BROKEN % why)
+    return d
 
 
 def cfg(key, default=None):
@@ -147,38 +165,104 @@ def _split_line(line):
     return out
 
 
-def _look(words, depth):
-    while words and (words[0] in KEYWORDS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+class Cmd(list):
+    """The words of one simple command. env: what the shell line sets for it, {name: value, or None = taken away}."""
+    env = {}
+
+
+class Shell:
+    """What a shell line has set so far."""
+
+    def __init__(self, env=None):
+        self.env, self.plain, self.all = dict(env or {}), {}, False
+
+    def value(self, text):
+        look = lambda m: str((self.plain.get(m.group(1)) or self.env.get(m.group(1), os.environ.get(m.group(1)))) or "")
+        return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", look, text)
+
+    def set(self, word, export=False):
+        k, eq, v = word.partition("=")
+        if eq:
+            v = self.value(v)
+        elif k in self.plain:
+            v = self.plain[k]
+        else:
+            return
+        if export or self.all or self.env.get(k) is not None or k in os.environ and k not in self.env:
+            self.env[k] = v
+        else:
+            self.plain[k] = v
+
+    def run(self, words):
+        """A command that changes the shell itself."""
+        c, args = words[0], [w for w in words[1:] if ASSIGN.match(w) or re.match(r"^[A-Za-z_]\w*$", w)]
+        if c == "export" or c in ("declare", "typeset") and any(re.match(r"^-\w*x", w) for w in words[1:]):
+            for w in args:
+                self.set(w, True)
+        elif c == "unset":
+            for w in args:
+                self.env[w] = None
+                self.plain.pop(w, None)
+        elif c == "set" and len(words) > 1 and re.match(r"^[-+]\w*a", words[1]):
+            self.all = words[1][0] == "-"
+
+
+def _env_words(words, sh, env):
+    """What `env A=1 -u B` in front of the real command changes."""
+    i = next((k for k, w in enumerate(words) if os.path.basename(w) == "env"), None)
+    for k in range(i + 1, len(words)) if i is not None else ():
+        w = words[k]
+        if ASSIGN.match(w):
+            env[w.partition("=")[0]] = sh.value(w.partition("=")[2])
+        elif words[k - 1] == "-u" or w.startswith("--unset="):
+            env[w.rpartition("=")[2]] = None
+        elif w in ("-i", "-", "--ignore-environment"):
+            env.clear()
+            env.update((n, None) for n in os.environ if n not in ("PATH", "HOME"))
+
+
+def _look(words, depth, sh):
+    pre = []
+    while words and (words[0] in KEYWORDS or ASSIGN.match(words[0])):
+        if ASSIGN.match(words[0]):
+            pre.append(words[0])
         words = words[1:]
     if not words:
+        for a in pre:
+            sh.set(a)
         return
+    words = Cmd(words)
+    words.env = dict(sh.env, **{a.partition("=")[0]: sh.value(a.partition("=")[2]) for a in pre})
+    _env_words(words[:len(words) - len(effective(words))], sh, words.env)
+    sh.run(words)
     yield words
     w = effective(words)                             # sudo bash -lc '...'
     if not w or depth >= 3:
         return
     c = os.path.basename(w[0])
     if c == "eval":
-        for x in segments(" ".join(w[1:]), depth + 1):
+        for x in segments(" ".join(w[1:]), depth + 1, words.env):
             yield x
     i = next((k for k, x in enumerate(w) if k and re.match(r"^-[a-z]*c$", x)), 0)
     if i and c in SHELLS and i + 1 < len(w):
-        for x in segments(w[i + 1], depth + 1):
+        for x in segments(w[i + 1], depth + 1, words.env):
             yield x
     if c == "find":
         for k, x in enumerate(w):
             if x in ("-exec", "-execdir", "-ok", "-okdir"):
-                for y in _look(w[k + 1:], depth + 1):
+                for y in _look(w[k + 1:], depth + 1, Shell(words.env)):
                     yield y
 
 
-def segments(command, depth=0):
-    """Yield the word list of every simple command in a shell line, looking inside `sh -c '...'`, eval, find -exec and "$(...)" too."""
+def segments(command, depth=0, env=None):
+    """Yield the words (Cmd) of every simple command in a shell line, looking inside `sh -c '...'`, eval, find -exec and "$(...)" too."""
+    sh = Shell(env)
     for line in _lines(command):
         for words in _split_line(line):
-            for x in _look(words, depth):
+            for x in _look(words, depth, sh):
                 yield x
         for c in _inner(line) if depth < 3 else ():
-            for x in segments(c, depth + 1):
+            for x in segments(c, depth + 1, sh.env):
                 yield x
 
 

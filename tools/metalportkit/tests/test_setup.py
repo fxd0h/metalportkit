@@ -211,8 +211,8 @@ class T(unittest.TestCase):
             self.write(HOOKS[c], hooks.replace("dispatch.py", "dispatch.py-gone/agent/hooks/dispatch.py"))
             self.assertIn("does not run", self.doctor(c, 1)["hooks"]["detail"])
             self.write(HOOKS[c], hooks)
-        self.write(".metalportkit-agent/hooks.json", "{bad")
-        self.assertIn("is not JSON", self.doctor("agy", 0)["hooks"]["detail"])
+        self.write(".metalportkit-agent/hooks.json", "{bad")         # it stops the shell commands of every client: doctor is red
+        self.assertIn("is not JSON", self.doctor("agy", 1)["hooks"]["detail"])
         d = json.load(open(self.path(".gemini/config/mcp_config.json")))
         d["mcpServers"]["metalportkit"]["args"] = ["/gone/metalportkit_mcp.py"]
         self.write(".gemini/config/mcp_config.json", json.dumps(d))
@@ -278,6 +278,14 @@ class T(unittest.TestCase):
         self.assertEqual(self.hook("claude", "pre-tool", {"tool_name": "Read", "tool_input": {}}), (0, "", ""))
         self.write(".metalportkit-agent/hooks.json", json.dumps({"run_pattern": "^measure", "gate_cmd": "/gone/gate --"}))
         self.assertEqual(self.hook("codex", "pre-tool", send["codex"]("measure it"))[0], 2)
+        self.write(".metalportkit-agent/hooks.json", '{"block_deletes": true,}')      # a broken file turns no guard off in silence
+        for c in CLIENTS:
+            rc, out, err = self.hook(c, "pre-tool", send[c]("ls"))
+            self.assertEqual((rc, json.loads(out)["decision"]) if c == "agy" else rc, (0, "deny") if c == "agy" else 2, c)
+            self.assertIn("hooks.json", out + err)
+            self.assertEqual(self.hook(c, "pre-tool", send[c]("MPK_ASKED=1 ls")), (0, "", ""), c)      # the way to mend it with a shell
+            self.assertIn("hooks.json", self.hook(c, "session-start", {})[1])
+        self.write(".metalportkit-agent/hooks.json", "{}")
         for c in CLIENTS:
             self.assertIn("NOT connected", self.hook(c, "session-start", {})[1])
         self.mpk("setup", "--yes", "--client", "agy")

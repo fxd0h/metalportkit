@@ -19,21 +19,60 @@ CLASSES = {
 FORBID = {"timing": ["build", "analysis"], "analysis": ["timing"], "build": ["timing"]}
 
 
-def target(words, hosts):
+# Options whose value is the next word (or the rest of the same word), by command.
+VALUES = {"ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "mosh": "p", "rsync": "efTBM"}
+LONG = {"labfarm": ("--src", "--name", "--kind", "--jobs", "--wait", "--poll", "--pull"), "mosh": ("--ssh", "--port", "--server", "--client", "--predict", "--family")}
+
+
+def plain(c, words):
+    """Positions of the words that are neither options nor values of options, up to and with the first after `--`."""
+    i, short, long = 0, VALUES.get(c, ""), LONG.get(c, ())
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            i += 1
+            while i < len(words):
+                yield i
+                i += 1
+            return
+        if w.startswith("--") and len(w) > 2:
+            i += 2 if w in long else 1
+        elif w.startswith("-") and len(w) > 1:
+            k = next((n for n, x in enumerate(w[1:], 1) if x in short), 0)
+            i += 2 if k and k == len(w) - 1 else 1
+        else:
+            yield i
+            i += 1
+
+
+def host_name(x):
+    x = re.sub(r"^ssh://", "", x).split("/")[0].split("@")[-1]
+    return x.split(":")[0]
+
+
+def target(words):
+    """-> (host, the words that run there); host None = this machine."""
     w = h.effective(words)
     if not w:
-        return None
+        return None, []
     c = os.path.basename(w[0])
-    if c in ("ssh", "mosh") and len(w) > 1:
-        for x in w[1:]:
-            if not x.startswith("-"):
-                return x.split("@")[-1]
+    if c in ("ssh", "mosh"):
+        p = next(plain(c, w[1:]), None)
+        if p is None:
+            return None, []
+        rest = w[p + 2:]                    # ssh takes options behind the host too, up to the command
+        q = next(plain(c, rest), None)
+        return host_name(w[p + 1]), rest[q:] if q is not None else []
     if c == "labfarm" and len(w) > 2 and w[1] == "run":
-        return w[2]
-    for x in w[1:]:
-        if ":" in x and not x.startswith(("-", "/", "http")) and c in ("scp", "rsync"):
-            return x.split(":")[0].split("@")[-1]
-    return None
+        end = w.index("--") if "--" in w else len(w)
+        p = next(plain(c, w[2:end]), None)
+        return (w[p + 2] if p is not None else None), w[end + 1:]
+    if c in ("scp", "rsync"):
+        for p in plain(c, w[1:]):
+            x = w[p + 1]
+            if ":" in x and not x.startswith(("/", "http")):
+                return host_name(x), []
+    return None, []
 
 
 def main():
@@ -45,11 +84,12 @@ def main():
     forbid = dict(FORBID, **h.config().get("forbid", {}))
     msgs = []
     for words in h.segments(cmd):
-        host = target(words, hosts)
+        host, there = target(words)
         roles = hosts.get(host, []) if host else local
         text = " ".join(words)
+        look = [text] + [" ".join(h.effective(x)) for x in h.segments(" ".join(there))]      # what the other machine runs, each command of it
         for cls, rx in classes.items():
-            if re.search(rx, text) and any(cls in forbid.get(r, []) for r in roles):
+            if any(re.search(rx, x) for x in look) and any(cls in forbid.get(r, []) for r in roles):
                 bad = [r for r in roles if cls in forbid.get(r, [])]
                 msgs.append("'%s' looks like a %s job, but %s has role %s, which does not take %s jobs." %
                             (text[:80], cls, host or "this machine", "/".join(bad), cls))
