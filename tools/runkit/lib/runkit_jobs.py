@@ -295,6 +295,15 @@ def tree_of(rows, root):
     return seen
 
 
+def tree_up(pid):
+    """This process and all above it."""
+    t, out = sched.procs(), set()
+    while pid > 1 and pid not in out:
+        out.add(pid)
+        pid = t.get(pid, (0, ""))[0]
+    return out
+
+
 def group_gone(pgid):
     try:
         os.killpg(pgid, 0)
@@ -381,7 +390,7 @@ class Admission(object):
         self.busy_at, self.busy_val = t, ""
         try:
             hp = int(open(self.hold_file).read().split()[0])
-            if pid_alive(hp):
+            if pid_alive(hp) and hp not in tree_up(os.getpid()):        # a job started from inside the batch does not wait for it
                 self.busy_val = "a measured batch holds %s (pid %d)" % (self.hold_file, hp)
         except (OSError, ValueError, IndexError):
             pass

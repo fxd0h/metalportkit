@@ -344,6 +344,13 @@ class YieldTo(Base):
         rc, out = self.run_("runkit", "run", "--wait-max", 5, "--need-mb", 10, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 0, out)
 
+    def test_a_job_from_inside_the_batch_does_not_wait_for_it(self):
+        env = dict(MPK_RUNKIT_HEAVY_HOLD_FILE=self.d + "/hold")
+        self.file("hold", "%d x" % os.getpid())
+        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", **env)[0], 0)
+        self.file("hold", "%d x" % self.open_app().pid)
+        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", **env)[0], 75)
+
     def test_a_measurement_held_in_the_middle_is_void(self):
         j = self.start("runkit", "run", "--class", "timing", "--yield-to", self.name, "--", "sleep", 6)
         time.sleep(3)
@@ -354,6 +361,105 @@ class YieldTo(Base):
         out = j.communicate(timeout=60)[0]
         self.assertEqual(j.returncode, 79, out)
         self.assertIn("VOID", out)
+
+
+@unittest.skipUnless(MAC and os.environ.get("MPK_TEST_REAL_MEMORY") == "1", "takes 1.5 GB for real: MPK_TEST_REAL_MEMORY=1")
+class RealMemory(Base):
+    """Memory really taken and really read. Only the limit is moved, to 700 MB under what the machine has now, so nothing gets short."""
+    HOG = """import ctypes, mmap, os, sys, time
+time.sleep(float(sys.argv[3]))
+n = 1500 << 20
+m = mmap.mmap(-1, n)
+for i in range(0, n, 16384): m[i:i + 8] = os.urandom(8)
+if sys.argv[2] == 'wired':
+    b = ctypes.c_char.from_buffer(m)
+    if ctypes.CDLL(None, use_errno=True).mlock(ctypes.byref(b), ctypes.c_size_t(n)): sys.exit('mlock refused')
+open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid())); os.rename(sys.argv[1] + '.tmp', sys.argv[1])
+time.sleep(40)
+"""
+
+    def now(self):
+        import runkit_mem as mem
+        return mem.snapshot(gpu=False)
+
+    def hog(self, how, wait=0):
+        return [sys.executable, self.file("hog.py", self.HOG) or self.d + "/hog.py", self.d + "/hog", how, wait]
+
+    def limit(self):
+        return dict(MPK_RUNKIT_MEMGUARD_RT_AVAIL_MB=str((self.now()["ready"] >> 20) - 700))
+
+    def test_a_job_that_takes_the_memory_is_ended_at_the_floor(self):
+        lim = self.limit()
+        rc, out = self.run_("runkit", "run", "--need-mb", 100, "--", "sleep", 3, **lim)
+        self.assertEqual(rc, 0, "the limit alone stops nothing: " + out)
+        rc, out = self.run_("runkit", "run", "--need-mb", 100, "--", *self.hog("dirty", 1), **lim)
+        self.assertEqual(rc, 76, out)
+        self.assertIn("available memory", out)
+
+    def test_the_watcher_ends_a_process_that_no_job_started(self):
+        lim = dict(self.limit(), MPK_RUNKIT_MEMWATCH_ROOTS=self.d)
+        small = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", self.d], cwd=self.d)
+        self.left.append(small.pid)
+        self.addCleanup(lambda: small.poll() is None and (small.kill(), small.wait()))
+        self.start("runkit", "memwatch", "run", **lim)
+        time.sleep(2)
+        p = subprocess.Popen([str(x) for x in self.hog("dirty", 1)], cwd=self.d)
+        self.left.append(p.pid)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        self.until("the big one is gone", lambda: p.poll() is not None, 25)
+        self.assertLess(p.returncode, 0, "it was stopped, it did not end by itself")
+        self.assertIsNone(small.poll(), "the small one goes on")
+
+    def test_no_start_when_the_memory_is_taken(self):
+        s = self.now()
+        room = (s["memsize"] - s["wired"]) >> 20
+        env = dict(MPK_RUNKIT_MEMGUARD_MARGIN_GB=str((room - 900) / 1024.0), MPK_RUNKIT_MEMGUARD_MARGIN_PCT="0")
+        rc, out = self.run_("runkit-memfit", "--need-mb", 100, "--", "true", **env)
+        self.assertEqual(rc, 0, out)
+        p = subprocess.Popen([str(x) for x in self.hog("wired")])
+        self.left.append(p.pid)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        self.until("the memory is wired", lambda: os.path.exists(self.d + "/hog") or p.poll() is not None, 25)
+        self.assertIsNone(p.poll(), "the memory could not be wired")
+        rc, out = self.run_("runkit-memfit", "--need-mb", 100, "--", "touch", self.d + "/ran", **env)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("REFUSE", out)
+        self.assertFalse(os.path.exists(self.d + "/ran"))
+
+
+class Remote(Base):
+    def test_a_host_that_takes_the_connection_and_never_answers(self):
+        import socket
+        s = socket.socket()
+        self.addCleanup(s.close)
+        s.bind(("127.0.0.1", 0))
+        s.listen(5)
+        t = time.time()
+        rc, out = self.run_("runkit-ssh", "--timeout", 3, "-o", "ConnectTimeout=50", "-p", s.getsockname()[1], "127.0.0.1", "true")
+        self.assertEqual(rc, 124, out)
+        self.assertLess(time.time() - t, 15)
+
+
+@unittest.skipUnless(MAC, "lockf")
+class SharedBuild(Base):
+    def test_a_build_killed_while_it_holds_the_lock(self):
+        git = lambda *a: subprocess.run(["git", "-C", self.d + "/src"] + list(a), check=True, capture_output=True)
+        os.makedirs(self.d + "/src")
+        self.file("src/x", "one")
+        git("init", "-q")
+        git("add", "x")
+        git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        opt = ["--src", self.d + "/src", "--root", self.d + "/root", "--ref", "HEAD"]
+        p = self.start("runkit-sharedbuild", *opt, "--", *SLEEPER, self.d + "/job")
+        job = self.pid_in(self.d + "/job", 20)
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        self.assertTrue(alive(job), "only the wrapper was killed: the build goes on")
+        rc, out = self.run_("runkit-sharedbuild", *opt, "--wait-s", 1, "--", "true")
+        self.assertEqual(rc, 75, "no second build in the folder of one that runs: " + out)
+        os.kill(job, signal.SIGKILL)
+        rc, out = self.run_("runkit-sharedbuild", *opt, "--wait-s", 10, "--", "cat", "x")
+        self.assertEqual(rc, 0, "the lock went with the build: " + out)
 
 
 class Stall(Base):

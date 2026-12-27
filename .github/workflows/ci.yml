@@ -44,6 +44,8 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           mkdir -p target   # for the selftest logs
       - name: runkit selftest
+        env:
+          MPK_TEST_REAL_MEMORY: "1"   # takes 1.5 GB for real, with the limits moved to where that is seen
         run: bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
       - name: labfarm selftest
         run: bash tools/labfarm/test/selftest.sh | tee target/selftest-labfarm.log

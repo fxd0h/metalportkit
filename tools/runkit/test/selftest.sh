@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=672
+  DECLARED=676
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -403,7 +403,7 @@ fi
 
 # ---------------------------------------------------------------- attacks: the real fault each guard exists for (test_attacks.py)
 if want attacks; then
-  for c in Guard Start Timeout Jobs Stall RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
+  for c in Guard Start Timeout Jobs YieldTo Stall RealMemory Remote SharedBuild RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
 fi
 
 # ---------------------------------------------------------------- suites that stood in the tree and that nobody ran
