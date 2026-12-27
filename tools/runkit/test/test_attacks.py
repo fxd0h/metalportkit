@@ -245,6 +245,117 @@ class Jobs(Base):
         self.until("the job is gone at the floor", lambda: not alive(job))
 
 
+class YieldTo(Base):
+    """A person opens the program: a job of ours waits, or is held still with everything below it."""
+    TICK = "import os, subprocess, sys, time\nif len(sys.argv) > 2: subprocess.Popen([sys.executable, '-c', open(sys.argv[2]).read(), sys.argv[1]], start_new_session=True)\nwhile True:\n    open(sys.argv[1] + str(len(sys.argv)), 'a').write('x'); time.sleep(0.1)"
+
+    def setUp(self):
+        Base.setUp(self)
+        self.name = "app" + os.path.basename(self.d)[-6:]         # its own: a program left by another test holds nobody here
+        self.app = self.d + "/" + self.name
+        os.symlink("/bin/sleep", self.app)            # a copy of a system program is killed by macOS
+        self.file("tick.py", self.TICK)
+
+    def open_app(self, seconds=60):
+        p = subprocess.Popen([self.app, str(seconds)])
+        self.left.append(p.pid)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        return p
+
+    def size(self):
+        return tuple(os.path.getsize(self.d + "/n" + x) if os.path.exists(self.d + "/n" + x) else 0 for x in "23")
+
+    def job(self, *opt, **env):
+        j = self.start("runkit", "run", "--yield-to", self.name, *opt, "--", sys.executable, self.d + "/tick.py", self.d + "/n", self.d + "/tick.py", **env)
+        self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", self.d + "/n"]))
+        return j
+
+    def still(self):
+        def look():
+            a = self.size()
+            time.sleep(1.0)
+            return a == self.size()
+        return look
+
+    def test_the_job_and_all_below_it_stand_still_and_go_on(self):
+        self.job()
+        self.until("both work", lambda: min(self.size()) > 15)
+        app = self.open_app()
+        self.until("both stand still", self.still())
+        app.kill()
+        app.wait()
+        a = self.size()
+        self.until("both go on", lambda: min(x - y for x, y in zip(self.size(), a)) > 3)
+
+    def test_it_waits_before_its_start(self):
+        app = self.open_app()
+        time.sleep(0.3)
+        self.job()
+        time.sleep(3)
+        self.assertEqual(self.size(), (0, 0))
+        app.kill()
+        app.wait()
+        self.until("it starts", lambda: min(self.size()) > 0)
+        rc, out = self.run_("runkit", "run", "--wait-max", 1, "--yield-to", self.name, "--", "true")
+        self.assertEqual(rc, 0, out)
+        self.open_app()
+        time.sleep(0.3)
+        rc, out = self.run_("runkit", "run", "--wait-max", 1, "--yield-to", self.name, "--", "true")
+        self.assertEqual(rc, 75, out)
+        self.assertIn(self.name + " runs", out)
+        self.assertEqual(self.run_("runkit", "run", "--yield-to", self.name + " 9999", "--", "true")[0], 0)         # other arguments
+        self.assertEqual(self.run_("runkit", "run", "--no-yield", "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 0)
+        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 75)
+
+    def test_time_held_is_not_the_jobs_and_a_cap_still_ends_it(self):
+        j = self.job("--timeout", 6)
+        self.until("it works", lambda: min(self.size()) > 0)
+        app = self.open_app()
+        self.until("it stands still", self.still())
+        time.sleep(7)
+        self.assertIsNone(j.poll(), "the cap does not run while it is held")
+        app.kill()
+        app.wait()
+        self.assertEqual(j.wait(40), 124)
+
+    def test_a_killed_supervisor_leaves_nothing_held(self):
+        j = self.job()
+        self.until("it works", lambda: min(self.size()) > 15)
+        self.open_app()
+        self.until("it stands still", self.still())
+        os.kill(j.pid, signal.SIGKILL)
+        a = self.size()
+        self.until("it goes on", lambda: min(x - y for x, y in zip(self.size(), a)) > 3)
+
+    def test_told_to_end_while_held(self):
+        j = self.job()
+        self.until("it works", lambda: min(self.size()) > 15)
+        self.open_app()
+        self.until("it stands still", self.still())
+        os.kill(j.pid, signal.SIGTERM)
+        self.assertEqual(j.wait(30), 143)
+        a = self.size()
+        time.sleep(0.5)
+        self.assertEqual(a, self.size())
+
+    def test_a_run_of_ours_holds_nobody(self):
+        self.start("runkit", "run", "--class", "cpu", "--need-mb", 10, "--", self.app, 60)
+        time.sleep(3)
+        rc, out = self.run_("runkit", "run", "--wait-max", 5, "--need-mb", 10, "--yield-to", self.name, "--", "true")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_measurement_held_in_the_middle_is_void(self):
+        j = self.start("runkit", "run", "--class", "timing", "--yield-to", self.name, "--", "sleep", 6)
+        time.sleep(3)
+        app = self.open_app()
+        time.sleep(3)
+        app.kill()
+        app.wait()
+        out = j.communicate(timeout=60)[0]
+        self.assertEqual(j.returncode, 79, out)
+        self.assertIn("VOID", out)
+
+
 class Stall(Base):
     def job(self, ignore):
         os.makedirs(self.d + "/out")

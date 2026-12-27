@@ -127,6 +127,11 @@ def leash(argv):
     import runkit_sched as S
     mode, pid, pgid, start, until, floor = argv[0], int(argv[1]), int(argv[2]), int(argv[3]), float(argv[4]), argv[5] == "1"
     st, bad = mem.settings(), 0
+    for p in S.tree(S.procs(), pid) if S.start_of(pid) == start else ():     # the watcher may have held it (--yield-to): nobody else lets it go on
+        try:
+            os.kill(p, signal.SIGCONT)
+        except OSError:
+            pass
     # a start of 0: the command was over before it could be asked, and only its group may be left
     same = lambda: start != 0 and S.start_of(pid) == start
     while mode == "watch" and same():

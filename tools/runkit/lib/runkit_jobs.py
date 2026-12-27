@@ -42,6 +42,7 @@ import runkit_memwatch
 import runkit_secrets as secrets  # noqa: E402
 import runkit_gather
 import runkit_sched as sched  # noqa: E402
+import runkit_yield
 
 EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
 EX_LOST, EX_IDLE, EX_BUSY, EX_REFUSED, EX_CAP = 70, 71, 75, 78, 124
@@ -164,6 +165,21 @@ def health_opts(a):
             "power": full(a.get("power")), "paths": [full(p) for p in a.get("path") or []], "from_mark": a.get("from_mark")}
 
 
+def yield_specs(a):
+    """--yield-to of the command line, else [jobs] yield_to; checked now, not when the program comes up."""
+    v = [] if a.get("no_yield") else a.get("yield_to")
+    if v is None:
+        v = cfg.get("jobs", "yield_to", None) or []
+        v = [v] if isinstance(v, str) else v
+    try:
+        for x in v:
+            runkit_yield.parse(x)
+    except ValueError as e:
+        sys.stderr.write("--yield-to %s\n" % e)
+        sys.exit(EX_USAGE)
+    return list(v)
+
+
 def default_cap(cls):
     """The wall cap of a class when a job names none."""
     env = cfg.get("caps", cls, None)
@@ -216,7 +232,7 @@ def make_record(a):
         "after_jobs": a.get("after_jobs") or [], "after_ok": bool(a.get("after_ok")),
         "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") or a.get("after_jobs") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
-        "health": health_opts(a),
+        "health": health_opts(a), "yield_to": yield_specs(a), "yielding": "", "yielded_s": 0,
     }
 
 
@@ -1235,6 +1251,10 @@ def finish(job, outcome, exit_code, reason="", rc=None, sig=None, state="finishe
     ended = now()
     if state == "finished" and job["started_at"]:
         outcome, exit_code, reason = gpu_restarts(job, outcome, exit_code, reason, ended)
+        if job["yielded_s"] and outcome == "ok" and job["class"] in ("measured", "timing"):
+            outcome, exit_code = "void", gpurestart.EX_VOID
+            reason = "VOID: held still for %d s in the middle (--yield-to)" % job["yielded_s"]
+            say("", "job %s %s" % (job["id"], reason))
     job.set(state=state, outcome=outcome, exit=exit_code, reason=reason, rc=rc, sig=sig, finished_at=ended,
             heartbeat=now(), waiting="")
     if job["result"]:
@@ -1293,6 +1313,7 @@ def _execute(job, foreground, pfx, adm, stop):
     clock = runkit_end.Clock()
     t0, last = clock(), None
     said, look, marks = {}, 0.0, {}
+    yields = runkit_yield.Yield(job["yield_to"])
     key = lambda s: re.sub(r"[\d.:]+", "#", s or "")       # a new number in the same reason is not a new reason
     if job["fit"]:
         poll = min(sched.settings()["poll"], float(conf("heavy", "poll", 10)))
@@ -1309,6 +1330,9 @@ def _execute(job, foreground, pfx, adm, stop):
         why = (after_why(job) or (mark_why(job["after_mark"], marks) if job["after_mark"] else "")) if job["mark_wait"] else ""
         if job["mark_wait"] and not why:
             job.set(mark_wait=False, aside=None)
+        if not why and yields.who():
+            adm._give_up_place()
+            why = "stands still while %s (--yield-to)" % yields.who()
         if not why and not outer:
             why = adm.try_admit()
         # ready = "start may report": an admitted job is ready when it is running, not in the gap before (start said queued)
@@ -1374,12 +1398,14 @@ def _execute(job, foreground, pfx, adm, stop):
         say(pfx, "cannot execute %s: %s" % (job["cmd"][0], e.strerror))
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
     try:
-        return supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig)
+        return supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig, yields, leash)
     finally:
+        if yields.since is not None:
+            yields.go(p.pid)
         leash.done()
 
 
-def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, keep, seen, out_sig):
+def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, keep, seen, out_sig, yields, leash):
     """The command runs: its guards, and how it ended. Returns the wrapper's exit code."""
     pgid = p.pid
     if keep:
@@ -1405,6 +1431,14 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
             pass
         t = clock()             # a limit and a look of the memory guard never wait for a wall clock that was set back
         beside.look(t)
+        turn = yields.step(p.pid)
+        if turn:
+            job.set(yielding=yields.got if turn == "held" else "", yielded_s=round(yields.total))
+            say(pfx, "job %s %s" % (job["id"], "held still while %s" % yields.got if turn == "held" else "goes on after %d s" % yields.total))
+            if turn == "on":                    # the time it stood still is not its own: neither for the cap nor for the idle watch
+                idle, nxt = sched.Idle(idle_poll, t), t + idle_poll
+                if cap:
+                    leash.hold(p.pid, pgid, time.monotonic() + cap + yields.total - (t - t_run), bool(job["fit"]))
         low = watch.step(t)
         if low:
             verdict = ("wired-guard", mem.EXIT_ABORT, "wired guard: %s; job group stopped before the machine suffers" % low)
@@ -1414,7 +1448,9 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
             by = cancelled_by(job["id"])
             verdict = ("cancelled" if by else "stopped", 128 + stop["sig"], "cancelled by " + by if by else "runkit received signal %d; the job group was terminated" % stop["sig"])
             break
-        if cap and t - t_run >= cap:
+        if yields.since is not None:
+            continue
+        if cap and t - t_run - yields.total >= cap:
             verdict = ("cap", EX_CAP, "wall cap of class %s exceeded: %ds (cap %ds); job group killed" % (
                 job["class"], int(t - t_run), cap))
             break
@@ -1453,6 +1489,8 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
             elif job["idle"]:
                 job.set(idle=None)
     if verdict:
+        if yields.since is not None:            # a held process does not hear SIGTERM
+            yields.go(p.pid)
         kill_group(pgid, p, grace)
         watch.end("cut")
         watch.judge(verdict[2])
@@ -1824,7 +1862,7 @@ def parse_run_opts(argv, usage):
              "--need-wired-mb": ("need_wired_mb", int), "--cores": ("need_cores", float), "--drain-max": ("drain_max", float),
              "--after-mark": ("after_mark", str), "--after": ("after", str), "--after-ok": ("after_only_ok", str), "--health": ("health", str), "--log": ("log", str), "--scene": ("scene", str),
              "--run-dir": ("run_dir", str), "--power": ("power", str), "--cases": ("cases_re", str), "--from-mark": ("from_mark", str), "--tail": ("tail", int)}
-    several = {"--cond": "cond", "--cond-file": "cond_file", "--path": "path"}
+    several = {"--yield-to": "yield_to", "--cond": "cond", "--cond-file": "cond_file", "--path": "path"}
     while i < len(argv):
         x = argv[i]
         if x == "--":
@@ -1850,6 +1888,9 @@ def parse_run_opts(argv, usage):
         elif x == "--kill-idle":
             a["kill_idle"] = True
             i += 1
+        elif x == "--no-yield":
+            a["no_yield"] = True
+            i += 1
         elif x == "--force-need":
             a["force_need"] = True
             i += 1
@@ -1861,7 +1902,7 @@ def parse_run_opts(argv, usage):
             sys.exit(0)
         elif x.startswith("-"):
             import difflib
-            near = difflib.get_close_matches(x, list(flags) + list(several) + ["--kill-idle", "--force-need", "--json", "--help"], 1, 0.5)
+            near = difflib.get_close_matches(x, list(flags) + list(several) + ["--kill-idle", "--force-need", "--no-yield", "--json", "--help"], 1, 0.5)
             sys.stderr.write("unknown option %s. Fix: %s\n" % (x, "use " + near[0] if near else "-h lists the options; the command comes after `--`"))
             sys.exit(EX_USAGE)
         else:
@@ -1929,6 +1970,11 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    slot jobs that end before the longest of them (by earlier runs, else their cap) still start
   --idle-min M     report the job as idle after M minutes of ~0% CPU and no output growth (default 20; 0 = off)
   --kill-idle      kill an idle job (exit 71) instead of only reporting it
+  --yield-to P     stand still while program P runs that somebody opened by hand: wait before the start; once started, the job and all
+                   below it is held (SIGSTOP) and goes on when P has ended. That time counts neither for --timeout nor for the
+                   idle watch; a timing job held in the middle is VOID (79). P = NAME or 'NAME ARGS_REGEX', as in
+                   `runkit running`; repeatable. A P that a job or runkit-experiment started holds nobody. For every job of
+                   this machine: [jobs] yield_to = ["NAME"]; --no-yield leaves one job out
   --health FILE    judge the run while it runs and at its end by the rules of FILE (`runkit health -h`): a red ends in the
                    end line, a notification and exit 80 when the job itself returned 0. With --log F (default: --out),
                    --scene S (compare with its last good run), --cond K=V, --cond-file F, --run-dir D, --power F, --path P,
@@ -2107,6 +2153,8 @@ def show(r, st, note, as_json=False, first=False):
     bits = ["JOB %s state=%s" % (r["id"], st)]
     if st == "running":
         bits.append("pid=%s" % r["pid"])
+        if r.get("yielding"):
+            bits.append('held="%s"' % r["yielding"])
     if st in ("running", "queued"):
         bits.append("supervisor=%s" % r.get("waiter"))
     if st == "queued":
@@ -2355,7 +2403,7 @@ def cmd_relaunch(argv):
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
          "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"), "after_jobs": r.get("after_jobs"), "after_ok": r.get("after_ok"),
-         "force_need": r.get("force_need"), "health_rec": r.get("health"), "cases_re": r.get("cases_re")}
+         "force_need": r.get("force_need"), "health_rec": r.get("health"), "cases_re": r.get("cases_re"), "yield_to": r.get("yield_to")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0
