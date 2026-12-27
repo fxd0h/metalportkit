@@ -471,7 +471,7 @@ if want compare; then
   printf 'k1\t10,50,30\n' > "$T/hon.tsv"
   out=$("$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/h3.tsv" "$T/hon.tsv"); rc=$?
   echo "$out" | grep -q 'noise_max=12'; ok "compare sig N=4: noise is the largest pairwise distance ($out)" $?
-  printf 'k1\t10,28,30\n' > "$T/hin.tsv"
+  printf 'k1\t10,28,30\nk2\t100,100\nk3\t0,0\n' > "$T/hin.tsv"
   "$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/hin.tsv" >/dev/null; eq "compare sig N=3: value inside the baseline range passes" $? 0
 fi
 
