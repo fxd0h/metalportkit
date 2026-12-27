@@ -168,8 +168,8 @@ class Hoarder(unittest.TestCase):
     def test_named_once_with_the_figures(self):
         import types, runkit_jobs as J
         said, gib = [], 1 << 30
-        old = J.say, J.all_recs
-        J.say, J.all_recs = lambda pfx, s: said.append(s), lambda: [{"state": "queued"}, {"state": "queued"}]
+        old = J.say, J.live_recs
+        J.say, J.live_recs = lambda pfx, s: said.append(s), lambda: [{"state": "queued"}, {"state": "queued"}]
         try:
             job = {"reserve": {"mem": 100 * gib}, "fit": True, "id": "j1", "kind": "bake"}
             w = types.SimpleNamespace(job=job, meter=types.SimpleNamespace(peak=3 * gib, t0=0.0), named=False, pfx="")
@@ -184,7 +184,7 @@ class Hoarder(unittest.TestCase):
             J.Watch.name_hoarder(w, 90.0)
             self.assertEqual(len(said), 1, "it uses what it booked")
         finally:
-            J.say, J.all_recs = old
+            J.say, J.live_recs = old
 
 
 if __name__ == "__main__":

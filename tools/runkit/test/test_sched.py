@@ -783,7 +783,10 @@ def orphans(both_leashes):
         else:
             sups.append(b.rec(a)["waiter"])         # nobody is left who looks at the queue: only the leash can do it
         for p in sups:
-            os.kill(p, signal.SIGKILL)
+            try:
+                os.kill(p, signal.SIGKILL)
+            except ProcessLookupError:          # a `ps` that the supervisor had started and that is over
+                pass
         gone = b.until(lambda: stat() not in ("T", ""), 60)
         b.release("a")
         b.release("c")
