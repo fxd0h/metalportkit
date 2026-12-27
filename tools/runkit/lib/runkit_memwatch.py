@@ -10,7 +10,7 @@ What it does, every memguard poll_ms (250), with the floors of runkit_mem (the s
               grace_s), then sample again. The time from floor to stop is measured and logged.
 OURS = the same user, and the executable path or the working directory under a prefix of [memwatch] roots. There is no
 default: with no roots it only alerts. No other process is ever signalled, even when it is the cause: it is named in an
-alert (only processes this user may inspect can be named). Also never signalled: this watcher and its parents, processes smaller than min_mb, and applications or system
+alert (only processes this user may inspect can be named). Also never signalled: this watcher and its parents, processes smaller than min_mb (unless all of ours are, and together they are not), and applications or system
 programs that only have their working directory under a root (an editor or a terminal opened in a project).
 
 Settings ([memwatch] in the config, or MPK_RUNKIT_MEMWATCH_<KEY>; roots in the variable is a ':' separated list):
@@ -33,6 +33,7 @@ import runkit_mem as mem
 
 FORMAT = "runkit-memwatch-state"
 STALE_S = 5.0
+BATCH_MB = 1024     # of many small processes, how much is stopped at once
 HEARTBEAT_S = 1.0
 # programs whose working directory alone never makes them ours
 NOT_BY_CWD = ("/System/", "/Applications/")
@@ -121,7 +122,7 @@ def health():
     s = read_state()
     age = time.time() - s["heartbeat"] if s else None
     if running():
-        if age is None or age > STALE_S:
+        if age is None or abs(age) > STALE_S:            # also a heartbeat from the future: the clock was set back and the watcher has not looked since
             return False, "watcher holds the lock but its heartbeat is %s" % ("missing" if age is None else "%.0f s old" % age)
         return True, "watcher running pid=%d level=%s heartbeat %.1f s ago roots=%s" % (
             s["pid"], s["level"], age, ",".join(s["roots"]) or "none (alerts only)")
@@ -210,6 +211,23 @@ def choose(procs, st, uid, skip):
     return (mine[0] if mine else None), (live[0] if live else None)
 
 
+def small_ones(procs, st, uid, skip):
+    """When none of ours reaches min_mb and all together do: as many of them, biggest first, as make BATCH_MB. Many small ones fill a
+    machine as one big one does, and one of them at a time would be slower than they grow."""
+    mine, got, out = [], 0, []
+    for p in sorted(procs, key=lambda p: -p.size):
+        if p.pid not in skip and choose([p], dict(st, min_mb=0), uid, ())[0]:
+            mine.append(p)
+    if sum(p.size for p in mine) < st["min_mb"] * mem.MIB:
+        return []
+    for p in mine:
+        if got >= BATCH_MB * mem.MIB:
+            break
+        out.append(p)
+        got += p.size
+    return out
+
+
 # ------------------------------------------------------------------ the watcher
 def high(snap, st):
     return snap["memsize"] - snap["wired"] < mem.floor_bytes(snap["memsize"], st["high_gb"], st["high_pct"])
@@ -220,15 +238,20 @@ class Watcher:
         self.st, self.mst = settings(), mem.settings()
         self.p = paths()
         self.level, self.bad, self.beat = "ok", 0, 0.0
-        self.last_stop, self.last_alert, self.alerted = None, None, 0.0
+        self.last_stop, self.last_alert, self.alerted = None, None, float("-inf")
         self.floor_at, self.unkillable, self.stop_requested = None, set(), False
 
     def log(self, line, alert=False):
         line = "%s %s" % (time.strftime("%F %T"), line)
-        print(line, flush=True)
-        for f in [self.p["log"]] + ([self.p["alerts"]] if alert else []):
-            with open(f, "a") as h:
-                h.write(line + "\n")
+        for f in [None, self.p["log"]] + ([self.p["alerts"]] if alert else []):
+            try:                    # a full disk or a gone reader costs words, never the guard
+                if f is None:
+                    print(line, flush=True)
+                else:
+                    with open(f, "a") as h:
+                        h.write(line + "\n")
+            except OSError:
+                pass
         if alert:
             self.last_alert = line
 
@@ -239,10 +262,13 @@ class Watcher:
             s.update(memsize_mb=snap["memsize"] // mem.MIB, wired_mb=snap["wired"] // mem.MIB,
                      avail_mb=snap["avail"] // mem.MIB)
         tmp = "%s.%d" % (self.p["state"], os.getpid())
-        with open(tmp, "w") as f:
-            json.dump(s, f)
-        os.replace(tmp, self.p["state"])
-        self.beat = s["heartbeat"]
+        try:
+            with open(tmp, "w") as f:
+                json.dump(s, f)
+            os.replace(tmp, self.p["state"])
+        except OSError:             # the heartbeat grows old, which tells that something is wrong; the watch goes on
+            pass
+        self.beat = time.monotonic()
 
     def stop_process(self, v):
         """SIGTERM, SIGKILL after grace_s. -> 'term' | 'kill' | 'stuck'."""
@@ -258,29 +284,43 @@ class Watcher:
                 return how
             except OSError:
                 return "stuck"
-            end = time.time() + wait
-            while time.time() < end:
+            end = time.monotonic() + wait
+            while time.monotonic() < end:
                 if gone():
                     return how
                 time.sleep(0.01)
         return "kill" if gone() else "stuck"
 
     def at_floor(self, why):
-        v, biggest = choose(processes(), self.st, os.getuid(), protected_pids() | self.unkillable)
+        procs, skip = processes(), protected_pids() | self.unkillable
+        v, biggest = choose(procs, self.st, os.getuid(), skip)
+        small = [] if v else small_ones(procs, self.st, os.getuid(), skip)
+        v = v or (small[0] if small else None)
         cause = ""
         if biggest and (v is None or biggest.pid != v.pid) and not is_ours(biggest, self.st["roots"], os.getuid()):
             cause = "; the biggest process is NOT ours and is left alone: pid %d %s %d MB" % (
                 biggest.pid, biggest.exe or "?", biggest.size // mem.MIB)
         if v is None:
-            if time.time() - self.alerted >= 5:                      # alerts repeat, but not four times a second
-                self.alerted = time.time()
+            if time.monotonic() - self.alerted >= 5:                      # alerts repeat, but not four times a second
+                self.alerted = time.monotonic()
                 self.log("FLOOR %s; nothing of ours to stop%s%s" % (
                     why, "" if self.st["roots"] else " (no roots configured: alerts only)", cause), alert=True)
             return
         self.log("FLOOR %s; stopping pid %d %s %d MB (cwd %s)%s" % (
             why, v.pid, v.exe, v.size // mem.MIB, v.cwd or "?", cause), alert=True)
+        if len(small) > 1:
+            self.log("FLOOR all of ours are small: %d of them are stopped together, %d MB" % (len(small), sum(p.size for p in small) // mem.MIB), alert=True)
+            for p in small[1:]:                                      # all begin to end now; stop_one sees to each
+                try:
+                    os.kill(p.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        for p in small or [v]:
+            self.stop_one(p)
+
+    def stop_one(self, v):
         how = self.stop_process(v)
-        ms = (time.time() - self.floor_at) * 1000.0
+        ms = (time.monotonic() - self.floor_at) * 1000.0
         if how == "stuck":
             self.unkillable.add(v.pid)
             self.log("STUCK pid %d %s did not end after SIGKILL (%.0f ms after the floor)" % (v.pid, v.name(), ms), alert=True)
@@ -294,7 +334,7 @@ class Watcher:
         snap = mem.snapshot_fast()
         why = mem.runtime_low(snap, self.mst)
         if why:
-            self.floor_at = self.floor_at or time.time()
+            self.floor_at = self.floor_at or time.monotonic()
             self.bad += 1
         else:
             self.floor_at, self.bad = None, 0
@@ -305,7 +345,7 @@ class Watcher:
                 self.level, level, snap["wired"] // mem.MIB, snap["memsize"] // mem.MIB, snap["avail"] // mem.MIB),
                 alert=level != "ok")
             self.level = level
-        if changed or time.time() - self.beat >= HEARTBEAT_S:
+        if changed or time.monotonic() - self.beat >= HEARTBEAT_S:
             self.publish(snap)
         if level == "floor":
             self.at_floor(why)
@@ -331,12 +371,12 @@ class Watcher:
         for r in self.st["refused_roots"]:
             self.log("ROOT refused, it holds the whole home directory or the disk: %s" % r, alert=True)
         while not self.stop_requested:
-            t = time.time()
+            t = time.monotonic()
             try:
                 self.step()
             except Exception as e:                                   # a watcher that dies protects nothing
                 self.log("ERROR %s: %s" % (type(e).__name__, e), alert=True)
-            time.sleep(max(0.0, self.mst["poll_ms"] / 1000.0 - (time.time() - t)))
+            time.sleep(max(0.0, self.mst["poll_ms"] / 1000.0 - (time.monotonic() - t)))
         self.publish(None, stopped=True)
         self.log("STOP pid %d" % os.getpid())
         return 0

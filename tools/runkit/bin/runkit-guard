@@ -26,11 +26,17 @@ The peak memory, cores and seconds of COMMAND go into the profile of its kind (-
 `runkit jobs --profiles`), unless a runkit job around it already measures it (--no-profile: never). Wired memory is
 recorded as not attributable: a guard does not know what runs beside it.
 --tsv FILE writes one row per sample: t_s rss_mb cpu_pct helper_cpu gpu free_pct.
-Exit code: the command's own; 97 when the guard aborted it (idle, time or memory); 76 for the wired guard.
+At a limit everything below COMMAND is ended, also what ignores SIGTERM or has a session of its own. When the guard itself is
+stopped or killed, COMMAND ends with it. A limit whose figure cannot be read here is refused before the start (78); a figure that
+cannot be read later counts as under the limit. The time limit runs on a clock that cannot be set back (macOS: a sleep of the
+machine does not count).
+Exit code: the command's own; 97 when the guard aborted it (idle, time or memory); 76 for the wired guard; 78 refused;
+128+N when the guard was stopped by signal N.
 Test hook: MPK_RUNKIT_GUARD_FREE_FILE=F reads the free-memory percentage from the first line of F."""
 import argparse, os, re, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import runkit_end
 import runkit_mem
 import runkit_sched
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
@@ -89,52 +95,69 @@ def gpu_busy():
     m = re.search(r'"Device Utilization %"=(\d+)', o)
     return int(m.group(1)) if m else 0
 
+def meminfo(*keys):
+    """Linux: the named rows of /proc/meminfo in KiB, or None."""
+    try:
+        with open("/proc/meminfo") as f:
+            rows = dict(re.findall(r"^(\w+):\s+(\d+)", f.read(), re.M))
+        return [int(rows[k]) for k in keys]
+    except (OSError, KeyError):
+        return None
+
 def free_pct():
+    """Free memory in %, None when it cannot be read."""
     f = os.environ.get("MPK_RUNKIT_GUARD_FREE_FILE")
     if f:
         try:
             return int(open(f).readline().strip())
         except (OSError, ValueError):
-            return 100
+            return None
+    m = meminfo("MemAvailable", "MemTotal")
+    if m:
+        return 100 * m[0] // max(1, m[1])
     try:
         o = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return 100
+        return None
     m = re.search(r"free percentage:\s*(\d+)", o)
-    return int(m.group(1)) if m else 100
+    return int(m.group(1)) if m else None
 
 def swap_used_mb():
+    """Swap in use in MB, None when it cannot be read."""
+    m = meminfo("SwapTotal", "SwapFree")
+    if m:
+        return (m[0] - m[1]) // 1024
     try:
         o = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return 0
-    m = re.search(r"used = ([\d.]+)M", o)
-    return int(float(m.group(1))) if m else 0
+        return None
+    m = re.search(r"used = ([\d.]+)([KMGT])", o)
+    return int(float(m.group(1)) * {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1 << 20}[m.group(2)]) if m else None
 
 def wired_watch(p, a, out):
     """WIRED guard: every poll_ms, stop the command when wired memory leaves too little unwired (2 samples in a row)."""
     st = runkit_mem.settings(); bad = 0
     while p.poll() is None:
         time.sleep(st["poll_ms"] / 1000.0)
-        why = runkit_mem.runtime_low(runkit_mem.snapshot(gpu=False), st)
+        try:
+            why = runkit_mem.runtime_low(runkit_mem.snapshot(gpu=False), st)
+        except Exception as e:              # a guard that sees nothing guards nothing
+            why = "the memory of the machine cannot be read (%s: %s)" % (type(e).__name__, e)
         bad = bad + 1 if why else 0
         if bad >= 2:
             out["reason"] = why
+            runkit_end.end_tree(p.pid, 0, a.grace, p)       # first the deed, then the words: a full disk or a gone reader stops no guard
             line = "RUNKIT-GUARD abort wired: %s (SIGTERM, exit %d)" % (why, runkit_mem.EXIT_ABORT)
             print(line, file=sys.stderr)
             if a.log:
                 open(a.log, "a").write(time.strftime("%F %T ") + line + "\n")
-            pids = tree(p.pid)[0]
-            for q in pids:
-                try: os.kill(q, signal.SIGTERM)
-                except OSError: pass
-            try:
-                p.wait(timeout=a.grace)
-            except subprocess.TimeoutExpired:
-                for q in tree(p.pid)[0]:
-                    try: os.kill(q, signal.SIGKILL)
-                    except OSError: pass
             return
+
+class Stopped(Exception):
+    pass
+
+def on_signal(n, _frame):
+    raise Stopped(n)
 
 def main():
     argv = sys.argv[1:]
@@ -156,17 +179,42 @@ def main():
     a = ap.parse_args(opts)
     if not prog:
         print(__doc__); return 2
-    meter = None
+    wired0 = None
     if not a.no_profile and not os.environ.get("MPK_RUNKIT_JOB_ID"):
         wired0 = runkit_mem.snapshot(gpu=False)["wired"]
-    p = subprocess.Popen(prog)
-    if not a.no_profile and not os.environ.get("MPK_RUNKIT_JOB_ID"):
+    swap0 = swap_used_mb() if a.swap_grow_mb else 0
+    if swap0 is None or (a.min_free and free_pct() is None):
+        print("runkit-guard: refused: %s cannot be read on this machine, so its limit would never fire" % (
+            "the swap in use" if swap0 is None else "the free memory"), file=sys.stderr)
+        return 78
+    leash = runkit_end.Leash()
+    try:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            if signal.getsignal(s) != signal.SIG_IGN:           # under nohup it stays ignored
+                signal.signal(s, on_signal)
+        p = subprocess.Popen(prog)
+        leash.hold(p.pid)
+        try:
+            return watch(p, a, prog, None if a.no_profile or os.environ.get("MPK_RUNKIT_JOB_ID") else wired0, swap0)
+        except Stopped as e:
+            for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                signal.signal(s, signal.SIG_IGN)
+            print("RUNKIT-GUARD stopped by signal %d: the command is ended" % e.args[0], file=sys.stderr)
+            runkit_end.end_tree(p.pid, 0, a.grace, p)
+            return 128 + e.args[0]
+    finally:
+        leash.done()
+
+def watch(p, a, prog, wired0, swap0):
+    meter = None
+    if wired0 is not None:
         meter = runkit_sched.Meter(p.pid, a.kind or runkit_sched.kind_of(prog), wired0)
     wired = {"reason": ""}
     if a.wired_guard:
-        threading.Thread(target=wired_watch, args=(p, a, wired), daemon=True).start()
-    t0 = time.time(); prev_cpu = None; prev_t = t0; idle = 0; bad = 0; reason = ""; cpus = []; n = 0
-    swap0 = swap_used_mb() if a.swap_grow_mb else 0
+        wt = threading.Thread(target=wired_watch, args=(p, a, wired), daemon=True)
+        wt.start()
+    now_ = runkit_end.Clock()
+    t0 = now_(); prev_cpu = None; prev_t = t0; idle = 0; bad = 0; reason = ""; cpus = []; n = 0
     tsv = open(a.tsv, "w") if a.tsv else None
     if tsv:
         tsv.write("t_s\trss_mb\tcpu_pct\thelper_cpu\tgpu\tfree_pct\n")
@@ -174,7 +222,7 @@ def main():
         time.sleep(1)
         if p.poll() is not None:
             break
-        now = time.time()
+        now = now_()
         if meter:
             meter.sample(wired0)
         pids, rss, cs = tree(p.pid)
@@ -186,7 +234,7 @@ def main():
         fr = free_pct() if (a.min_free or tsv) else 100
         n += 1; cpus.append(cpu)
         if tsv:
-            tsv.write("%.1f\t%.0f\t%.0f\t%.0f\t%d\t%d\n" % (now - t0, rss / 1024, cpu, hc, gb, fr)); tsv.flush()
+            tsv.write("%.1f\t%.0f\t%.0f\t%.0f\t%d\t%d\n" % (now - t0, rss / 1024, cpu, hc, gb, -1 if fr is None else fr)); tsv.flush()
         if a.idle_s:
             active = cpu >= 2 or (a.activity_re and hc >= a.helper_cpu) or (a.gpu_busy and gb >= a.gpu_busy)
             idle = 0 if active else idle + 1
@@ -195,25 +243,19 @@ def main():
         if a.max_s and now - t0 > a.max_s:
             reason = "wall-clock limit %gs exceeded" % a.max_s
         if a.min_free or a.swap_grow_mb:
-            grow = swap_used_mb() - swap0 if a.swap_grow_mb else 0
-            bad = bad + 1 if ((a.min_free and fr < a.min_free) or (a.swap_grow_mb and grow > a.swap_grow_mb)) else 0
+            used = swap_used_mb() if a.swap_grow_mb else 0
+            grow = -1 if used is None else used - swap0
+            blind = used is None or (a.min_free and fr is None)
+            fr = -1 if fr is None else fr
+            bad = bad + 1 if blind or (a.min_free and fr < a.min_free) or (a.swap_grow_mb and grow > a.swap_grow_mb) else 0
             if bad >= 3:
-                reason = "memory: free %d%% (< %g%%) or swap grew %d MB (> %g MB) for 3 samples" % (fr, a.min_free, grow, a.swap_grow_mb)
+                reason = "memory: free %d%% (< %g%%) or swap grew %d MB (> %g MB) for 3 samples%s" % (fr, a.min_free, grow, a.swap_grow_mb, " (-1: it could not be read)" if blind else "")
         if reason:
             line = "RUNKIT-GUARD abort %s: SIGTERM pids %s at t=%.0fs" % (reason, " ".join(map(str, pids[:8])), now - t0)
             print(line, file=sys.stderr)
             if a.log:
                 open(a.log, "a").write(time.strftime("%F %T ") + line + "\n")
-            for q in pids:
-                try: os.kill(q, signal.SIGTERM)
-                except OSError: pass
-            try:
-                p.wait(timeout=a.grace)
-            except subprocess.TimeoutExpired:
-                for q in tree(p.pid)[0]:
-                    try: os.kill(q, signal.SIGKILL)
-                    except OSError: pass
-                p.wait()
+            runkit_end.end_tree(p.pid, 0, a.grace, p)
             break
     rc = p.wait()
     cpus.sort()
@@ -228,6 +270,7 @@ def main():
         except OSError as e:
             print("RUNKIT-GUARD profile not written: %s" % e, file=sys.stderr)
     if wired["reason"]:
+        wt.join(a.grace + 10)       # the command may be gone before what it started
         return runkit_mem.EXIT_ABORT
     return 97 if reason else rc
 

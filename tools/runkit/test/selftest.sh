@@ -33,7 +33,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=654
+  DECLARED=657
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -399,6 +399,11 @@ if want guard; then
   wait $hp 2>/dev/null
   echo 5 > "$T/free.txt"
   MPK_RUNKIT_GUARD_FREE_FILE="$T/free.txt" "$B/runkit-guard" --min-free 10 -- sleep 60 2>/dev/null; eq "guard aborts when free memory stays below the limit" $? 97
+fi
+
+# ---------------------------------------------------------------- attacks: the real fault each guard exists for (test_attacks.py)
+if want attacks; then
+  for c in Guard Timeout Jobs; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
 fi
 
 # ---------------------------------------------------------------- memfit / wired guard (injected fake limits)
