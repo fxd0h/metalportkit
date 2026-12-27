@@ -22,7 +22,10 @@ if [ -z "$only$PART" ]; then
   nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
   # the longest first, so that none is left alone at the end
   first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
-  printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
+  ALONE=realmem
+  together() { xargs -P "$1" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}; }
+  printf '%s\n' $parts | grep -vx "$ALONE" | together "$nj"
+  echo "$ALONE" | together 1
   for p in $parts; do
     if grep -q '^FAIL ' "$T/part-$p.txt"; then grep -E '^(ok  |FAIL|  \|) ' "$T/part-$p.txt"      # with what a failed suite says of itself
     else grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"; fi
@@ -403,8 +406,10 @@ fi
 
 # ---------------------------------------------------------------- attacks: the real fault each guard exists for (test_attacks.py)
 if want attacks; then
-  for c in Guard Start Timeout Jobs YieldTo Stall RealMemory Remote SharedBuild RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
+  for c in Guard Start Timeout Jobs YieldTo Stall Remote SharedBuild RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
 fi
+# takes real memory: a part of its own that runs when all others have ended (ALONE)
+if want realmem; then suite "attacks: RealMemory" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" RealMemory; fi
 
 # ---------------------------------------------------------------- suites that stood in the tree and that nobody ran
 if want hushes; then
@@ -863,10 +868,14 @@ PY
   out=$(shared "$W/own/runkit/bin/runkit")
   eq "drain: with that fault the second does not share, so the check sees it" "${out%% *} $(echo "${out#*| }" | tr ' ' '\n' | grep -c '^m')" "alone 3"
   faulty nocap 's/if not left and r.get("cap_s"):/if False:/'; ok "drain: the fault of a cap not looked at is in" $?
-  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- sleep 5)")
-  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 30 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  # each step waits for the state of the one before: the long job holds until it is told, and the third comes when the queue is closed
+  rm -f "$W/go"
+  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- python3 "$W/until.py" "$W/go" 110)")
+  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 600 -- true)")
+  MPK_RUNKIT_HEAVY_HELD=$MPK_RUNKIT_HEAVY_LOCK python3 "$W/until.py" closed 60
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)")       # answers when the job runs or has said why it waits
   eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
+  : > "$W/go"
   for j in $JM $JB $JH; do gone $j; done
   # standing aside has an end: a queue that always has a new long job
   seed longrefill 1800

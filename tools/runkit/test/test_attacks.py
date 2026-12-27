@@ -247,7 +247,8 @@ class Jobs(Base):
 
 
 class YieldTo(Base):
-    """A person opens the program: a job of ours waits, or is held still with everything below it."""
+    """A person opens the program: a job of ours waits, or is held still with everything below it.
+    Every job says what it needs: one that is not known books a share of the free memory, and on a small Mac the second then waits for the first."""
     TICK = "import os, subprocess, sys, time\nif len(sys.argv) > 2: subprocess.Popen([sys.executable, '-c', open(sys.argv[2]).read(), sys.argv[1]], start_new_session=True)\nwhile True:\n    open(sys.argv[1] + str(len(sys.argv)), 'a').write('x'); time.sleep(0.1)"
 
     def setUp(self):
@@ -267,7 +268,7 @@ class YieldTo(Base):
         return tuple(os.path.getsize(self.d + "/n" + x) if os.path.exists(self.d + "/n" + x) else 0 for x in "23")
 
     def job(self, *opt, **env):
-        j = self.start("runkit", "run", "--yield-to", self.name, *opt, "--", sys.executable, self.d + "/tick.py", self.d + "/n", self.d + "/tick.py", **env)
+        j = self.start("runkit", "run", "--need-mb", 10, "--yield-to", self.name, *opt, "--", sys.executable, self.d + "/tick.py", self.d + "/n", self.d + "/tick.py", **env)
         self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", self.d + "/n"]))
         return j
 
@@ -297,16 +298,16 @@ class YieldTo(Base):
         app.kill()
         app.wait()
         self.until("it starts", lambda: min(self.size()) > 0)
-        rc, out = self.run_("runkit", "run", "--wait-max", 1, "--yield-to", self.name, "--", "true")
+        rc, out = self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 0, out)
         self.open_app()
         time.sleep(0.3)
-        rc, out = self.run_("runkit", "run", "--wait-max", 1, "--yield-to", self.name, "--", "true")
+        rc, out = self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 75, out)
         self.assertIn(self.name + " runs", out)
-        self.assertEqual(self.run_("runkit", "run", "--yield-to", self.name + " 9999", "--", "true")[0], 0)         # other arguments
-        self.assertEqual(self.run_("runkit", "run", "--no-yield", "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 0)
-        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 75)
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--yield-to", self.name + " 9999", "--", "true")[0], 0)         # other arguments
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--no-yield", "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 0)
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 75)
 
     def test_time_held_is_not_the_jobs_and_a_cap_still_ends_it(self):
         j = self.job("--timeout", 6)
@@ -348,9 +349,9 @@ class YieldTo(Base):
     def test_a_job_from_inside_the_batch_does_not_wait_for_it(self):
         env = dict(MPK_RUNKIT_HEAVY_HOLD_FILE=self.d + "/hold")
         self.file("hold", "%d x" % os.getpid())
-        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", **env)[0], 0)
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", **env)[0], 0)
         self.file("hold", "%d x" % self.open_app().pid)
-        self.assertEqual(self.run_("runkit", "run", "--wait-max", 1, "--", "true", **env)[0], 75)
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", **env)[0], 75)
 
     def test_a_measurement_held_in_the_middle_is_void(self):
         j = self.start("runkit", "run", "--class", "timing", "--yield-to", self.name, "--", "sleep", 6)
@@ -364,61 +365,95 @@ class YieldTo(Base):
         self.assertIn("VOID", out)
 
 
-@unittest.skipUnless(MAC and os.environ.get("MPK_TEST_REAL_MEMORY") == "1", "takes 1.5 GB for real: MPK_TEST_REAL_MEMORY=1")
+@unittest.skipUnless(MAC and os.environ.get("MPK_TEST_REAL_MEMORY") == "1", "takes up to 3 GB for real: MPK_TEST_REAL_MEMORY=1")
 class RealMemory(Base):
-    """Memory really taken and really read. Only the limit is moved, to 700 MB under what the machine has now, so nothing gets short."""
-    HOG = """import ctypes, mmap, os, sys, time
-time.sleep(float(sys.argv[3]))
-n = 1500 << 20
-m = mmap.mmap(-1, n)
-for i in range(0, n, 16384): m[i:i + 8] = os.urandom(8)
-if sys.argv[2] == 'wired':
-    b = ctypes.c_char.from_buffer(m)
-    if ctypes.CDLL(None, use_errno=True).mlock(ctypes.byref(b), ctypes.c_size_t(n)): sys.exit('mlock refused')
-open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid())); os.rename(sys.argv[1] + '.tmp', sys.argv[1])
-time.sleep(40)
+    """Memory really taken and really read. Only the limit is moved, to 700 MB under what the machine has now, so nothing gets short.
+
+    The program that takes it goes on until it has seen the memory under the limit for a second, by its own reading of vm_stat. So each test knows
+    whether the fault was there: with it the guard must act; without it nothing was tried, and that is said and is no pass (`tried`).
+    selftest.sh runs these alone: a neighbour that gives memory back lifts the figure over the limit again."""
+    HOG = """import ctypes, mmap, os, re, subprocess, sys, time
+def ready():
+    t = subprocess.run(['vm_stat'], capture_output=True, text=True).stdout
+    n = lambda k: int(re.search(re.escape(k) + r':\\s+(\\d+)', t).group(1))
+    return (n('Pages free') + n('Pages speculative') + n('Pages purgeable') + (n('File-backed pages') - n('Pages speculative')) // 2) * int(re.search(r'size of (\\d+)', t).group(1)) >> 20
+def say(name, text):
+    open(sys.argv[1] + name + '.tmp', 'w').write(text); os.rename(sys.argv[1] + name + '.tmp', sys.argv[1] + name)
+how, limit, most = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+time.sleep(1)
+step, held, under, end = os.urandom(64 << 20), [], 0, time.monotonic() + 40       # noise: pages of zeros would be compressed, and take nothing
+while time.monotonic() < end:
+    r = ready()
+    under = under + 1 if r < limit else 0
+    say('', '%d MB taken, %d MB ready, limit %d MB' % (64 * len(held), r, limit))
+    if under == 5 or how == 'wired' and 64 * len(held) >= most:
+        say('.there', '%d MB taken, %d MB ready, limit %d MB' % (64 * len(held), r, limit))
+        time.sleep(40)
+        break
+    if r > limit - 150 and 64 * len(held) < most:
+        m = mmap.mmap(-1, 64 << 20)
+        m[:] = step
+        if how == 'wired' and ctypes.CDLL(None, use_errno=True).mlock(ctypes.byref(ctypes.c_char.from_buffer(m)), ctypes.c_size_t(64 << 20)): sys.exit('mlock refused')
+        held.append(m)
+    else:
+        time.sleep(0.2)
 """
 
     def now(self):
         import runkit_mem as mem
         return mem.snapshot(gpu=False)
 
-    def hog(self, how, wait=0):
-        return [sys.executable, self.file("hog.py", self.HOG) or self.d + "/hog.py", self.d + "/hog", how, wait]
+    def hog(self, how, limit=0, most=3000):
+        return [sys.executable, self.file("hog.py", self.HOG) or self.d + "/hog.py", self.d + "/hog", how, limit, most]
 
     def limit(self):
-        return dict(MPK_RUNKIT_MEMGUARD_RT_AVAIL_MB=str((self.now()["ready"] >> 20) - 700))
+        """The limit in MB. A machine that has too little left for the test gets none."""
+        have = self.now()["ready"] >> 20
+        self.not_tried(have < 1200, "%d MB ready at the start, 1200 are needed" % have)
+        return have - 700
+
+    def not_tried(self, when, why):
+        if when:
+            (self.fail if os.environ.get("MPK_TEST_REQUIRE", "") not in ("", "0") else self.skipTest)("NOT TRIED: " + why)
+
+    def tried(self):
+        """Nothing stopped the program: was the memory under the limit at all?"""
+        last = lambda x: open(self.d + "/hog" + x).read() if os.path.exists(self.d + "/hog" + x) else ""
+        self.not_tried(not last(".there"), "the memory never stayed under the limit; last seen: " + (last("") or "nothing"))
+        return "the guard let it pass, under the limit for a second: " + last(".there")
 
     def test_a_job_that_takes_the_memory_is_ended_at_the_floor(self):
-        lim = self.limit()
+        limit = self.limit()
+        lim = dict(MPK_RUNKIT_MEMGUARD_RT_AVAIL_MB=str(limit))
         rc, out = self.run_("runkit", "run", "--need-mb", 100, "--", "sleep", 3, **lim)
         self.assertEqual(rc, 0, "the limit alone stops nothing: " + out)
-        rc, out = self.run_("runkit", "run", "--need-mb", 100, "--", *self.hog("dirty", 1), **lim)
-        self.assertEqual(rc, 76, out)
+        p = self.start("runkit", "run", "--need-mb", 100, "--", *self.hog("dirty", limit), **lim)
+        out = p.communicate(timeout=120)[0]
+        self.assertEqual(p.returncode, 76, out if p.returncode == 76 else self.tried() + "\n" + out)
         self.assertIn("available memory", out)
 
     def test_the_watcher_ends_a_process_that_no_job_started(self):
-        lim = dict(self.limit(), MPK_RUNKIT_MEMWATCH_ROOTS=self.d)
-        small = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", self.d], cwd=self.d)
+        limit = self.limit()
+        small = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(200)", self.d], cwd=self.d)
         self.left.append(small.pid)
         self.addCleanup(lambda: small.poll() is None and (small.kill(), small.wait()))
-        self.start("runkit", "memwatch", "run", **lim)
-        time.sleep(2)
-        p = subprocess.Popen([str(x) for x in self.hog("dirty", 1)], cwd=self.d)
+        self.start("runkit", "memwatch", "run", MPK_RUNKIT_MEMGUARD_RT_AVAIL_MB=str(limit), MPK_RUNKIT_MEMWATCH_ROOTS=self.d)
+        p = subprocess.Popen([str(x) for x in self.hog("dirty", limit)], cwd=self.d)
         self.left.append(p.pid)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
-        self.until("the big one is gone", lambda: p.poll() is not None, 25)
-        self.assertLess(p.returncode, 0, "it was stopped, it did not end by itself")
+        p.wait(120)
+        self.assertLess(p.returncode, 0, "" if p.returncode < 0 else self.tried())
         self.assertIsNone(small.poll(), "the small one goes on")
 
     def test_no_start_when_the_memory_is_taken(self):
         """The limit stays, only the memory changes: taken = refused, given back = it starts."""
-        p = subprocess.Popen([str(x) for x in self.hog("wired")])
+        before = self.now()["wired"]
+        p = subprocess.Popen([str(x) for x in self.hog("wired", 0, 1500)])
         self.left.append(p.pid)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
-        self.until("the memory is wired", lambda: os.path.exists(self.d + "/hog") or p.poll() is not None, 25)
+        self.until("the memory is wired", lambda: os.path.exists(self.d + "/hog.there") or p.poll() is not None, 40)
         self.assertIsNone(p.poll(), "the memory could not be wired")
-        time.sleep(3)                           # seen: for about a second macOS went on telling the figure from before
+        self.until("macOS tells it", lambda: self.now()["wired"] - before > 1400 << 20)      # seen: for about a second it told the figure from before
         s = self.now()
         env = dict(MPK_RUNKIT_MEMGUARD_MARGIN_GB=str((((s["memsize"] - s["wired"]) >> 20) + 600) / 1024.0), MPK_RUNKIT_MEMGUARD_MARGIN_PCT="0")
         rc, out = self.run_("runkit-memfit", "--need-mb", 100, "--", "touch", self.d + "/ran", **env)
