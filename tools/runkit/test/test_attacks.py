@@ -278,7 +278,7 @@ class RemoteDelete(Base):
         for x in ("Share", "whole/inner", "fuse", "local"):
             os.makedirs(os.path.join(self.d, x))
         self.env["MPK_RUNKIT_MOUNTS_FILE"] = self.file("mounts", "/dev/disk3s1 on / (apfs, local)\n//u@h/v on {0}/Share (smbfs, nodev)\n//u@h/w on {0}/whole/inner (smbfs, nodev)\n"
-                                                       "me@box:/home/me on {0}/fuse (macfuse, nodev)\n".format(self.d))
+                                                       "me@box:/srv/me on {0}/fuse (macfuse, nodev)\n".format(self.d))
 
     def refused(self, *argv):
         rc, out = self.run_("runkit-remote-guard", *argv)
