@@ -101,11 +101,13 @@ if want heavy; then
   wait
   eq "heavy jobs run one at a time, in order" "$(tr '\n' ' ' < "$T/order")" "a-start a-end b-start b-end "
   # heavy-wait sees a held lock
-  ( "$B/runkit-heavy" -- sleep 4 ) & sleep 1
+  rm -f "$T/h-up" "$T/h-go"
+  ( "$B/runkit-heavy" -- bash -c ': > "$1"; for i in $(seq 9000); do [ -e "$0" ] && exit 0; sleep 0.1; done' "$T/h-go" "$T/h-up" ) &
+  await '[ -e "$T/h-up" ]'
   MPK_RUNKIT_HEAVY_WAIT_MAX=2 "$B/runkit-heavy-wait" 2>/dev/null; eq "heavy-wait gives up with 75 while a job holds the lock" $? 75
-  wait
+  : > "$T/h-go"; wait
   # a busy measured run blocks the queue (pattern match), then 75
-  sleep 33 & busy=$!; sleep 0.3
+  command sleep 33 & busy=$!; await '[ "$(ps -o command= -p $busy)" = "sleep 33" ]'
   MPK_RUNKIT_HEAVY_BUSY_PATTERN='^sleep 33$' "$B/runkit-heavy" --wait-max 2 -- true 2>/dev/null; eq "heavy waits behind a busy measured run, gives up with 75" $? 75
   kill -9 $busy 2>/dev/null; wait $busy 2>/dev/null
   # pre-hook refusal stops the job
@@ -1233,21 +1235,21 @@ if want prio; then
   # the holders end when the test says so, not after a time: on a slow machine a fixed sleep ends before the others are queued
   held() { printf 'while [ ! -e %s ]; do sleep 0.1; done' "$1"; }
   out=$("$R" start --name holder -- sh -c "$(held "$P/go1")"); JH=$(jid "$out")
-  sleep 0.5
-  out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6
-  out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")
+  await '[ "$(jf $JH state)" = running ]'
+  out=$("$R" start --priority 1 -- bash -c "echo low >> $P/order"); JL=$(jid "$out"); looked $JL
+  out=$("$R" start --priority 9 -- bash -c "echo high >> $P/order"); JHI=$(jid "$out"); looked $JL $JHI     # both are in the queue
   eq "priority is recorded" "$(jf "$JHI" priority)" 9
   touch "$P/go1"
-  "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
-  [ -s "$P/low" ] && [ -s "$P/high" ] && python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
+  "$R" wait --job "$JL" --timeout 600 >/dev/null; "$R" wait --job "$JHI" --timeout 600 >/dev/null
+  [ "$(tr '\n' ' ' < "$P/order")" = "high low " ]
   ok "priority inversion: the high-priority job queued LATER starts before the low-priority one" $?
   # slot jobs of one class: same rule
-  : > "$P/s"; rm -f "$P/low" "$P/high"
-  out=$("$R" start --class check --slots 1 -- sh -c "$(held "$P/go2")"); sleep 0.5
-  out=$("$R" start --class check --slots 1 --priority 0 -- bash -c "date +%s.%N > $P/low"); JL=$(jid "$out"); sleep 0.6
-  out=$("$R" start --class check --slots 1 --priority 5 -- bash -c "date +%s.%N > $P/high"); JHI=$(jid "$out")
-  touch "$P/go2"; "$R" wait --job "$JL" --timeout 30 >/dev/null; "$R" wait --job "$JHI" --timeout 30 >/dev/null
-  python3 -c 'import sys; sys.exit(0 if float(open(sys.argv[1]).read())<float(open(sys.argv[2]).read()) else 1)' "$P/high" "$P/low"
+  : > "$P/order"
+  out=$("$R" start --class check --slots 1 -- sh -c "$(held "$P/go2")"); JH=$(jid "$out"); await '[ "$(jf $JH state)" = running ]'
+  out=$("$R" start --class check --slots 1 --priority 0 -- bash -c "echo low >> $P/order"); JL=$(jid "$out"); looked $JL
+  out=$("$R" start --class check --slots 1 --priority 5 -- bash -c "echo high >> $P/order"); JHI=$(jid "$out"); looked $JL $JHI
+  touch "$P/go2"; "$R" wait --job "$JL" --timeout 600 >/dev/null; "$R" wait --job "$JHI" --timeout 600 >/dev/null
+  [ "$(tr '\n' ' ' < "$P/order")" = "high low " ]
   ok "priority: slot jobs of a class obey it too" $?
   # equal priority keeps working (no deadlock), default 0
   "$R" wait --job "$JH" >/dev/null

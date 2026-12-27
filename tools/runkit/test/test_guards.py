@@ -9,6 +9,8 @@ W = os.path.join(os.path.abspath(os.environ.get("MPK_RUNKIT_TEST_DIR") or os.pat
 B = lambda n: os.path.join(ROOT, "bin", n)
 PY = sys.executable
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+sys.path.insert(0, HERE)
+import looks
 os.makedirs(W, exist_ok=True)
 MAC = sys.platform == "darwin"
 
@@ -103,7 +105,7 @@ class Live(unittest.TestCase):
         self.assertEqual(rc, 80, err)
         self.assertLess(err.index("RED misaligned"), err.index("END OF PROGRAM"), err)       # said while it ran
         self.assertIn("HEALTH verdict=RED", err)
-        time.sleep(0.5)
+        looks.until(lambda: os.path.exists(path("live.notes")) and "misaligned" in text(path("live.notes")), "the notice", 60)
         self.assertIn("misaligned", text(path("live.notes")))
         self.assertIn("verdict=RED", text(path("live-run", "HEALTH.txt")))
         self.assertIn("outcome=red", sh([PY, B("runkit"), "jobs"], env)[1])
@@ -533,7 +535,7 @@ class Reservation(unittest.TestCase):
             self.assertEqual(sh([PY, B("runkit"), "wait", "--job", x, "--timeout", "60"], env)[0], 0)
 
     def test_a_guess_says_so_and_gives_back_sooner_when_others_wait(self):
-        env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="600", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="20", MPK_RUNKIT_HEAVY_POLL="1",
+        env = dict(home("guess"), MPK_RUNKIT_SCHED_GIVE_BACK_S="600", MPK_RUNKIT_SCHED_GIVE_BACK_GUESS_S="2", MPK_RUNKIT_HEAVY_POLL="1", MPK_RUNKIT_LOOKS="1",
                    MPK_RUNKIT_MEM_FAKE="memsize_mb=24576,wired_mb=3072,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
         start = lambda name, *o: sh([PY, B("runkit"), "start", "--class", "cpu", "--name", name, "--kind", name] + list(o) + ["--", PY, "-c", "import time; time.sleep(300)"], env)[1]
         job = lambda out: next(l.split()[1] for l in out.splitlines() if l.startswith("JOB "))
@@ -542,18 +544,17 @@ class Reservation(unittest.TestCase):
         a = job(out)
         said = out.splitlines()[0]
         self.assertRegex(said, r"reserves \d+ MB, a guess: .*--need-mb")
-        time.sleep(25)                                  # past the time a guess is held when somebody waits
+        looks.until(lambda: rec(a)["state"] == "running" and time.time() - rec(a)["started_at"] > 3, "past the time a guess is held when somebody waits")
+        looks.looked(env["MPK_RUNKIT_HOME"], a)          # and the supervisor has looked at it since
         self.assertIsNone(rec(a).get("gave_back"), "nobody waits: the guess stands until give_back_s")
         out = start("big", "--need-mb", "2500", "--cores", "1")
         b = job(out)
         self.assertNotIn("a guess", out.splitlines()[0])
-        end = time.time() + 120
-        while time.time() < end and rec(b)["state"] != "running":
-            time.sleep(0.5)
+        looks.until(lambda: rec(b)["state"] != "queued", "the second job starts", 120)
         states = rec(b)["state"], bool(rec(a).get("gave_back"))
         for j in (a, b):
             os.kill(rec(j)["waiter"], signal.SIGTERM)
-            sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "20"], env)
+            sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "90"], env)
         self.assertEqual(states, ("running", True))
 
     def test_what_is_given_back(self):

@@ -16,6 +16,8 @@ import types
 import unittest
 import warnings
 
+import looks
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 B = os.path.join(HERE, "..", "bin")
 sys.path[:0] = [os.path.join(HERE, "..", "lib"), os.path.join(HERE, "..", "..", "lib")]
@@ -37,6 +39,11 @@ time.time = lambda: _t() - (3600 if os.path.exists(os.environ['MPK_RUNKIT_TEST_C
 """
 
 
+def text(path):
+    with open(path) as f:
+        return f.read()
+
+
 def alive(pid):
     st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(st) and not st.startswith("Z")
@@ -48,7 +55,7 @@ class Base(unittest.TestCase):
         os.makedirs(root, exist_ok=True)
         self.d = os.path.realpath(tempfile.mkdtemp(prefix="attack-", dir=root))
         self.env = dict(os.environ, MPK_RUNKIT_HOME=self.d + "/home", MPK_HOME=self.d + "/mpk", MPK_RUNKIT_HEAVY_GRACE="1", MPK_RUNKIT_GPULOG="0",
-                        MPK_RUNKIT_HEAVY_POLL="0.2", MPK_RUNKIT_JOBS_BESIDE="0")
+                        MPK_RUNKIT_HEAVY_POLL="0.2", MPK_RUNKIT_JOBS_BESIDE="0", MPK_RUNKIT_LOOKS="1")
         for k in ("MPK_RUNKIT_JOB_ID", "MPK_RUNKIT_CONFIG", "MPK_CONFIG"):
             self.env.pop(k, None)
         os.makedirs(self.d + "/home")
@@ -73,6 +80,21 @@ class Base(unittest.TestCase):
         r = subprocess.run([os.path.join(B, tool)] + [str(a) for a in argv], env=dict(self.env, **env), stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
+
+    def looked(self):
+        """The one job of this test has looked twice more: what it has not done by now it decided not to do."""
+        home = self.env["MPK_RUNKIT_HOME"]
+        looks.until(lambda: looks.records(home), "a job record")
+        looks.looked(home, *looks.records(home))
+
+    def none_left(self, mark):
+        """The pids that carry this text, once there is none."""
+        look = lambda: subprocess.run(["pgrep", "-f", mark], capture_output=True, text=True).stdout.split()
+        try:
+            looks.until(lambda: not look(), "no process of " + mark, 60)
+        except AssertionError:
+            pass
+        return [int(x) for x in look()]
 
     def pid_in(self, path, limit=20):
         self.until("a pid in " + path, lambda: os.path.exists(path), limit)
@@ -113,7 +135,7 @@ class Guard(Base):
     def limit(self, own_session):
         p = self.start("runkit-guard", "--no-profile", "--max-s", 2, "--grace", 1, "--", *self.stubborn(own_session))
         child = self.pid_in(self.d + "/child")
-        self.assertEqual(p.wait(20), 97)
+        self.assertEqual(p.wait(looks.NEVER), 97)
         self.until("the child that ignores SIGTERM is gone", lambda: not alive(child), 5)
 
     def test_time_limit_ends_a_child_that_ignores_sigterm(self):
@@ -140,7 +162,7 @@ class Guard(Base):
         p = self.start("runkit-guard", "--no-profile", "--max-s", 3, "--", *SLEEPER, self.d + "/job", **env)
         self.pid_in(self.d + "/job")
         self.back()
-        self.assertEqual(p.wait(15), 97)
+        self.assertEqual(p.wait(looks.NEVER), 97)
 
     def test_a_memory_limit_that_cannot_be_read_is_refused(self):
         os.makedirs(self.d + "/bin")
@@ -153,13 +175,13 @@ class Guard(Base):
 
     def test_swap_told_in_another_unit(self):
         os.makedirs(self.d + "/bin")
-        self.file("bin/sysctl", "#!/bin/sh\nif [ -e '%s/grown' ]; then echo 'total = 8.00G  used = 3.00G  free = 5.00G'; else echo 'total = 8.00G  used = 0.00G  free = 8.00G'; fi\n" % self.d)
+        self.file("bin/sysctl", "#!/bin/sh\necho x >> '%s/asked'\nif [ -e '%s/grown' ]; then echo 'total = 8.00G  used = 3.00G  free = 5.00G'; else echo 'total = 8.00G  used = 0.00G  free = 8.00G'; fi\n" % (self.d, self.d))
         os.chmod(self.d + "/bin/sysctl", 0o755)
         p = self.start("runkit-guard", "--no-profile", "--swap-grow-mb", 100, "--", *SLEEPER, self.d + "/job", PATH=self.d + "/bin:" + os.environ["PATH"])
         self.pid_in(self.d + "/job")
-        time.sleep(1.5)
+        looks.until(lambda: os.path.exists(self.d + "/asked") and os.path.getsize(self.d + "/asked") >= 4, "two readings of the swap", 60)
         self.file("grown", "")
-        self.assertEqual(p.wait(15), 97)
+        self.assertEqual(p.wait(looks.NEVER), 97)
 
 
 class Start(Base):
@@ -176,10 +198,9 @@ class Start(Base):
             with self.subTest(tool=t[0]):
                 f = "%s/job%d" % (self.d, n)
                 p = self.start(*t, "--", *SLEEPER, f, **env)
-                self.assertNotEqual(p.wait(40), 0)
-                time.sleep(0.5)
-                left = subprocess.run(["pgrep", "-f", f], capture_output=True, text=True).stdout.split()
-                self.left += [int(x) for x in left]
+                self.assertNotEqual(p.wait(looks.NEVER), 0)
+                left = self.none_left(f)
+                self.left += left
                 self.assertEqual(left, [], "the command runs on with no guard")
 
     def test_a_leash_whose_shell_is_dead(self):
@@ -193,7 +214,7 @@ class Timeout(Base):
     def test_a_child_in_a_session_of_its_own_that_ignores_sigterm(self):
         p = self.start("runkit-lock", "timeout", 2, "--", *self.stubborn(True))
         child = self.pid_in(self.d + "/child")
-        self.assertEqual(p.wait(20), 124)
+        self.assertEqual(p.wait(looks.NEVER), 124)
         self.until("the child is gone", lambda: not alive(child), 5)
 
     def test_a_killed_timeout_leaves_no_command_without_a_limit(self):
@@ -208,14 +229,14 @@ class Timeout(Base):
         p = self.start("runkit-lock", "run", "--lock", self.d + "/a.lock", "--max-hold-min", "0.1", "--", *SLEEPER, self.d + "/job", **env)
         self.pid_in(self.d + "/job")
         self.back()
-        self.assertEqual(p.wait(30), 124)
+        self.assertEqual(p.wait(looks.NEVER), 124)
 
 
 class Jobs(Base):
     def test_cap_ends_a_child_in_a_session_of_its_own_that_ignores_sigterm(self):
         p = self.start("runkit", "run", "--timeout", 2, "--", *self.stubborn(True))
         child = self.pid_in(self.d + "/child", 40)
-        self.assertEqual(p.wait(30), 124)
+        self.assertEqual(p.wait(looks.NEVER), 124)
         self.until("the child is gone", lambda: not alive(child), 5)
 
     def test_cap_holds_when_the_clock_goes_back(self):
@@ -223,21 +244,22 @@ class Jobs(Base):
         p = self.start("runkit", "run", "--timeout", 3, "--", *SLEEPER, self.d + "/job", **env)
         self.pid_in(self.d + "/job", 40)
         self.back()
-        self.assertEqual(p.wait(20), 124)
+        self.assertEqual(p.wait(looks.NEVER), 124)
 
     def orphan(self, *opt, **env):
         p = self.start("runkit", "run", *opt, "--", *SLEEPER, self.d + "/job", **env)
         job = self.pid_in(self.d + "/job", 40)
-        time.sleep(0.5)
+        self.looked()                   # the supervisor has its job written down
         os.kill(p.pid, signal.SIGKILL)
         p.wait()
-        time.sleep(1.5)
         self.assertTrue(alive(job), "an orphan goes on until a limit fires")
         return job
 
     def test_the_cap_holds_after_the_supervisor_was_killed(self):
-        job = self.orphan("--timeout", 6)
-        self.until("the job is gone at its cap", lambda: not alive(job))
+        t0 = time.monotonic()
+        job = self.orphan("--timeout", 20)
+        looks.until(lambda: not alive(job), "the job is gone at its cap")
+        self.assertGreaterEqual(time.monotonic() - t0, 20, "it went with its supervisor, not at its cap")
 
     def test_the_memory_floor_holds_after_the_supervisor_was_killed(self):
         good = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 gpu_limit_mb=16384 gpu_inuse_mb=0 ncpu=15"
@@ -249,10 +271,11 @@ class Jobs(Base):
 class YieldTo(Base):
     """A person opens the program: a job of ours waits, or is held still with everything below it.
     Every job says what it needs: one that is not known books a share of the free memory, and on a small Mac the second then waits for the first."""
-    TICK = "import os, subprocess, sys, time\nif len(sys.argv) > 2: subprocess.Popen([sys.executable, '-c', open(sys.argv[2]).read(), sys.argv[1]], start_new_session=True)\nwhile True:\n    open(sys.argv[1] + str(len(sys.argv)), 'a').write('x'); time.sleep(0.1)"
+    TICK = "import os, subprocess, sys, time\nif len(sys.argv) > 2: subprocess.Popen([sys.executable, '-c', open(sys.argv[2]).read(), sys.argv[1]], start_new_session=True)\np = sys.argv[1] + str(len(sys.argv))\nopen(p + '.tmp', 'w').write(str(os.getpid())); os.rename(p + '.tmp', p + '.pid')\nwhile True:\n    open(p, 'a').write('x'); time.sleep(0.1)"
 
     def setUp(self):
         Base.setUp(self)
+        self.env["MPK_RUNKIT_MEM_FAKE"] = "memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15"
         self.name = "app" + os.path.basename(self.d)[-6:]         # its own: a program left by another test holds nobody here
         self.app = self.d + "/" + self.name
         os.symlink("/bin/sleep", self.app)            # a copy of a system program is killed by macOS
@@ -262,10 +285,15 @@ class YieldTo(Base):
         """As a person opens it: below nobody of ours, also when this suite itself runs as a job."""
         out = subprocess.run(["sh", "-c", '"$0" "$1" > /dev/null 2>&1 & echo $!', self.app, str(seconds)], capture_output=True, text=True).stdout
         self.left.append(int(out))
+        looks.until(lambda: self.app in subprocess.run(["ps", "-o", "command=", "-p", out.strip()], capture_output=True, text=True).stdout, "the program is up", 60)
         return types.SimpleNamespace(pid=int(out), kill=lambda: os.kill(int(out), signal.SIGKILL), wait=lambda: self.until("it is gone", lambda: not alive(int(out))))
 
     def size(self):
         return tuple(os.path.getsize(self.d + "/n" + x) if os.path.exists(self.d + "/n" + x) else 0 for x in "23")
+
+    def tickers(self):
+        """The pids of the job and of its child, as they wrote them down."""
+        return [int(text(f)) for f in (self.d + "/n2.pid", self.d + "/n3.pid") if os.path.exists(f)]
 
     def job(self, *opt, **env):
         j = self.start("runkit", "run", "--need-mb", 10, "--yield-to", self.name, *opt, "--", sys.executable, self.d + "/tick.py", self.d + "/n", self.d + "/tick.py", **env)
@@ -273,10 +301,10 @@ class YieldTo(Base):
         return j
 
     def still(self):
-        def look():
-            a = self.size()
-            time.sleep(1.0)
-            return a == self.size()
+        def look():                     # both of its processes are stopped, as the kernel says it
+            pids = self.tickers()
+            st = [subprocess.run(["ps", "-o", "stat=", "-p", str(x)], capture_output=True, text=True).stdout.strip() for x in pids]
+            return len(pids) == 2 and all(x.startswith("T") for x in st)
         return look
 
     def test_the_job_and_all_below_it_stand_still_and_go_on(self):
@@ -291,17 +319,15 @@ class YieldTo(Base):
 
     def test_it_waits_before_its_start(self):
         app = self.open_app()
-        time.sleep(0.3)
         self.job()
-        time.sleep(3)
+        self.looked()
         self.assertEqual(self.size(), (0, 0))
         app.kill()
         app.wait()
         self.until("it starts", lambda: min(self.size()) > 0)
-        rc, out = self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--yield-to", self.name, "--", "true")
+        rc, out = self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 50, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 0, out)
         self.open_app()
-        time.sleep(0.3)
         rc, out = self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 75, out)
         self.assertIn(self.name + " runs", out)
@@ -310,15 +336,15 @@ class YieldTo(Base):
         self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", MPK_RUNKIT_JOBS_YIELD_TO=self.name)[0], 75)
 
     def test_time_held_is_not_the_jobs_and_a_cap_still_ends_it(self):
-        j = self.job("--timeout", 6)
+        j = self.job("--timeout", 20)
         self.until("it works", lambda: min(self.size()) > 0)
         app = self.open_app()
         self.until("it stands still", self.still())
-        time.sleep(7)
+        time.sleep(21)
         self.assertIsNone(j.poll(), "the cap does not run while it is held")
         app.kill()
         app.wait()
-        self.assertEqual(j.wait(40), 124)
+        self.assertEqual(j.wait(looks.NEVER), 124)
 
     def test_a_killed_supervisor_leaves_nothing_held(self):
         j = self.job()
@@ -335,32 +361,35 @@ class YieldTo(Base):
         self.open_app()
         self.until("it stands still", self.still())
         os.kill(j.pid, signal.SIGTERM)
-        self.assertEqual(j.wait(30), 143)
+        self.assertEqual(j.wait(looks.NEVER), 143)
         a = self.size()
-        time.sleep(0.5)
+        looks.until(lambda: not any(alive(x) for x in self.tickers()), "both are gone", 60)
+        a = self.size()
         self.assertEqual(a, self.size())
 
     def test_a_run_of_ours_holds_nobody(self):
         self.start("runkit", "run", "--class", "cpu", "--need-mb", 10, "--", self.app, 60)
-        time.sleep(3)
-        rc, out = self.run_("runkit", "run", "--wait-max", 5, "--need-mb", 10, "--yield-to", self.name, "--", "true")
+        looks.until(lambda: subprocess.run(["pgrep", "-f", self.app + " 60"], capture_output=True).returncode == 0, "our own run of it is up", 60)
+        rc, out = self.run_("runkit", "run", "--wait-max", 50, "--need-mb", 10, "--yield-to", self.name, "--", "true")
         self.assertEqual(rc, 0, out)
 
     def test_a_job_from_inside_the_batch_does_not_wait_for_it(self):
         env = dict(MPK_RUNKIT_HEAVY_HOLD_FILE=self.d + "/hold")
         self.file("hold", "%d x" % os.getpid())
-        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", **env)[0], 0)
+        self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 50, "--", "true", **env)[0], 0)
         self.file("hold", "%d x" % self.open_app().pid)
         self.assertEqual(self.run_("runkit", "run", "--need-mb", 10, "--wait-max", 1, "--", "true", **env)[0], 75)
 
     def test_a_measurement_held_in_the_middle_is_void(self):
-        j = self.start("runkit", "run", "--class", "timing", "--yield-to", self.name, "--", "sleep", 6)
-        time.sleep(3)
+        up, go = self.d + "/up", self.d + "/go"
+        j = self.start("runkit", "run", "--class", "timing", "--yield-to", self.name, "--", "sh", "-c", ': > "$0"; while [ ! -e "$1" ]; do sleep 0.1; done', up, go)
+        looks.until(lambda: os.path.exists(up), "the timing job runs")
         app = self.open_app()
-        time.sleep(3)
+        looks.until(lambda: any(x.startswith("T") and go in x for x in subprocess.run(["ps", "-axo", "stat=,command="], capture_output=True, text=True).stdout.splitlines()), "it stands still")
         app.kill()
         app.wait()
-        out = j.communicate(timeout=60)[0]
+        self.file("go", "")
+        out = j.communicate(timeout=looks.NEVER)[0]
         self.assertEqual(j.returncode, 79, out)
         self.assertIn("VOID", out)
 
@@ -602,7 +631,7 @@ class TimingLock(Base):
             self.assertEqual(self.run_("runkit-timing", "status")[0], 1)
             os.kill(p.pid, sig)
             p.wait()                # a zombie would still count as a holder
-            time.sleep(1)
+            looks.until(lambda: not alive(job) or self.run_("runkit-timing", "status")[0] == 1, "signal %d: the run is gone or the lock held" % sig, 60)
             # either the run went with its holder or the lock is still held; never a run that nobody sees
             self.assertTrue(not alive(job) or self.run_("runkit-timing", "status")[0] == 1, "signal %d: the run goes on and the lock says free" % sig)
             os.kill(job, signal.SIGKILL) if alive(job) else None
