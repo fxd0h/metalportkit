@@ -11,6 +11,7 @@ import time
 import runkit_sched as sched
 
 OURS = ("runkit", "runkit_jobs.py", "runkit-heavy", "runkit-experiment", "runkit_experiment.py")
+EXPERIMENT = ("runkit-experiment", "runkit_experiment.py")
 BORN_S = 1.0        # a shell held while it is being born never gives its command back: a process this young is held by the next look
 
 
@@ -44,6 +45,10 @@ def running(specs):
                 out.append((pid, name))
                 break
     return sorted(out)
+
+
+def is_experiment(pid):
+    return any(os.path.basename(a) in EXPERIMENT for a in (sched.argv_of(pid) or [])[:3])
 
 
 def ours(table, pid):

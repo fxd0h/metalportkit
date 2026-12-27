@@ -10,8 +10,9 @@ order exists in which all jobs can end one after the other, each at its worst, w
   start   a job starts when the state with it is safe, also after everybody has grown by one more step, and when the curves laid
           side by side from now on fit: two peaks that come at different times do, two that come together do not
   going   before the next step would leave the safe states, the youngest stand still (SIGSTOP), until there is room again
-  ending  a job took more than anybody knew, and no order is left: all stand still, the youngest is ended and queued once more;
-          it starts again only when all fit side by side at their worst and none is over what was known of it
+  ending  a job took more than anybody knew, and no order is left: all stand still and one is ended (to_end). Only a job whose owner said
+          that it may run twice is queued once more; it starts again only when all fit side by side at their worst and none is over
+          what was known of it
 The memory guard (runkit_mem.Danger) stays behind all this.
 
 A curve is the footprint of one run: {"step": seconds, "mb": [highest in each step]}, at most POINTS steps."""
@@ -56,10 +57,10 @@ def margin(b, st):
     return int(b * (1 + st["margin_pct"] / 100.0)) + int(st["margin_mb"]) * MIB
 
 
-def worst_now(v, cs, use, peak, age, flat_s, st, wait_s=0):
+def worst_now(v, cs, use, peak, age, flat_s, st, wait_s=0, known=0):
     """What a running job may still ask for, in bytes. v: its reservation (first: what it was admitted with; basis), cs: curves(),
     use / peak: bytes now and at most so far, flat_s: for how long the peak has not grown, wait_s: after how long a figure that no run has
-    measured (declared, forced, a guess) is given back when it is far above the use (0: never).
+    measured (declared, forced, a guess) is given back when it is far above the use (0: never), but not below `known`, the highest use on record.
 
     A machine under load is slower than in the recorded runs: they are read at `slow` of this age."""
     first = v["first"]
@@ -70,12 +71,14 @@ def worst_now(v, cs, use, peak, age, flat_s, st, wait_s=0):
         return min(first, max(margin(max(rest) * MIB, st), margin(use, st))) if rest else first     # longer than every recorded run: not known
     if v["basis"] == "measured" or not wait_s or age < wait_s or flat_s < min(60.0, wait_s / 3.0):
         return first
-    small = max(int(peak * 1.25), margin(peak, st))
+    top = max(peak, known)
+    small = max(int(top * 1.25), margin(top, st))
     return small if first - small >= max(256 * MIB, first // 10) else first
 
 
 # ------------------------------------------------------------------ who goes on
-# jobs: dict(id, started, real, worst: bytes; may_hold: may it stand still; quiet_s: for how long it has done no work)
+# jobs: dict(id, started, real, worst: bytes; may_hold: may it stand still; quiet_s: for how long it has done no work;
+#            may_again: ended, it may start once more; may_end: may it be ended to make room, else as may_hold)
 def worst(j):
     return j["worst"] if "worst" in j else j["mem"]
 
@@ -148,6 +151,12 @@ def may_start(q, jobs, free, st):
     return all(sum(x) <= room for x in zip(*[forecast(j, times, st) for j in every]))
 
 
+def to_end(order):
+    """Whom to end when nothing else helps, or None: one that may run again before one that may not, then the youngest. Never the only one."""
+    can = [j for j in order if j.get("may_end", j.get("may_hold", True))]
+    return max(can, key=lambda j: (bool(j.get("may_again")),) + age_order(j))["id"] if len(order) > 1 and can else None
+
+
 def decide(jobs, free, st):
     """-> (ids that stand still, id to end or None). A job that stands still already (`held`) goes on only when there is room for two steps.
 
@@ -175,8 +184,7 @@ def decide(jobs, free, st):
         if free >= step * (len(must) + 1) and safe(order, free):
             go = must or [order[0]["id"]]
         else:
-            last = [j for j in order if j.get("may_hold", True)]
-            return [j["id"] for j in last], (last[-1]["id"] if len(order) > 1 and last else None)
+            return [j["id"] for j in order if j.get("may_hold", True)], to_end(order)
     out = [j for j in order if j["id"] not in go]
     if out and all(j.get("quiet_s", 0) >= st["hold_idle_s"] for j in order if j["id"] in go):
         first = out[0]

@@ -28,6 +28,7 @@ drain_patience_s = 1200       # after standing aside this long it holds the queu
 hold_min = 6                  # queue report: a job that held its place this long (0 = off) ...
 wait_min = 2                  # ... while another waited behind it this long
 watch_every = 60              # runkit wait --report: seconds between looks
+# again = ["render-*", "class:cpu"]   # these kinds or classes may run twice: ended to make room, they are queued once more (--again)
 no_room_s = 60                # a job that other programs leave no room for ends with 77 after this long (0 = waits)
 host_misses = 3               # ... --host: looks in a row without an answer that end the wait
 host_timeout_s = 25           # ... --host: seconds one machine has for one look

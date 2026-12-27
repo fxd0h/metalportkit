@@ -26,10 +26,10 @@ shared), so jobs of the older classes and these respect each other. Every such j
 
 Exit codes of the wrapper (a job's own status is in `rc`, never mixed up with these):
   job's own rc 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 killed as idle | 70 lost
-  (wait only) | 76 stopped by the wired guard | 79 void (a measured or
+  (wait only) | 76 stopped by the wired guard | 77 no room for it (or ended to make room and not allowed to run twice) | 79 void (a measured or
 timing job while the GPU restarted) | 80 red by --health | 81 --health could not judge | 128+N died of signal N.
 """
-import errno, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
+import errno, fcntl, fnmatch, json, os, re, shlex, signal, stat, subprocess, sys, threading, time
 
 _here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, _here)
@@ -49,6 +49,7 @@ EX_OK, EX_NEG, EX_USAGE, EX_INPUT = 0, 1, 2, 3
 EX_LOST, EX_IDLE, EX_BUSY, EX_NOROOM, EX_REFUSED, EX_CAP = 70, 71, 75, 77, 78, 124
 CLASS_CAPS = {"build": 0, "check": 1800, "test": 3600, "heavy": 3600, "timing": 1800}   # seconds; 0 = no cap
 FINAL = ("finished", "lost")
+END_LOOKS = 5       # so many looks in a row must name a job before it is ended to make room: one short growth of another program ends nothing
 
 
 # ------------------------------------------------------------------ config and paths
@@ -181,6 +182,26 @@ def yield_specs(a):
     return list(v)
 
 
+def never_still(a):
+    """Why this job is never stopped in the middle to let another one reach its peak, or ''. Not the question of --yield-to."""
+    if a.get("no_hold"):
+        return "--no-hold"
+    if any(os.path.basename(x) in runkit_yield.EXPERIMENT for x in a["cmd"][:3]):
+        return "an experiment"
+    if any(runkit_yield.is_experiment(p) for p in tree_up(os.getpid())):
+        return "started by an experiment"
+    return ""
+
+
+def may_again(a, cls):
+    """May the command run twice? Only its owner knows: it can push, send or delete. --again, or [jobs] again = ["KIND", "class:CLASS"]."""
+    if a.get("again"):
+        return True
+    v = cfg.get("jobs", "again", None) or []
+    kind = a.get("kind") or a.get("name") or sched.kind_of(a["cmd"])
+    return any(fnmatch.fnmatchcase(kind, x) or x == "class:" + cls for x in ([v] if isinstance(v, str) else v))
+
+
 def default_cap(cls):
     """The wall cap of a class when a job names none."""
     env = cfg.get("caps", cls, None)
@@ -233,7 +254,8 @@ def make_record(a):
         "after_jobs": a.get("after_jobs") or [], "after_ok": bool(a.get("after_ok")),
         "aside": {"since": now(), "ids": [], "after_limit": False} if a.get("after_mark") or a.get("after_jobs") else None,
         "idle": None, "idle_events": 0, "host_pid": os.getpid(),
-        "health": health_opts(a), "yield_to": yield_specs(a), "yielding": "", "yielded_s": 0, "no_hold": bool(a.get("no_yield")), "held_mem": "", "still_s": 0, "again": a.get("again") or "",
+        "health": health_opts(a), "yield_to": yield_specs(a), "yielding": "", "yielded_s": 0, "no_hold": never_still(a), "held_mem": "", "still_s": 0,
+        "may_again": may_again(a, cls), "again": "", "ending": None, "room_at": None,     # again: why it was ended once and queued once more
     }
 
 
@@ -424,7 +446,7 @@ class Admission(object):
         """Pids of the process trees of running registered jobs whose class is not `measured`. Their command lines
         never count as a measured run, whatever they contain (a `check` job run with --bench is still a check)."""
         out = set()
-        for r in all_recs():
+        for r in live_recs():
             if r["id"] == self.job["id"] or r.get("state") != "running" or r.get("class") in ("measured", "timing"):
                 continue
             if r.get("pid"):
@@ -443,7 +465,7 @@ class Admission(object):
         if now() - r["queued_at"] < sched.settings()["pass_s"]:
             return True
         return not any(x.get("state") == "running" and x.get("slots") and x.get("class") == r.get("class")
-                       and classify(x, reap=False)[0] == "running" for x in all_recs())
+                       and classify(x, reap=False)[0] == "running" for x in live_recs())
 
     def higher_priority_waiter(self):
         """'' or the id of a queued job with a strictly higher priority that contends for the same admission pool
@@ -453,7 +475,7 @@ class Admission(object):
             return self.pri_val
         self.pri_at, self.pri_val = t, ""
         j, mine = self.job, self.job["priority"] or 0
-        for r in all_recs():
+        for r in live_recs():
             if r["id"] == j["id"] or r.get("state") != "queued" or r.get("aside") or (r.get("priority") or 0) <= mine:
                 continue
             if not (j["exclusive"] or r.get("exclusive") or r.get("class") == j["class"]):
@@ -477,7 +499,7 @@ class Admission(object):
             return 1, 1, ""
         key = lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"])
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-        same = [r for r in all_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
+        same = [r for r in live_recs() if r.get("state") == "queued" and r.get("class") == cls and r.get("slots")
                 and r["id"] != j["id"] and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"]
         ahead = sorted((r for r in same if key(r) < key(j.d) and not self.not_asking(r)
                         and not (holder and not can_backfill(r, holder))), key=key)     # those wait behind the holder
@@ -538,14 +560,14 @@ class Admission(object):
                 return why
             if not self._flock("gate", self.gate, fcntl.LOCK_EX if timing else fcntl.LOCK_SH):
                 if timing or not any(r.get("gate") and r["id"] != j["id"] for r in live_fit()[0]):
-                    q = sorted((r for r in all_recs() if r.get("state") == "queued" and r.get("exclusive") and
+                    q = sorted((r for r in live_recs() if r.get("state") == "queued" and r.get("exclusive") and
                                 not r.get("aside") and r["id"] != j["id"]), key=lambda r: r["queued_at"])
                     return sched.Why("an exclusive job closes the queue%s" % (
                         ": %s (%s) since %s" % (q[0]["id"], what_is(q[0]), sched.at(q[0]["queued_at"])) if q else ""),
                         [q[0]["id"]] if q else [])
             if not self._flock("heavy", self.lock, fcntl.LOCK_EX if timing else fcntl.LOCK_SH):
                 self._drop("gate")
-                h = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and
+                h = [r for r in live_recs() if r.get("state") == "running" and r["id"] != j["id"] and
                      (timing or r.get("exclusive"))]
                 return sched.Why("the heavy lock is held by %s" % (", ".join("%s (class %s, %s) since %s" % (
                     r["id"], r.get("class"), what_is(r), sched.at(r["started_at"])) for r in h[:3]) or "a process outside the registry"), [r["id"] for r in h])
@@ -563,7 +585,7 @@ class Admission(object):
         """The waiting jobs with --drain-max that are asking now, this one included, the first in line first. They share
         one drain: the first one closes the queue, and the others run right after it."""
         j, fresh = self.job, max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-        others = [r for r in all_recs() if r["id"] != j["id"] and r.get("state") == "queued" and r.get("exclusive")
+        others = [r for r in live_recs() if r["id"] != j["id"] and r.get("state") == "queued" and r.get("exclusive")
                   and r.get("drain_max") and not r.get("mark_wait") and now() - (r.get("heartbeat") or 0) < fresh
                   and not (r.get("min_free_mb") and free_mb() < r["min_free_mb"]) and classify(r, reap=False)[0] == "queued"]
         return sorted(others + [j.d], key=lambda r: (-(r.get("priority") or 0), r["queued_at"], r["id"]))
@@ -578,7 +600,7 @@ class Admission(object):
             j.set(asked_at=t)
         recs, waiting, others = [], set(), []
         fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-        for r in all_recs():
+        for r in live_recs():
             r = j.d if r["id"] == j["id"] else r
             if r["state"] == "running" and r.get("started_at") and not r.get("inside") and still_runs(r):
                 others.append((r, known_left(r, t)))
@@ -604,7 +626,7 @@ class Admission(object):
         every time the jobs it waited for are replaced by new long ones, doubles the limit. Standing aside is not for ever:
         after patience_s() it holds the queue until the running jobs end, and only jobs that end before them still start."""
         j, t = self.job, now()
-        held = [r for r in all_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
+        held = [r for r in live_recs() if r.get("state") == "running" and r["id"] != j["id"] and r.get("started_at")
                 and not r.get("inside") and still_runs(r)]
         group = self.drain_group()
         lead = group[0]
@@ -745,7 +767,7 @@ def live_fit():
     """-> (waiting records, holding records) of the jobs admitted by memory. Read from the processes, not from the state:
     a job whose supervisor died holds its reservation only while its own process still runs."""
     waiting, holding = [], []
-    for r in all_recs():
+    for r in live_recs():
         if not r.get("fit") or r.get("state") == "finished":
             continue
         up = r.get("state") != "lost" and sched.same_process(r.get("waiter"), r.get("waiter_start"))
@@ -761,11 +783,15 @@ def as_running(r, table):
     """The plan's view of an admitted job, with the memory its tree holds now."""
     v, u, t = r["reserve"], r.get("use") or {}, now()
     tr = sched.tree(table, r["pid"]) if r.get("pid") else set()
+    led = sched.same_process(r.get("waiter"), r.get("waiter_start"))
+    if not led:
+        let_go(r)
     fk = mem._fake().get("use_" + re.sub(r"\W", "_", r["kind"]))
     real = sum(u["mem"] for u in (sched.usage(p) for p in tr) if u) if fk is None else fk * mem.MIB
     return dict(v, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
                 started=r.get("started_at") or r["admitted_at"], real=real, tree=tr,
-                worst=v.get("worst", v["mem"]), held=bool(r.get("held_mem")), may_hold=may_hold(r), quiet_s=max(0.0, t - u.get("busy_at", t)),
+                worst=v.get("worst", v["mem"]), held=led and bool(r.get("held_mem")), may_hold=led and may_hold(r), may_end=led and may_end(r),
+                may_again=bool(r.get("may_again")) and not r.get("again"), quiet_s=max(0.0, t - u.get("busy_at", t)),
                 over=bool(r.get("over")), age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=curves_of(r["kind"]))
 
 
@@ -779,8 +805,21 @@ def too_big(job):
 
 
 def may_hold(r):
-    """May this job stand still while an older one reaches its peak? Not one whose times count, and not one that said --no-yield."""
+    """May this job stand still while an older one reaches its peak? Not one whose times count, an experiment, or one that said --no-hold."""
     return r.get("class") not in ("timing", "measured") and not r.get("no_hold")
+
+
+def may_end(r):
+    """May it be ended to make room? What must not stand still must not be cut off either, unless its owner said that it may run again."""
+    return may_hold(r) or bool(r.get("may_again")) and r.get("class") not in ("timing", "measured")
+
+
+def let_go(r):
+    """A job that stood still when its supervisor died goes on: nobody else would ever tell it to. Its leash does the same; this is for when
+    that one is gone as well. Whoever looks at the queue does it."""
+    if (r.get("held_mem") or r.get("yielding")) and sched.same_process(r.get("pid"), r.get("pid_start")):
+        for p in sched.tree(sched.procs(), r["pid"]):
+            runkit_yield.send(p, signal.SIGCONT)
 
 
 _curves = {}
@@ -886,7 +925,7 @@ def can_backfill(job, holder):
 def holder_of_queue():
     """The record of the waiting job that holds the queue after its patience ran out, or None."""
     fresh = max(6 * float(conf("jobs", "heartbeat", 5.0)), 30)
-    return next((r for r in all_recs() if r.get("holds") and r.get("state") == "queued"
+    return next((r for r in live_recs() if r.get("holds") and r.get("state") == "queued"
                  and now() - (r.get("heartbeat") or 0) < fresh and classify(r, reap=False)[0] == "queued"), None)
 
 
@@ -1130,7 +1169,7 @@ def current_report():
     hold_s, wait_s = limits()[:2]
     if not hold_s:
         return []
-    out = queue_report([(r, classify(r, reap=False)[0]) for r in all_recs()], now(), hold_s, wait_s, aside_s())
+    out = queue_report([(r, classify(r, reap=False)[0]) for r in live_recs()], now(), hold_s, wait_s, aside_s())
     if out:
         used = cores_used([x["pid"] for x in out if x["pid"]])
         for x in out:
@@ -1598,15 +1637,20 @@ def supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start, 
         if yields.since is not None:            # a held process does not hear SIGTERM
             yields.go(p.pid)
         kill_group(pgid, p, grace)
+        if job["ending"]:
+            job.set(ending=None, room_at=now())     # from here on its memory comes back
         watch.end("cut")
-        if verdict[0] == "no-room" and not job["again"]:
-            say(pfx, "job %s %s; it is queued once more and starts from its beginning" % (job["id"], verdict[2]))
+        if verdict[0] == "no-room" and job["may_again"] and not job["again"]:
+            say(pfx, "job %s %s; it may run again (--again): it is queued once more and starts from its beginning" % (job["id"], verdict[2]))
             for f in (outf, keep):
                 if f:
                     f.close() if f is outf else f.end(1.0)
             job.set(again=verdict[2], state="queued", ready=False, admitted_at=None, reserve=None, started_at=None, pid=None, pid_start=None, pgid=None,
                     gave_back=None, over=None, use=None, held_mem="", still_s=0, yielding="")
             return None
+        if verdict[0] == "no-room":
+            verdict = verdict[:2] + (verdict[2] + ("; it had been started again once already" if job["again"] else
+                                                   "; not started again, a command may do its work twice (--again allows it)"),)
         watch.judge(verdict[2])
         say(pfx, verdict[2])
         if outf:
@@ -1764,7 +1808,8 @@ class Watch(object):
         self.danger = mem.Danger(self.st)
         self.next_sample = self.next_guard = 0.0
         self.low, self.low_since, self.told, self.named = 0, None, False, False
-        self.hold = self.end_me = ""
+        self.hold = self.end_me = self.why = ""
+        self.want_end, self.looked_at = 0, {}
         self.mach = sched.machine()
         self.flat, self.flat_at, self.settings = 0, time.time(), sched.settings()
         self.count, self.next_count, self.health = health.Counter(pid), 0.0, None
@@ -1775,7 +1820,7 @@ class Watch(object):
             self.count = self.health.count
 
     def others_gpu(self):
-        for r in all_recs():
+        for r in live_recs():
             if r["id"] != self.job["id"] and r.get("state") == "running" and r["id"] != self.job["inside"] and (
                     (r.get("use") or {}).get("gpu") or r.get("class") == "gpu"):
                 return True
@@ -1791,6 +1836,7 @@ class Watch(object):
         if t >= self.next_guard:
             self.next_guard = t + self.st["poll_ms"] / 1000.0
             snap = self.light()
+            self.why = self.danger.why(snap) if self.job["fit"] else ""
             if t >= self.next_sample:
                 young = t - self.meter.t0 < 2
                 self.next_sample = t + (0.2 if young else 1.0)
@@ -1801,6 +1847,7 @@ class Watch(object):
                                              gpu=m.gpu > 0, busy_at=round(m.busy_at, 1))
                 if m.n == 1:
                     self.job.beat()
+                self.find_experiment()
                 self.book(snap, t)
                 self.name_hoarder(t)
             if self.job["fit"]:
@@ -1815,7 +1862,7 @@ class Watch(object):
             return
         if v["mem"] < 2 * m.peak or v["mem"] - m.peak < 2048 * mem.MIB:      # what it gave back holds nobody
             return
-        waiting = sum(1 for r in all_recs() if r.get("state") == "queued")
+        waiting = sum(1 for r in live_recs() if r.get("state") == "queued")
         if not waiting:
             return
         self.named = True
@@ -1838,8 +1885,9 @@ class Watch(object):
                 say(self.pfx, "job %s uses %d MB, more than the %d MB reserved for `%s`: reservation raised, profile updated" % (
                     self.job["id"], m.peak // mem.MIB, first // mem.MIB, self.job["kind"]))
                 sched.record(self.job["kind"], self.mach, m.run_record(self.job["id"], False, False))
-        wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in all_recs()))
-        worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s)
+        wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in live_recs()))
+        worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s,
+                               ((sched.profile(self.job["kind"], self.mach) or {}).get("peak_mb") or 0) * mem.MIB if wait_s else 0)
         wired = min(v.get("first_wired", v["wired"]), worst) if worst <= first else max(v["wired"], worst if v["uses_gpu"] else 0)
         new = dict(v, mem=worst, worst=worst, wired=wired)
         if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"]:
@@ -1852,25 +1900,70 @@ class Watch(object):
 
     def stand(self, snap, t):
         """Sets self.hold (why this job stands still, "" = it goes on) and self.end_me (why it ends to make room)."""
-        self.hold = ""
-        holding = live_fit()[1] if self.settings["hold"] else []
-        if len(holding) > 1:
-            table = sched.procs()
-            jobs = [as_running(r, table) for r in holding]
-            free = snap["avail"] + snap.get("clean", 0) - mem.floor_bytes(snap["memsize"], self.st["rt_gb"], self.st["rt_pct"])
-            still, end = book.decide(jobs, free, self.settings)         # under the floor already: ending one is for the memory guard
-            me = self.job["id"]
-            if me in still:
-                self.hold = "the peaks of older jobs pass (%s)" % ", ".join(j["id"] for j in jobs if j["id"] not in still) if len(still) < len(jobs) else "memory comes back"
-            if end == me and me in still and free >= 0 and not any(r.get("outcome") == "no-room" and now() - (r.get("finished_at") or 0) < 3 for r in all_recs()):
-                self.end_me = "ended to make room: together the running jobs want more than there is and standing still does not help (%d MB above the floor)" % (free // mem.MIB)
+        self.hold, me = "", self.job["id"]
+        jobs, free, still, end = self.together(snap, self.meter.table) if self.settings["hold"] else ([], 0, [], None)
+        if self.job["no_hold"]:                 # found a moment ago: the others read it in the record at their next look
+            still = []
+            end = end if may_end(self.job.d) else None
+        if me in still:
+            self.hold = "the peaks of older jobs pass (%s)" % ", ".join(j["id"] for j in jobs if j["id"] not in still) if len(still) < len(jobs) else "memory comes back"
+        # The memory guard goes first (self.why). Its floors are others: under the floor of `free` it may have nothing to say, and all would stand still for ever.
+        self.want_end = self.want_end + 1 if end == me and not self.why else 0
+        if self.want_end >= END_LOOKS and not self.end_me:
+            self.end_me = self.claim_end()
         if bool(self.hold) != bool(self.job["held_mem"]) or self.meter.still:
             self.job.set(held_mem=self.hold, still_s=round(self.meter.still, 1))
+
+    def together(self, snap, table=None):
+        """-> (the admitted jobs, bytes above the floor, ids that stand still, id to end or None), read now."""
+        holding = live_fit()[1]
+        if len(holding) < 2:
+            return [], 0, [], None
+        table = table or sched.procs()
+        jobs = [as_running(r, table) for r in holding]
+        free = snap["avail"] + snap.get("clean", 0) - mem.floor_bytes(snap["memsize"], self.st["rt_gb"], self.st["rt_pct"])
+        return (jobs, free) + book.decide(jobs, free, self.settings)
+
+    def claim_end(self):
+        """-> why this job ends now, or ''. Every supervisor decides from its own reading, and two readings can name two jobs. So the last word
+        is taken under a lock, from figures read under it, and written in the record before the lock is let go: the next one sees it, and
+        waits until the memory of the first is back."""
+        fd = os.open(os.path.join(home(), "room.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return ""                       # another one decides: look again
+            gap_s = float(conf("jobs", "guard_gap_s", 3.0))
+            for r in all_recs():
+                if r["id"] != self.job["id"] and (now() - (r.get("room_at") or 0) < gap_s or r.get("ending") and
+                                                  sched.same_process(r.get("waiter"), r.get("waiter_start"))):
+                    return ""
+            _, free, _, end = self.together(self.light())
+            if end != self.job["id"]:
+                return ""
+            self.job.set(ending=now())
+            return "ended to make room: together the running jobs want more than there is and standing still does not help (%d MB %s the floor)" % (
+                abs(free) // mem.MIB, "above" if free >= 0 else "under")
+        finally:
+            os.close(fd)
+
+    def find_experiment(self):
+        """A script of any name can run an experiment: it is found among the processes of the job."""
+        if self.job["no_hold"]:
+            return
+        for x in [(p, sched.start_of(p)) for p in self.meter.tree]:
+            n = self.looked_at.get(x, 0)
+            if n < 2:                           # twice: between fork and exec a process still has the arguments of its parent
+                self.looked_at[x] = n + 1
+                if runkit_yield.is_experiment(x[0]):
+                    self.job.set(no_hold="an experiment runs in it")
+                    return
 
     def guard(self, snap, t):
         """Several jobs see the same low memory. One stops at a time, in sched.stop_order(); the next one only when the
         machine is still low after the first had time to end."""
-        why = self.danger.why(snap)
+        why = self.why
         self.low = self.low + 1 if why else 0
         if self.low < 2:
             self.low_since = None
@@ -1952,11 +2045,28 @@ def classify(rec, reap=True):
 
 
 def lose(rec, why):
+    let_go(rec)
     rec.update(state="lost", outcome="lost", reason=why, finished_at=now(), exit=EX_LOST)
     write_json(rec_path(rec["id"]), rec)
 
 
 _done = {}      # a finished record never changes: read it once per process, however long the registry
+
+
+def live_recs():
+    """The records of the jobs that have not finished, in order. Read by every supervisor each second: with thousands of finished ones only the new are opened."""
+    out = []
+    for fn in sorted(n for n in os.listdir(jobs_dir()) if n not in _done and n.endswith(".json") and not n.endswith(".env.json")):
+        try:
+            with open(os.path.join(jobs_dir(), fn)) as f:
+                r = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if r.get("state") == "finished":
+            _done[fn] = r
+        else:
+            out.append(r)
+    return out
 
 
 def all_recs():
@@ -2013,8 +2123,8 @@ def parse_run_opts(argv, usage):
         elif x == "--kill-idle":
             a["kill_idle"] = True
             i += 1
-        elif x == "--no-yield":
-            a["no_yield"] = True
+        elif x in ("--no-yield", "--no-hold", "--again"):
+            a[x[2:].replace("-", "_")] = True
             i += 1
         elif x == "--force-need":
             a["force_need"] = True
@@ -2027,7 +2137,7 @@ def parse_run_opts(argv, usage):
             sys.exit(0)
         elif x.startswith("-"):
             import difflib
-            near = difflib.get_close_matches(x, list(flags) + list(several) + ["--kill-idle", "--force-need", "--no-yield", "--json", "--help"], 1, 0.5)
+            near = difflib.get_close_matches(x, list(flags) + list(several) + ["--kill-idle", "--force-need", "--no-yield", "--no-hold", "--again", "--json", "--help"], 1, 0.5)
             sys.stderr.write("unknown option %s. Fix: %s\n" % (x, "use " + near[0] if near else "-h lists the options; the command comes after `--`"))
             sys.exit(EX_USAGE)
         else:
@@ -2100,6 +2210,11 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
                    idle watch; a timing job held in the middle is VOID (79). P = NAME or 'NAME ARGS_REGEX', as in
                    `runkit running`; repeatable. A P that a job or runkit-experiment started holds nobody. For every job of
                    this machine: [jobs] yield_to = ["NAME"]; --no-yield leaves one job out
+  --no-hold        never stop this job in the middle to let an older one reach its memory peak: for a program with a window, a watchdog,
+                   a network peer or a lease. It still stands aside for --yield-to. Always so for timing, measured and experiments
+  --again          the command may run twice. When the running jobs want more memory than there is and standing still does not
+                   help, one is ended: one with --again first, and it is queued once more and starts from its beginning; without
+                   it the job ends with 77 (no-room). For kinds or classes: [jobs] again = ["KIND", "class:cpu"]
   --health FILE    judge the run while it runs and at its end by the rules of FILE (`runkit health -h`): a red ends in the
                    end line, a notification and exit 80 when the job itself returned 0. With --log F (default: --out),
                    --scene S (compare with its last good run), --cond K=V, --cond-file F, --run-dir D, --power F, --path P,
@@ -2109,7 +2224,7 @@ HEAVY_USAGE = """runkit-heavy [options] [--] COMMAND...
   --out FILE       send the job's output to FILE (also watched for growth by the idle check)
   --result FILE    write id, outcome, job_rc, exit, reason as key=value lines when done
 Exit: the job's own status 0..123 | 75 gave up waiting | 78 refused by pre_hook | 124 wall cap | 71 idle kill |
-76 stopped by the wired guard | 80 red by --health (81: it could not judge) | 128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
+76 stopped by the wired guard | 77 no room: ended for memory, not started again | 80 red by --health (81: it could not judge) | 128+N signal N. `--result` tells a wrapper status from the job's own (job_rc is empty unless the job really exited).
 """
 START_USAGE = """runkit start [options] [--] COMMAND...
   Start COMMAND in the background as a registered job. The normal case needs no option: `runkit start -- COMMAND`. What a
@@ -2528,7 +2643,8 @@ def cmd_relaunch(argv):
          "wait_max": r["wait_max"], "name": r["name"], "priority": r.get("priority") or 0, "relaunch_of": jid,
          "kind": r.get("kind"), "need_mb": r.get("need_mb"), "need_wired_mb": r.get("need_wired_mb"),
          "need_cores": r.get("need_cores"), "drain_max": r.get("drain_max"), "after_mark": r.get("after_mark"), "after_jobs": r.get("after_jobs"), "after_ok": r.get("after_ok"),
-         "force_need": r.get("force_need"), "health_rec": r.get("health"), "cases_re": r.get("cases_re"), "yield_to": r.get("yield_to")}
+         "force_need": r.get("force_need"), "health_rec": r.get("health"), "cases_re": r.get("cases_re"), "yield_to": r.get("yield_to"),
+         "no_hold": r.get("no_hold") == "--no-hold", "again": r.get("may_again")}
     if r.get("out") and r["out"] != os.path.join(jobs_dir(), jid + ".out"):
         a["out"] = r["out"]
     i = 0
@@ -2558,7 +2674,14 @@ def share_text(r):
         mb(v["mem"]), mb(v["wired"]), v["cores"], v["basis"], mb(u.get("mem")), mb(u.get("peak")),
         "?" if u.get("cores") is None else u["cores"],
         "" if v["expect_s"] is None else "; expected end %s" % sched.at(r["started_at"] + v["expect_s"]),
-        "; ABOVE ITS RESERVATION of %sMB" % mb(r["over"]["reserved"]) if r.get("over") else "") + unused_text(r, v, u)
+        "; ABOVE ITS RESERVATION of %sMB" % mb(r["over"]["reserved"]) if r.get("over") else "") + unused_text(r, v, u) + may_text(r)
+
+
+def may_text(r):
+    """What may be done to a running job when memory runs out."""
+    still = r.get("class") if r.get("class") in ("timing", "measured") else r.get("no_hold")
+    return ("; STANDS STILL while %s" % r["held_mem"] if r.get("held_mem") else "; never held still (%s)" % still if still else "") + (
+        "; may run again" if r.get("may_again") and not r.get("again") else "; started again once" if r.get("again") else "")
 
 
 def unused_text(r, v, u):

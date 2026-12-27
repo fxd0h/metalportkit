@@ -443,12 +443,14 @@ class Meter(object):
         self.peak = self.wired_peak = self.now_mem = 0
         self.cores, self.cpu, self.t = [], None, None
         self.gpu, self.gpu_t, self.shared, self.n = 0, 0.0, False, 0
+        self.tree, self.table = set(), {}
         self.curve, self.cpu0, self.busy_at, self.still = book.Curve(), None, time.time(), 0.0     # still: seconds held still
 
     def sample(self, wired, others_gpu=False):
         t = time.time()
         table = procs()
-        tr = tree(table, self.pid)
+        self.table, tr = table, tree(table, self.pid)
+        self.tree = tr
         us = [u for u in (usage(p) for p in tr) if u]
         if not us:
             return

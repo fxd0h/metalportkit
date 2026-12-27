@@ -685,20 +685,110 @@ def stands_still(box):
 
 
 def makes_room(box):
-    """Both have grown over what was known and no order is left: the younger ends, is queued once more under its own id, runs again and ends well."""
-    b = box()
-    fake = open(b.fake).read()
-    a = b.start("--class", "cpu", "--kind", "elder", "--need-mb", "5000", "--cores", "1", "--", *b.held("a"))
-    c = b.start("--class", "cpu", "--kind", "younger", "--need-mb", "5000", "--cores", "1", "--", *b.held("c"))
-    both = b.until(lambda: b.state(a) == b.state(c) == "running")
-    b.mem(fake.replace("avail_mb=15360", "avail_mb=2600") + ",use_elder=6000,use_younger=6000")
+    """Both have grown over what was known and no order is left: the older said --again, so it ends and not the younger, is queued once more under
+    its own id, runs again and ends well. Without --again the younger ends with 77 and its command has run once."""
+    b, runs = two_too_large(box, "--again")
+    c = b.jobs[0]
     again = b.until(lambda: b.rec(c).get("again"))
-    b.mem(fake)
+    b.mem(b.plenty)
+    b.release("c")                              # while the other one is over what was known of it, nothing starts a second time
+    twice_ = b.until(lambda: runs("a") == 2)
+    b.release("a")
+    end = b.until(lambda: b.state(b.jobs[0]) == b.state(b.jobs[1]) == "finished")
+    log = "queued once more" in open(os.path.join(b.env["MPK_RUNKIT_HOME"], "jobs", c + ".log")).read()
+    return again and twice_ and end and log and runs("c") == 1 and [b.rec(j)["outcome"] for j in b.jobs] == ["ok", "ok"], (again, twice_, end, log, runs("c"), [b.rec(j)["outcome"] for j in b.jobs])
+
+
+def two_too_large(box, *first):
+    """Two running jobs over all that was known, no order left. Each writes a line when it starts: runs(name) counts them."""
+    b = box()
+    b.plenty = open(b.fake).read()
+    cmd = lambda n: ["sh", "-c", 'echo x >> "$1"; while [ ! -e "$0" ]; do sleep 0.1; done', os.path.join(b.dir, n + ".go"), os.path.join(b.dir, n + ".runs")]
+    b.jobs = [b.start("--class", "cpu", "--kind", "elder", "--need-mb", "5000", "--cores", "1", *(list(first) + ["--"] + cmd("a"))),
+              b.start("--class", "cpu", "--kind", "younger", "--need-mb", "5000", "--cores", "1", "--", *cmd("c"))]
+    runs = lambda n: len(open(os.path.join(b.dir, n + ".runs")).readlines()) if os.path.exists(os.path.join(b.dir, n + ".runs")) else 0
+    b.until(lambda: runs("a") == runs("c") == 1)
+    b.mem(b.plenty.replace("avail_mb=15360", "avail_mb=2600") + ",use_elder=6000,use_younger=6000")
+    return b, runs
+
+
+def runs_once(box):
+    """Nobody said that the command may run twice: it ends with 77 and says why, and it is not started again when there is room."""
+    b, runs = two_too_large(box)
+    c = b.jobs[1]
+    b.until(lambda: b.state(c) == "finished" or b.rec(c).get("again"))
+    b.mem(b.plenty)
     b.release("c")
     b.release("a")
-    end = b.until(lambda: b.state(a) == b.state(c) == "finished")
-    log = "queued once more" in open(os.path.join(b.env["MPK_RUNKIT_HOME"], "jobs", c + ".log")).read()
-    return both and again and end and log and not b.rec(a).get("again") and b.rec(a)["outcome"] == b.rec(c)["outcome"] == "ok", (both, again, end, log, b.rec(c)["outcome"])
+    b.until(lambda: b.state(b.jobs[0]) == b.state(c) == "finished")
+    r = b.rec(c)
+    return (r["outcome"], r["exit"], runs("c"), runs("a")) == ("no-room", 77, 1, 1) and "--again" in r["reason"], (r["outcome"], r["exit"], runs("c"), r["reason"])
+
+
+def two_questions(box):
+    """--no-hold and an experiment are not stopped for memory, --no-yield alone is; `runkit jobs` says it, and so does the record."""
+    b = box()
+    exp = os.path.join(b.dir, "runkit-experiment")
+    with open(exp, "w") as f:
+        f.write('while [ ! -e "$1" ]; do sleep 0.1; done\n')
+    st = lambda k, *a: b.start("--class", "cpu", "--kind", k, "--need-mb", "300", "--cores", "1", *a)
+    go = os.path.join(b.dir, "x.go")
+    a = st("window", "--no-hold", "--", *b.held("x"))
+    c = st("alone", "--no-yield", "--", *b.held("x"))
+    d = st("series", "--", "sh", "-c", 'sh "$0" "$1"; true', exp, go)
+    b.until(lambda: b.rec(d).get("no_hold"), 60)
+    b.looked(a, c, d)
+    got = [b.rec(j).get("no_hold") for j in (a, c, d)]
+    lines = b.text("jobs").splitlines()
+    said = ["never held still" in " ".join(l for l in lines if l.startswith(j)) for j in (a, c, d)]
+    b.release("x")
+    return got == ["--no-hold", "", "an experiment runs in it"] and said == [True, False, True], (got, said)
+
+
+def no_hold_runs_on(box):
+    """The younger said --no-hold: when the peaks meet the older one stands still, not this one."""
+    b = box()
+    fake = open(b.fake).read()
+    a = b.start("--class", "cpu", "--kind", "elder", "--need-mb", "7000", "--cores", "1", "--", *b.held("a"))
+    c = b.start("--class", "cpu", "--kind", "younger", "--need-mb", "4500", "--cores", "1", "--no-hold", "--", *b.held("c"))
+    b.until(lambda: b.state(a) == b.state(c) == "running")
+    b.mem(fake.replace("avail_mb=15360", "avail_mb=6348") + ",use_elder=4000,use_younger=200")
+    b.until(lambda: b.rec(a).get("held_mem") or b.rec(c).get("held_mem"))
+    b.looked(a, c)
+    got = (bool(b.rec(a).get("held_mem")), bool(b.rec(c).get("held_mem")))
+    b.mem(fake)
+    b.release("a")
+    b.release("c")
+    return got == (True, False), got
+
+
+def orphans(both_leashes):
+    def f(box):
+        """The supervisor of a job that stands still is killed (and its leash with it, or all the others too): the job goes on."""
+        b = box()
+        fake = open(b.fake).read()
+        a = b.start("--class", "cpu", "--kind", "elder", "--need-mb", "7000", "--cores", "1", "--", *b.held("a"))
+        c = b.start("--class", "cpu", "--kind", "younger", "--need-mb", "4500", "--cores", "1", "--", *b.held("c"))
+        b.until(lambda: b.state(a) == b.state(c) == "running")
+        b.mem(fake.replace("avail_mb=15360", "avail_mb=6348") + ",use_elder=4000,use_younger=200")
+        r = b.rec(c)
+        stat = lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(r["pid"])], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()[:1]
+        r = b.rec(c)
+        stopped = b.until(lambda: stat() == "T")
+        sups = [b.rec(c)["waiter"]]
+        if both_leashes:
+            rows = subprocess.run(["ps", "-axo", "pid=,ppid="], stdout=subprocess.PIPE, universal_newlines=True).stdout.split("\n")
+            kids = [int(x.split()[0]) for x in rows if x.split()[1:] == [str(sups[0])] and int(x.split()[0]) != r["pid"]]
+            sups = kids + sups
+        else:
+            sups.append(b.rec(a)["waiter"])         # nobody is left who looks at the queue: only the leash can do it
+        for p in sups:
+            os.kill(p, signal.SIGKILL)
+        gone = b.until(lambda: stat() not in ("T", ""), 60)
+        b.release("a")
+        b.release("c")
+        return stopped and gone, (stopped, gone, stat())
+    return f
 
 
 def passes(box):
@@ -841,7 +931,14 @@ LIVE = {
               ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< gap_s for r in all_recs()", "< 0 for r in all_recs()")])],
     "peaks": [("a small job passes a large one that waits, for a time", passes, [("lib/runkit_sched.py", "if small(q, w, st) and", "if False and")]),
               ("the younger stands still while the older reaches its peak", stands_still, [(JB, "yields.memory = watch.hold", "pass")]),
-              ("ended to make room: queued once more, and it ends well", makes_room, [(JB, 'if verdict[0] == "no-room" and not job["again"]:', "if False:")]),
+              ("ended to make room: the one that may run again, and it ends well", makes_room, [(JB, 'job["may_again"] and not job["again"]:', "False:")]),
+              ("nobody said that it may run twice: it ends with 77", runs_once, [(JB, 'job["may_again"] and not job["again"]:', 'not job["again"]:')])],
+    "still": [("--no-hold and experiments are never held still, and it is said", two_questions, [(JB, "                if runkit_yield.is_experiment(x[0]):", "                if False:")]),
+              ("--no-hold: the older one stands still instead", no_hold_runs_on, [(JB, '("timing", "measured") and not r.get("no_hold")', '("timing", "measured")')]),
+              ("the supervisor of a held job dies: its leash lets it go on", orphans(False), [("lib/runkit_end.py", "            os.kill(p, signal.SIGCONT)", "            pass")]),
+              ("supervisor and leash of a held job die: whoever looks lets it go on", orphans(True), [(JB, "    if not led:\n        let_go(r)\n", "")]),
+              ],
+    "room": [
               ("no room: ends with 77; never any room: refused when it is handed in", no_room_for_it, [(JB, "clock() - full_since >= no_room_s", "False")]),
               ("a restart of the GPU voids the jobs that used it", gpu_void, [(JB, '("measured", "timing", "gpu") or used_gpu(job)', '("measured", "timing")')]),
               ("a renamed kind and a half free machine are told", told, [(JB, "        if near:\n", "        if False:\n")])],

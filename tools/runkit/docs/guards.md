@@ -76,8 +76,19 @@ figure is given back after `[sched] give_back_s` (180) with a flat peak, down to
 Two jobs whose peaks come at different times run together. A job starts only when an order exists in which all can end at their known peaks, the
 others standing still. When peaks meet all the same the youngest get SIGSTOP and go on when an older one has ended (`held still while the peaks
 of older jobs pass`); a stop of all but one that does nothing for `hold_idle_s` ends, for it may wait for a lock of the stopped one. When standing still does
-not help, because a job takes more than any run before it, the youngest is ended and queued once more; the second time it ends with 77. `timing`
-and `measured` jobs and those with `--no-yield` never stand still. The wired guard watches all the time.
+not help, because a job takes more than any run before it, one job is ended, after five looks in a row that say so.
+
+**Ended to make room.** The job ends with 77 (`no-room`) and its reason. It is not started again: a command can push, send, delete or migrate, and
+runkit does not know. Who does know says `--again` for the job, or `[jobs] again = ["KIND", "class:CLASS"]` (`KIND` may have `*`) for all of a kind or
+class. Such a job is ended before one without it, is queued once more under its own id and starts from its beginning; the second time it ends with 77.
+One job ends at a time: each supervisor decides under a lock, and waits until the memory of the last one has come back.
+
+**Never held still.** `--no-hold` is for a program that must not be stopped in the middle: a window, a watchdog, a peer on the network, a lease.
+`timing` and `measured` jobs, `runkit-experiment`, a script that runs it, and the jobs an experiment starts are never held still either. None of them is
+ended to make room unless it said `--again`. `runkit jobs` says `never held still (why)` and `may run again`. `--no-yield` is another question: it does
+not stand aside for a program of the person at the machine, and it may be held still. When the supervisor of a held job dies the job goes on.
+
+The memory guard watches all the time and goes before all this: under its floors it ends any job, also one with `--no-hold`.
 
 A kind that never ran and has no `--need-mb` gets a guess, a quarter of the memory. The first line of `runkit start` says so (`reserves n MB, a guess:
 name it with --need-mb N`), nothing large starts beside it in its first minute, and when another job waits the guess goes back after `[sched] give_back_guess_s` (45) and not after 180 s.

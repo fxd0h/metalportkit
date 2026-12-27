@@ -196,6 +196,14 @@ def no_way_out(B):
     return end == "b" and "b" in still, (still, end)
 
 
+def whom_to_end(B):
+    """One that may run again goes before a younger one that may not; one that may not stand still is not ended; the only one never."""
+    j = lambda i, **k: dict(id=i, started=i, real=6000 * MIB, worst=9000 * MIB, **k)
+    d = lambda *js: B.decide(list(js), 1500 * MIB, ST)[1]
+    got = d(j(1), j(2, may_again=True), j(3)), d(j(1), j(2), j(3)), d(j(1), j(2), j(3, may_hold=False)), d(j(1), j(2, may_hold=False, may_end=True, may_again=True), j(3)), d(j(1))
+    return got == (2, 3, 2, 2, None), got
+
+
 def lock_held(B):
     """The oldest does no work, it may wait for a lock of the one that stands still: that one goes on after hold_idle_s, when there is room for a step."""
     j = lambda i, real, worst, **k: dict(id=i, started=i, real=real * MIB, worst=worst * MIB, **k)
@@ -257,7 +265,8 @@ RULES = [
     ("the youngest stand still, nobody is ended", youngest_waits, [("        if fits_after(order, ids, free, step * (2", "        if True or fits_after(order, ids, free, step * (2")]),
     ("two that grow by 1,000 MB a second stay above the floor", fast_growth, [('g = min(more(j), step) if j["id"] in going else 0', "g = 0")]),
     ("1.5 times the known peak: the floor holds", over_the_peak, [('        return margin(peak, st)\n    if cs:', '        return first\n    if cs:'), ("if more(j) <= free and free >= step:", "if more(j) <= free:")]),
-    ("no way out: the youngest is ended", no_way_out, [('last[-1]["id"] if', "None if")]),
+    ("no way out: the youngest is ended", no_way_out, [('can, key=lambda', "can[:1], key=lambda")]),
+    ("one that may run again is ended before one that may not", whom_to_end, [('(bool(j.get("may_again")),) + age_order(j))["id"]', 'age_order(j))["id"]')]),
     ("a lock held by one that stands still ends the stand", lock_held, [('>= st["hold_idle_s"]', ">= 1e9")]),
     ("one whose times count never stands still", timing_stays, [('must = [j["id"] for j in rank if not j.get("may_hold", True)]', "must = []"), ('(bool(j.get("may_hold", True)),) + ', "")]),
     ("random mixes: never under the floor, all end", mixes(40), [("    if not order:\n        return [], None", "    return [], None")]),

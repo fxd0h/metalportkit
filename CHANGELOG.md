@@ -4,8 +4,9 @@
 
 - `runkit`: a job books what it may still ask for, not its highest peak ever for its whole run. Runs record a memory curve (`runkit_book.py`); the booking
   follows the highest recorded run from this age on, also for a measured or forced need. A job starts when an order exists in which all can end at their known
-  peaks and the curves are not expected to meet; when peaks do meet the youngest stand still (SIGSTOP; not `timing`, `measured` or `--no-yield`), and when that does not
-  help the youngest is ended and queued once more. `[sched] hold = 0` turns that off. Cores are booked by their mean and at most `core_share_pct` (50) of them.
+  peaks and the curves are not expected to meet; when peaks do meet the youngest stand still (SIGSTOP; never `timing`, `measured`, `runkit-experiment` or
+  `--no-hold`), and when that does not help one is ended with 77. Only a job with `--again`, or a kind or class in `[jobs] again`, is queued once more. A job that stands still
+  goes on when its supervisor dies. `[sched] hold = 0` turns that off. Cores are booked by their mean and at most `core_share_pct` (50) of them.
 - `runkit`: a kind whose `--need-mb` is named goes beside others in its first run; small jobs pass a large one that waits for up to `[sched] starve_s` (600). A kind
   that looks like a known one with a tag or a number is told, and `runkit jobs --report` says why jobs wait while half the machine is free.
 - `runkit`: a job that can never fit is refused (78) when it is handed in. One that other programs leave no room for, for `[jobs] no_room_s` (60), ends with 77 (`no-room`).

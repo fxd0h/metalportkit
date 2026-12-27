@@ -16,7 +16,7 @@ ok() { # ok NAME CONDITION-EXIT-STATUS
 }
 PART=${MPK_RUNKIT_SELFTEST_PART:-}     # set by the parallel run below: exactly this block
 want() { if [ -n "$PART" ]; then [ "$1" = "$PART" ]; else [ -z "$only" ] || [[ $1 == *$only* ]]; fi; }
-SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-peaks sched-idle"
+SCHED_PARTS="sched-plan sched-race sched-dead sched-foreign sched-misc sched-guard sched-peaks sched-still sched-room sched-idle"
 
 # ---------------------------------------------------------------- a full run: every block is a process of its own, several at a time
 # Each part has its own work directory and state. MPK_RUNKIT_SELFTEST_JOBS: how many at once (default: half the cores, 3 to 10).
@@ -39,7 +39,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=678
+  DECLARED=710
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1628,6 +1628,7 @@ fi
 if want reading; then suite "reading tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_reading.py"; fi
 if want gather; then suite "gather tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_gather.py"; fi
 if want book; then suite "what a running job books, who stands still" python3 "$ROOT/test/test_book.py"; fi
+if want room; then suite "several supervisors decide at once" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_room.py"; fi
 if want decide; then suite "decision rule: 10,000 equal series for each noise" python3 "$ROOT/test/test_decide.py"; fi
 if want cancel; then suite "cancel tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_cancel.py"; fi
 
