@@ -210,6 +210,13 @@ EOF
   touch -t 202001010000 "$T/discard/key-old1"; $L ci rotate >/dev/null; [ ! -e "$T/discard/key-old1" ]; ok "discard older than discard_days is deleted" $?
   ( cd "$T/work" && git checkout -q main && echo 3 > f && git commit -q -am three && git push -q origin main )
   MPK_LABFARM_TEST_DISK_GB=0.5 $L ci once >/dev/null 2>&1; $L ci status | tail -1 | grep -q skipped-disk; ok "below the fail floor a build is skipped and logged" $?
+  # a changed work tree: git refuses the checkout, and the old commit must not be built under the new name
+  echo mine > "$T/ci-src/f"; $L ci once > "$T/ci5.out" 2>&1; sha_m=$(git -C "$T/work" rev-parse main); ( cd "$T/work" && echo 4 > f && git commit -q -am four && git push -q origin main ); sha_n=$(git -C "$T/work" rev-parse main)
+  $L ci once > "$T/ci6.out" 2>&1; row=$($L ci status | grep "$sha_n"); echo "$row" | grep -q '	fail	.*checkout'; ok "ci: a refused checkout is logged as fail ($row)" $?
+  ! grep -rqs "$sha_n" "$T"/artefacts/key-*/sha; ok "ci: nothing is built after a refused checkout" $?
+  git -C "$T/ci-src" checkout -q -f HEAD
+  cp "$T/protect.tsv" "$T/protect.full"; : > "$T/protect.tsv"; mkdir -p "$T/artefacts/key-old2"; touch -t 202001010000 "$T/artefacts/key-old2"; before=$(ls "$T/artefacts" | wc -l)
+  $L ci rotate >/dev/null; eq "empty protect file: nothing moves" "$(ls "$T/artefacts" | wc -l)" "$before"; cp "$T/protect.full" "$T/protect.tsv"
   mv "$T/protect.tsv" "$T/protect.gone"; before=$(ls "$T/artefacts" | wc -l); $L ci rotate >/dev/null; eq "unreadable protect file: nothing moves" "$(ls "$T/artefacts" | wc -l)" "$before"
 fi
 
@@ -293,7 +300,7 @@ if want incremental; then
   eq "list-present failing fails closed" "$(rc $L incremental --state $I/st --list-needed "cat $I/need" --list-present false --compile true)" 1
 fi
 
-DECLARED=90   # a full run executes exactly this many checks
+DECLARED=93   # a full run executes exactly this many checks
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then echo "FAIL declared count: ran $((pass + fail)), declared $DECLARED"; fail=$((fail + 1)); fi
 echo "labfarm selftest: $pass passed, $fail failed (work dir $T)"
 [ $fail = 0 ]

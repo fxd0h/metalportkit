@@ -31,7 +31,7 @@ stopped or killed, COMMAND ends with it. A limit whose figure cannot be read her
 cannot be read later counts as under the limit. The time limit runs on a clock that cannot be set back (macOS: a sleep of the
 machine does not count).
 Exit code: the command's own; 97 when the guard aborted it (idle, time or memory); 76 for the wired guard; 78 refused;
-128+N when the guard was stopped by signal N.
+125 the command could not be held and was ended; 128+N when the guard was stopped by signal N.
 Test hook: MPK_RUNKIT_GUARD_FREE_FILE=F reads the free-memory percentage from the first line of F."""
 import argparse, os, re, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
@@ -156,8 +156,13 @@ def wired_watch(p, a, out):
 class Stopped(Exception):
     pass
 
+came = {"armed": False, "sig": 0}
+
 def on_signal(n, _frame):
-    raise Stopped(n)
+    """Until the command is held a signal is only noted: raised between the start and the hold it would leave a command nobody guards."""
+    came["sig"] = n
+    if came["armed"]:
+        raise Stopped(n)
 
 def main():
     argv = sys.argv[1:]
@@ -192,9 +197,15 @@ def main():
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             if signal.getsignal(s) != signal.SIG_IGN:           # under nohup it stays ignored
                 signal.signal(s, on_signal)
-        p = subprocess.Popen(prog)
-        leash.hold(p.pid)
         try:
+            p = leash.start(prog)
+        except runkit_end.NotHeld as e:
+            print("runkit-guard: %s" % e, file=sys.stderr)
+            return 125
+        try:
+            came["armed"] = True
+            if came["sig"]:
+                raise Stopped(came["sig"])
             return watch(p, a, prog, None if a.no_profile or os.environ.get("MPK_RUNKIT_JOB_ID") else wired0, swap0)
         except Stopped as e:
             for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

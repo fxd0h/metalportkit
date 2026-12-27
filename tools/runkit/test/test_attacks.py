@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Attacks on the promises of the guards: each test makes the real fault (real processes, files, locks, signals) that the guard exists for.
 
-A guard that passed a gentle test was believed, and did not stop the hard fault. So the faults here are the ones beside the tested case: the
-watcher killed, a job that leaves its group, a clock set back, a figure that cannot be read. Everything is small (sleeping processes); memory
-is never really filled."""
+A guard that passed a gentle test was believed for a week, and did not stop the hard fault. So every guard that can refuse or stop has a row in
+tools/runkit/guards.tsv, and `runkit-guards check` (in CI) wants a proof for it. The attacks here are the ones beside the tested case: the watcher
+killed, the job that leaves its group, a clock set back, a figure that cannot be read, many small ones in place of one big one.
+Everything is small (sleeping processes); memory is never really filled here."""
 import os
 import shutil
 import signal
@@ -160,6 +161,33 @@ class Guard(Base):
         self.assertEqual(p.wait(15), 97)
 
 
+class Start(Base):
+    """The moment between the start of the command and the guard that holds it."""
+    TOOLS = (("runkit-guard", "--no-profile", "--max-s", "60"), ("runkit-lock", "timeout", "60"), ("runkit", "run", "--timeout", "60"))
+
+    def fault(self, after):
+        os.makedirs(self.d + "/site", exist_ok=True)
+        self.file("site/sitecustomize.py", "import os, signal, subprocess\n_i = subprocess.Popen.__init__\ndef init(self, a, *r, **k):\n    _i(self, a, *r, **k)\n" + after + "\nsubprocess.Popen.__init__ = init\n")
+        return dict(PYTHONPATH=self.d + "/site")
+
+    def attack(self, env):
+        for n, t in enumerate(self.TOOLS):
+            with self.subTest(tool=t[0]):
+                f = "%s/job%d" % (self.d, n)
+                p = self.start(*t, "--", *SLEEPER, f, **env)
+                self.assertNotEqual(p.wait(40), 0)
+                time.sleep(0.5)
+                left = subprocess.run(["pgrep", "-f", f], capture_output=True, text=True).stdout.split()
+                self.left += [int(x) for x in left]
+                self.assertEqual(left, [], "the command runs on with no guard")
+
+    def test_a_leash_whose_shell_is_dead(self):
+        self.attack(self.fault("    if isinstance(a, list) and a[:2] == ['/bin/sh', '-c'] and 'trap' in a[2]:\n        self.kill(); self.wait()"))
+
+    def test_a_signal_that_comes_with_the_start(self):
+        self.attack(self.fault("    if isinstance(a, list) and '/job' in str(a[-1]) and 'import os, sys' in str(a):\n        os.kill(os.getpid(), signal.SIGTERM)"))
+
+
 class Timeout(Base):
     def test_a_child_in_a_session_of_its_own_that_ignores_sigterm(self):
         p = self.start("runkit-lock", "timeout", 2, "--", *self.stubborn(True))
@@ -215,6 +243,126 @@ class Jobs(Base):
         job = self.orphan("--timeout", 60, MPK_RUNKIT_MEM_FAKE_FILE=self.file("mem", good))
         self.file("mem", good.replace("wired_mb=4000", "wired_mb=23900"))
         self.until("the job is gone at the floor", lambda: not alive(job))
+
+
+class Stall(Base):
+    def job(self, ignore):
+        os.makedirs(self.d + "/out")
+        self.file("out/log", "x")
+        code = "import os, signal, sys, time\n%s\nopen(sys.argv[2], 'w').write(str(os.getpid()))\ntime.sleep(90)" % ("signal.signal(signal.SIGTERM, signal.SIG_IGN)" if ignore else "")
+        p = subprocess.Popen([sys.executable, "-c", code, self.d + "/out", self.d + "/job"])
+        self.left.append(p.pid)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        self.until("the job is up", lambda: os.path.exists(self.d + "/job"))
+        return p
+
+    def watch(self):
+        return self.start("runkit-stall-watch", "--match", self.d + "/job", "--dir-regex=(%s/out)" % self.d, "--stall", 1, "--interval", 1, "--log", self.d + "/w.log")
+
+    def test_a_silent_job_that_ignores_sigterm(self):
+        p = self.job(True)
+        self.watch()
+        self.until("the job is gone", lambda: p.poll() is not None)
+
+    def test_a_file_dated_in_the_future_is_no_sign_of_life(self):
+        p = self.job(False)
+        t = time.time() + 86400
+        os.utime(self.d + "/out/log", (t, t))
+        self.watch()
+        self.until("the job is gone", lambda: p.poll() is not None)
+
+
+class RemoteDelete(Base):
+    def setUp(self):
+        Base.setUp(self)
+        for x in ("Share", "whole/inner", "fuse", "local"):
+            os.makedirs(os.path.join(self.d, x))
+        self.env["MPK_RUNKIT_MOUNTS_FILE"] = self.file("mounts", "/dev/disk3s1 on / (apfs, local)\n//u@h/v on {0}/Share (smbfs, nodev)\n//u@h/w on {0}/whole/inner (smbfs, nodev)\n"
+                                                       "me@box:/home/me on {0}/fuse (macfuse, nodev)\n".format(self.d))
+
+    def refused(self, *argv):
+        rc, out = self.run_("runkit-remote-guard", *argv)
+        self.assertEqual(rc, 77, "%s: %s" % (argv, out))
+
+    def test_a_local_folder_that_holds_a_share(self):
+        self.refused(self.d + "/whole")
+
+    def test_a_share_mounted_through_ssh(self):
+        self.refused(self.d + "/fuse")
+
+    def test_the_path_as_the_value_of_an_option(self):
+        self.refused("--", "echo", "--target-directory=" + self.d + "/Share")
+
+    @unittest.skipUnless(MAC and os.path.exists(HERE.upper()), "needs a file system that ignores case")
+    def test_the_share_in_other_letters(self):
+        self.refused(self.d + "/sHARE")
+
+    def test_the_share_inside_a_command_of_a_shell(self):
+        self.refused("--", "sh", "-c", "echo rm -r " + self.d + "/Share; true")
+
+    def test_the_word_that_allows_belongs_to_the_guard_and_not_to_the_command(self):
+        self.refused("--", "echo", "--allow-remote", self.d + "/Share")
+
+    def test_a_local_folder_passes(self):
+        self.assertEqual(self.run_("runkit-remote-guard", self.d + "/local")[0], 0)
+
+
+class TimingLock(Base):
+    def test_a_run_whose_holder_was_killed_still_holds_the_machine(self):
+        for sig in (signal.SIGKILL, signal.SIGTERM):
+            f = "%s/job%d" % (self.d, sig)
+            p = self.start("runkit-timing", "hold", "--", *SLEEPER, f)
+            job = self.pid_in(f)
+            self.assertEqual(self.run_("runkit-timing", "status")[0], 1)
+            os.kill(p.pid, sig)
+            p.wait()                # a zombie would still count as a holder
+            time.sleep(1)
+            # either the run went with its holder or the lock is still held; never a run that nobody sees
+            self.assertTrue(not alive(job) or self.run_("runkit-timing", "status")[0] == 1, "signal %d: the run goes on and the lock says free" % sig)
+            os.kill(job, signal.SIGKILL) if alive(job) else None
+
+    def test_many_that_find_a_dead_holder_never_run_at_once(self):
+        d = self.d + "/t"
+        env = dict(MPK_RUNKIT_TIMING_DIR=d)
+        code = "import os, sys, time\nf = sys.argv[1]\ntry: os.mkdir(f)\nexcept OSError: open(f + '.twice', 'w')\ntime.sleep(0.05)\ntry: os.rmdir(f)\nexcept OSError: pass"
+        for n in range(4):
+            os.makedirs(d + "/lock.d", exist_ok=True)
+            self.file("t/lock.d/pid", "999999")
+            ps = [self.start("runkit-timing", "hold", "--wait", 60, "--", sys.executable, "-c", code, self.d + "/in", **env) for _ in range(12)]
+            for p in ps:
+                self.assertEqual(p.wait(60), 0, p.stdout.read())
+            self.assertFalse(os.path.exists(self.d + "/in.twice"), "two runs held the lock at once (round %d)" % n)
+
+
+class Judges(Base):
+    """An input without a sound figure is never a pass."""
+    def budget(self, rows):
+        return self.run_("runkit-budget-gate", "--min-n", 10, self.file("b.tsv", "scene\tframe_ms\n" + rows))
+
+    def test_budget(self):
+        self.assertEqual(self.budget("a\t10\n" * 50)[0], 0)
+        for rows in ("a\tnan\n" * 50, "", "a\t10\n" * 40 + "a\tnan\n" * 10, "a\t0\n" * 50, "a\t-5\n" * 50, "a\t0.0166\n" * 50):
+            rc, out = self.budget(rows)
+            self.assertNotEqual(rc, 0, "%r passed: %s" % (rows[:12], out))
+
+    def speed(self, ref, cand):
+        r = [self.file("r%d.tsv" % i, "".join("%s\t%s\n" % (k, v * (1 + i * .001) if isinstance(v, float) else v) for k, v in ref.items())) for i in range(3)]
+        c = [self.file("c%d.tsv" % i, "".join("%s\t%s\n" % (k, v * (1 + i * .001) if isinstance(v, float) else v) for k, v in cand.items())) for i in range(3)]
+        return self.run_("runkit-speed-gate", "compare", "--ref", *r, "--cand", *c)
+
+    def test_speed(self):
+        ref = {"a": 5.0, "b": 3.0}
+        self.assertEqual(self.speed(ref, ref)[0], 0)
+        for bad in ({}, {"a": "nan", "b": 3.0}, {"a": 0.0, "b": 0.0}, {"a": 9.0, "b": 3.0}):
+            rc, out = self.speed(ref, bad)
+            self.assertNotEqual(rc, 0, "%s passed: %s" % (bad, out))
+
+    def test_compare(self):
+        go = lambda *f: self.run_("runkit-compare", kind, *f)[0]
+        for kind, x, y in (("digest", "aa", "bb"), ("sig", "10,10", "90,90")):
+            a, b = self.file("a.tsv", "k\t%s\nl\t%s\n" % (x, x)), self.file("b.tsv", "k\t%s\nl\t%s\n" % (x, y))
+            part, e = self.file("p.tsv", "k\t%s\n" % x), self.file("e.tsv", "")
+            self.assertEqual([go(a, a, a), go(a, a, b), go(a, a, part), go(a, a, e), go(e, e, e)], [0, 1, 3, 3, 3], kind)
 
 
 if __name__ == "__main__":

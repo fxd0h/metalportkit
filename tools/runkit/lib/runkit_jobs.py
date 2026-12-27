@@ -1358,8 +1358,14 @@ def _execute(job, foreground, pfx, adm, stop):
     beside.look(clock())
     leash = runkit_end.Leash("watch")           # keeps the cap and the memory floor when this supervisor is killed
     try:
-        p = subprocess.Popen(job.argv, env=env, cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None,
-                             start_new_session=True, **kw)
+        p = leash.start(job.argv, time.monotonic() + job["cap_s"] if job["cap_s"] else 0.0, bool(job["fit"]), group=True, env=env,
+                        cwd=job["cwd"] if os.path.isdir(job["cwd"]) else None, **kw)
+    except runkit_end.NotHeld as e:
+        leash.done()
+        if keep:
+            keep.end()
+        say(pfx, "job %s: %s" % (job["id"], e))
+        return finish(job, "failed", 125, str(e), rc=125)
     except OSError as e:
         leash.done()
         if keep:
@@ -1367,7 +1373,6 @@ def _execute(job, foreground, pfx, adm, stop):
         code = 126 if e.errno == errno.EACCES else 127
         say(pfx, "cannot execute %s: %s" % (job["cmd"][0], e.strerror))
         return finish(job, "exec-failed", code, "cannot execute %s: %s" % (job["cmd"][0], e.strerror), rc=code)
-    leash.hold(p.pid, p.pid, time.monotonic() + job["cap_s"] if job["cap_s"] else 0.0, bool(job["fit"]))
     try:
         return supervise(job, p, pfx, stop, clock, beside, wired0, light, outf, out_start if job["out"] else 0, keep, seen, out_sig)
     finally:

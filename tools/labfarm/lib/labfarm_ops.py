@@ -30,12 +30,15 @@ def git(c, *args):
 
 
 def protected_keys(c):
-    """Keys that must never be rotated out: first column of the protect file. Unreadable = None (move nothing)."""
+    """Keys that must never be rotated out: first column of the protect file, below its header line. Unreadable or empty = None (move nothing)."""
     p = c.get("protect_file")
     if not p:
         return set()
     try:
-        return {l.split("\t")[0].split()[0] for l in open(os.path.expanduser(p)).read().splitlines()[1:] if l.strip()}
+        lines = open(os.path.expanduser(p)).read().splitlines()
+        if not lines:               # not even its header: cut short while it was written
+            return None
+        return {l.split("\t")[0].split()[0] for l in lines[1:] if l.split("\t")[0].strip()}
     except IOError:
         return None
 
@@ -107,8 +110,13 @@ def ci_once(c):
             t0 = now()
             env = dict(os.environ, MPK_LABFARM_SHA=sha, MPK_LABFARM_REF=ref)
             key = sha[:12]
+            rc, _ = git(c, "checkout", "-q", "--detach", sha)
+            if rc or git(c, "rev-parse", "HEAD")[1] != sha:         # a changed tree refuses it: the old commit would be built under the new name
+                append_tsv(log, HCI, magic="labfarm.ci-log", row=dict(time=stamp(), sha=sha, ref=ref, key=key, status="fail", seconds=0,
+                                          note="git checkout failed (%d): nothing was built" % rc))
+                print("ci: %s NOT built: git checkout failed (are there changes in %s?)" % (sha[:8], c["repo"]))
+                continue
             if c.get("key_cmd"):
-                git(c, "checkout", "-q", "--detach", sha)
                 r = subprocess.run(["sh", "-c", c["key_cmd"]], cwd=c["repo"], env=mpk_compat.with_legacy_aliases(env), stdout=subprocess.PIPE, universal_newlines=True)
                 key = r.stdout.strip().split("\n")[0] if r.returncode == 0 and r.stdout.strip() else key
             art = os.path.join(c["artefacts"], key)
@@ -121,7 +129,6 @@ def ci_once(c):
                 append_tsv(log, HCI, magic="labfarm.ci-log", row=dict(time=stamp(), sha=sha, ref=ref, key=key, status="ok", seconds=0, note="artefact for this key already present"))
                 continue
             os.makedirs(art, exist_ok=True)
-            git(c, "checkout", "-q", "--detach", sha)
             env["MPK_LABFARM_KEY"], env["MPK_LABFARM_ARTEFACT_DIR"] = key, art
             print("ci: building %s (%s) key=%s" % (sha[:8], ref, key), flush=True)
             rc = subprocess.run(["sh", "-c", c["build_cmd"]], cwd=c["repo"], env=mpk_compat.with_legacy_aliases(env)).returncode

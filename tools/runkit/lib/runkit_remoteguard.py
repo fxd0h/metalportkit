@@ -9,13 +9,16 @@
 
 PATH is resolved with realpath (symlinks followed: a local symlink onto an SMB share is remote) and matched to the longest
 mount point of the mount table. Remote = fstype smbfs, nfs, afpfs, webdav, cifs, nfs4, sshfs/fuse.sshfs, 9p, ceph, glusterfs,
-or a source of the form `//host/share`, `host:/path`. A path that does not exist is checked through its nearest existing parent.
+any fuse.* or macfuse, or a source of the form `//host/share`, `host:/path`, `user@host:`. A path that does not exist is checked through its
+nearest existing parent. A local folder that HOLDS a remote mount is refused too: a recursive delete walks into it. In a COMMAND the value after
+`=` (--target-directory=PATH) and the words of an argument with spaces (sh -c 'rm -r PATH') are looked at as well. On macOS the case of letters
+and the /System/Volumes/Data prefix make no difference. Not seen: a path that the command itself puts together (a variable, a wildcard).
 Unknown mount table => exit 78 (refuses rather than guesses). Mount table: `mount` (macOS/BSD: `src on dir (fstype, opts)`) or
 /proc/mounts; override with MPK_RUNKIT_MOUNTS_FILE (same formats, used by the self test).
 --allow-remote is the only bypass and is logged to stderr. Put the check first in every cleanup script."""
-import os, re, subprocess, sys
+import os, re, shlex, subprocess, sys
 
-REMOTE = {"smbfs", "nfs", "afpfs", "webdav", "cifs", "nfs4", "sshfs", "fuse.sshfs", "9p", "ceph", "glusterfs", "fuse.glusterfs"}
+REMOTE = {"smbfs", "nfs", "afpfs", "webdav", "cifs", "nfs4", "sshfs", "fuse.sshfs", "9p", "ceph", "glusterfs", "macfuse", "osxfuse", "davfs", "ftp"}
 
 
 def mounts():
@@ -45,20 +48,51 @@ def nearest_existing(p):
     return p
 
 
+def key(p):
+    """A path as the file system compares it."""
+    if sys.platform != "darwin":
+        return p
+    p = p.casefold()
+    return p[len("/system/volumes/data"):] or "/" if (p + "/").startswith("/system/volumes/data/") else p
+
+
+def is_remote(fs, src):
+    return fs in REMOTE or fs.startswith("fuse.") or bool(re.match(r"^(//|[^/\s:]+:)", src))
+
+
 def classify(path, table=None):
-    """-> (resolved, mountpoint, fstype, source, is_remote)"""
+    """-> (resolved, mountpoint, fstype, source, is_remote). A local folder with a remote mount below it: that mount."""
     table = table if table is not None else mounts()
     if not table:
         raise SystemExit(78)
     real = os.path.realpath(nearest_existing(path))
     best = None
+    here = key(real).rstrip("/") + "/"
     for mp, fs, src in table:
-        if real == mp or real.startswith(mp.rstrip("/") + "/") or mp == "/":
+        if here.startswith(key(mp).rstrip("/") + "/"):
             if best is None or len(mp) > len(best[0]):
                 best = (mp, fs, src)
     mp, fs, src = best if best else ("/", "?", "?")
-    remote = fs in REMOTE or bool(re.match(r"^(//|[\w.-]+:/)", src))
-    return real, mp, fs, src, remote
+    if not is_remote(fs, src):
+        below = [m for m in table if (key(m[0]).rstrip("/") + "/").startswith(here) and is_remote(m[1], m[2])]
+        if below:
+            return (real,) + below[0] + (True,)
+    return real, mp, fs, src, is_remote(fs, src)
+
+
+def paths_in(args):
+    """Whatever in the arguments of a command names something that exists."""
+    out = []
+    for a in args:
+        words = [a]
+        if re.search(r"\s", a):
+            try:
+                words += shlex.split(a.replace(";", " ").replace("&", " ").replace("|", " "))
+            except ValueError:
+                words += a.split()
+        for w in words:
+            out += [x for x in [w] + ([w.split("=", 1)[1]] if "=" in w else []) if x and os.path.lexists(os.path.expanduser(x))]
+    return [os.path.expanduser(x) for x in dict.fromkeys(out)]
 
 
 def check(paths, allow):
@@ -106,20 +140,20 @@ def selftest():
 
 
 def main(argv):
+    i = argv.index("--") if "--" in argv else len(argv)
+    argv, cmd = argv[:i], argv[i + 1:] if i < len(argv) else None         # the words after `--` belong to the command
     if "--selftest" in argv:
         selftest()
         return 0
-    if not argv or "-h" in argv or "--help" in argv:
+    if (not argv and cmd is None) or "-h" in argv or "--help" in argv:
         print(__doc__)
         return 0
     allow = "--allow-remote" in argv
     argv = [a for a in argv if a != "--allow-remote"]
-    if "--" in argv:
-        i = argv.index("--")
-        cmd = argv[i + 1:]
+    if cmd is not None:
         if not cmd:
             return 2
-        rc = check([a for a in cmd[1:] if os.path.lexists(a)], allow)
+        rc = check(paths_in(cmd[1:]) + argv, allow)
         if rc:
             return rc
         return subprocess.call(cmd)

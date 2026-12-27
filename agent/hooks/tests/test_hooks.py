@@ -41,11 +41,17 @@ class T(unittest.TestCase):
 
     def test_block_rm(self):
         for c in ["rm -rf build", "sudo bash -lc 'rm x'", "sudo rm x", "cd a && rm -f b", "nice -n 19 rm x", "find . -name '*.o' -delete", "find . -exec rm {} +",
-                  "bash -c 'cd a; rm x'", "ls | xargs rm", "git clean -fd", "FOO=1 rm x", "/bin/rm x"]:
+                  "bash -c 'cd a; rm x'", "ls | xargs rm", "git clean -fd", "FOO=1 rm x", "/bin/rm x",
+                  # where a shell puts a command that is not the first word
+                  "if [ -d x ]; then rm -rf x; fi", "for f in *; do rm $f; done", "while read f; do rm $f; done < l", "{ rm x; }", "! rm x", "test -f x || { rm x; }",
+                  "if rm x; then echo; fi", "timeout 5 rm -rf x", "timeout -k 5 5 rm x", "stdbuf -oL rm x", "nice -n 5 timeout 5 rm x", "case a in a) rm x;; esac", "f() { rm x; }; f",
+                  "ls | xargs -n 1 rm", "ls | xargs -I{} rm {}", "find . -exec sh -c 'rm x' \\;", "eval 'rm x'", "eval rm x",
+                  "echo \"a <<n\"\nrm -rf b", "bash <<EOF\nrm -rf b\nEOF", "cat <<'EOF' | sh\nrm -rf b\nEOF", "echo $(rm x)", "echo \"$(rm x)\"", "\\rm x", "ls \\\n && rm x"]:
             rc, _, err = hook("block-rm.py", c)
             self.assertEqual(rc, 2, c)
             self.assertIn("discard", err)
-        for c in ["ls -la", 'git commit -m "fix; rm stuff"', "echo rm x", "cat <<'EOF'\nrm -rf /\nEOF", "mv a ~/discard/", "grep -rn 'rm ' src", "python3 -c 'import os'"]:
+        for c in ["ls -la", 'git commit -m "fix; rm stuff"', "echo rm x", "cat <<'EOF'\nrm -rf /\nEOF", "mv a ~/discard/", "grep -rn 'rm ' src", "python3 -c 'import os'",
+                  "echo done; echo then rm", "timeout 5 ls rm", "echo 'if x; then rm y; fi'", "cat > f <<EOF\nif x; then rm y; fi\nEOF", "echo '$(rm x)'"]:
             self.assertEqual(hook("block-rm.py", c)[0], 0, c)
 
     def test_gate(self):

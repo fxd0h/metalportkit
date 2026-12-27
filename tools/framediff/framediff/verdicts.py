@@ -30,7 +30,11 @@ def parse_rows(lines):
         if len(f) < 2 or line.startswith("#"):
             continue
         ulp = float(f[1])
-        exact = (f[2] not in ("0", "false", "")) if len(f) > 2 else None
+        exact = None
+        if len(f) > 2:
+            exact = {"0": False, "false": False, "no": False, "": False, "1": True, "true": True, "yes": True}.get(f[2].strip().lower())
+            if exact is None:
+                raise ValueError("%s: the third column says whether it is exact (1 or 0), not %r" % (f[0], f[2]))
         out.append((f[0], ulp, exact))
     return out
 

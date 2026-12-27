@@ -8,7 +8,8 @@ under-sample noise (items that differ only across more runs): use as many OFF ru
   runkit-compare digest [--json] OFF1 OFF2 [OFF3 ...] ON
       Each argument is a TSV file `key<TAB>digest` (extra columns ignored). A key is STABLE when it is present with the
       same digest in every OFF run. Reports stable keys whose ON digest differs (a real change), stable keys missing
-      from ON (reported apart, not as differences) and the noisy count. Exit 1 when any stable key differs.
+      from ON (reported apart, not as differences) and the noisy count. Exit 1 when any stable key differs; 3 when none does but a stable key is missing from ON or there
+      is none (sig: the same): that is no "same".
       --json prints one JSON object (keys, baselines, stable, noisy, differ, missing, noisy_outside) instead of the line.
       With more than two OFF runs it also reports apart the noisy keys whose ON digest is outside the set of OFF
       digests seen for that key (not counted as a change: a value inside the set is noise; one outside it is new
@@ -51,6 +52,15 @@ def dist(a, b):
         return float("inf")
     return max((abs(p - q) for p, q in zip(x, y)), default=0.0)
 
+def verdict(changed, missing, compared):
+    """1 changed; 3 nothing changed among what could be compared, but that was not all of it (or nothing at all): no `same`."""
+    if changed:
+        return 1
+    if missing or not compared:
+        print("runkit-compare: NOT the same and not judged: %s" % ("%d item(s) are missing from the changed run" % len(missing) if missing else "nothing stable to compare"), file=sys.stderr)
+        return 3
+    return 0
+
 def digest(a, as_json=False):
     runs = [read(p, "digest") for p in a]
     offs, on = runs[:-1], runs[-1]
@@ -63,13 +73,13 @@ def digest(a, as_json=False):
         import json
         new = [k for k in o1 if k not in sset and k in on and on[k] not in {o[k] for o in offs if k in o}]
         print(json.dumps({"keys": len(o1), "baselines": len(offs), "stable": len(stable), "noisy": len(o1) - len(stable), "differ": diff, "missing": miss, "noisy_outside": new}))
-        return 1 if diff else 0
+        return verdict(diff, miss, len(stable))
     line = "keys %d stable %d noisy %d; ON differs on %d stable keys %s; ON missing %d (not compared)" % (len(o1), len(stable), len(o1) - len(stable), len(diff), diff[:5], len(miss))
     if len(offs) > 2:
         new = [k for k in o1 if k not in sset and k in on and on[k] not in {o[k] for o in offs if k in o}]
         line += "; baselines %d; noisy keys with ON outside the baseline set %d %s" % (len(offs), len(new), new[:5])
     print(line)
-    return 1 if diff else 0
+    return verdict(diff, miss, len(stable))
 
 def envelope_dist(offs, x):
     """Largest amount by which x leaves the per-position min..max of the OFF vectors (0 when inside)."""
@@ -103,11 +113,11 @@ def sig(a, floor, noise_out, as_json=False):
         import json
         print(json.dumps({"keys": len(o1), "baselines": len(offs), "noise_max": max(noise.values(), default=0), "floor": floor, "missing": missing,
                           "changed": [{"key": k, "distance": d, "allowed": al} for k, d, al in sorted(changed, key=lambda x: -x[1])]}))
-        return 1 if changed else 0
+        return verdict(changed, missing, len(o1))
     for k, d, al in sorted(changed, key=lambda x: -x[1])[:20]:
         print("CHANGED %s distance=%g allowed=%g" % (k, d, al))
     print("keys %d noise_max=%g changed=%d missing=%d floor=%g" % (len(o1), max(noise.values(), default=0), len(changed), len(missing), floor))
-    return 1 if changed else 0
+    return verdict(changed, missing, len(o1))
 
 def main(a):
     if not a or a[0] in ("-h", "--help"):
