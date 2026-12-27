@@ -142,9 +142,10 @@ def found(n, k, sd, risk=0.05, power=0.8):
 
 
 def pairs_for(diff, sd, risk=0.05, power=0.8, most=200):
-    """Runs a side so that a true difference `diff` is found with `power`, or None: more than `most`."""
+    """Runs a side so that a true difference `diff` is found with `power`, or None: more than `most`. Never 4: there one tie or one overlap between the
+    groups already is no verdict, and values in whole steps have ties (68 % found instead of 80)."""
     for m in range(3, most + 1):
-        if math.comb(2 * m, m) * risk >= 1 - 1e-9 and found(m, m, sd, risk, power) <= abs(diff):
+        if math.comb(2 * m, m) * risk >= 1 - 1e-9 and m != 4 and found(m, m, sd, risk, power) <= abs(diff):
             return m
     return None
 
