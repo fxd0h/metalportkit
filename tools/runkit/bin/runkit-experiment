@@ -57,7 +57,7 @@ Arms (TSV, first line `# runkit.arms 1`, header `label env [binary] [note]`): ro
 compared with it; env = space-separated VAR=VAL. Adapter: JSON `runkit.experiment-adapter` 1 (see README).
 Guards (adapter, off unless set): "work": {"field": F, "max_diff_pct": 5, "action": "void"|"warn"} refuses a comparison
 whose arms did different work (F = a per-frame counter in the samples; medians per arm); "gpu_errors": {"log": REGEX,
-"field": F} drops a run with GPU errors. Both are reported on GUARD lines and in verdict.json "guards".
+"field": F} drops a run with GPU errors (those of Metal's queues and the driver, victims of a restart too, always do). Both are reported on GUARD lines and in verdict.json "guards".
 Decision (ABAB: one unit per run; in-run: one per block): FASTER / SLOWER / SAME / CANNOT TELL, each with the least difference that this
 series can tell from noise ("sees") beside the measured one; under it nothing is faster or slower. Runs of different scene labels are never compared.
 Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; exit 0 PASS, 1 FAIL, 3 VOID,
