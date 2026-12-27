@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- runkit: a limit ends everything below the command, also what ignores SIGTERM or has its own session; a killed `runkit-guard` or `runkit-lock timeout`
+  takes its command with it, and a job without its supervisor keeps its cap and memory floor (`lib/runkit_end.py`); limits run on the steady clock;
+  `runkit-guard` refuses (78) a memory limit it cannot read; the memory watcher also stops many small processes. Each with a live attack (`test_attacks.py`).
 - Mended: the runtime memory floor (`rt_avail_mb`: `runkit-guard --wired-guard`, the jobs' guard, `runkit-memwatch`) counted inactive pages as available, dirty anonymous ones too:
   22 GB of dirty memory on a 24 GB Mac did not fire a floor of 3 GB. It now counts what macOS gives back without writing or compressing: free, speculative, purgeable, and
   half of the file cache. Admission of jobs counts as before.
