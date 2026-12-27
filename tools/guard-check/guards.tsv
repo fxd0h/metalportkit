@@ -137,3 +137,4 @@ runkit.gpu_void	A job that used the GPU while it restarted ends VOID (79), whate
 runkit.passing	Small jobs pass a large one that waits, for a limited time	live	tools/runkit/test/test_sched.py::passes + tools/runkit/test/test_sched.py::starve_limit	
 runkit.told	A renamed kind, and a machine half free while jobs wait, are said	live	tools/runkit/test/test_sched.py::told	
 runkit-experiment:judges	An experiment that judges time closes the queue; one that judges pictures or memory does not, and gives no verdict on speed	live	tools/runkit/test/test_judges.py::test_time_closes_the_queue + tools/runkit/test/test_judges.py::test_memory_does_not + tools/runkit/test/test_judges.py::test_a_picture_experiment_says_nothing_about_speed + tools/runkit/test/test_judges.py::test_it_is_booked_as_a_job	
+runkit-experiment:need_mb	The memory an experiment books until it is measured	-		a figure for the queue: it refuses nothing
