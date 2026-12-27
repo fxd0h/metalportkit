@@ -394,8 +394,10 @@ binary's keys, with exit 3 when none is registered yet and 4 when the registered
 ### The quiet slot of short timing jobs
 
 A `--class timing` job known to run for at most `[jobs] short_s` seconds (180; from its earlier runs, else from `--timeout`) goes into a slot with the others that ask before it begins. `runkit jobs`
-shows the place and the time. The slot begins when nothing else runs, and is due `[jobs] gather_s` (240) after the first one asked. Until then another job starts only when it is known to end in
-time: give `--timeout`, or it waits. Nothing that runs already is stopped, so a long job started earlier can make the slot later. Jobs that ask after it has begun belong to the next one.
+shows the place and the time. The slot opens `[jobs] gather_s` (240) after the first one asked, and `slot_every_s` (1200) after the
+end of the slot before it. Until then other jobs start as if it were not there. An open slot closes the queue when all that runs will end within what the slot is worth: the time of its jobs, at
+least `slot_worth_s` (60). After `drain_patience_s` (1200) it closes the queue whatever runs. While the queue is closed a job still starts when it is known to end before the last of the running
+ones; a job without earlier runs counts with its cap. When nothing runs and nothing else waits a timing job starts at once. `runkit jobs` has a line `SLOT` with the time and the jobs in it.
 `gather_s = 0` is the old way (`--drain-max`), which longer timing jobs still use.
 
 ### Job classes: build slots and exclusive measured jobs
