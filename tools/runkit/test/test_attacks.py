@@ -31,7 +31,7 @@ time.sleep(90)
 # Loaded by every Python of the attacked tool: the wall clock falls back an hour once the file exists.
 CLOCK = """import os, time
 _t = time.time
-time.time = lambda: _t() - (3600 if os.path.exists(os.environ['ATTACK_CLOCK']) else 0)
+time.time = lambda: _t() - (3600 if os.path.exists(os.environ['MPK_RUNKIT_TEST_CLOCK']) else 0)
 """
 
 
@@ -98,7 +98,7 @@ class Base(unittest.TestCase):
         """-> settings under which the wall clock of a tool falls back an hour when self.back() is called."""
         os.makedirs(self.d + "/site", exist_ok=True)
         self.file("site/sitecustomize.py", CLOCK)
-        return dict(PYTHONPATH=self.d + "/site", ATTACK_CLOCK=self.d + "/back")
+        return dict(PYTHONPATH=self.d + "/site", MPK_RUNKIT_TEST_CLOCK=self.d + "/back")
 
     def back(self):
         self.file("back", "")
