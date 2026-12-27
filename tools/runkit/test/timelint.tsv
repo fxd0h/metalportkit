@@ -8,8 +8,6 @@ tools/labfarm/test/selftest.sh	sleep 2; eq "expired claim no longer blocks" "$(r
 tools/runkit/test/selftest.sh	bare "$N" "$B/runkit-heavy" -- bash -c 'touch "$0"; sleep 6' "$N/up" 2>/dev/null & job=$!	OPEN: not yet converted
 tools/runkit/test/selftest.sh	[ $el -lt 15 ]; ok "heavy timeout returns promptly (${el}s)" $?	OPEN: not yet converted
 tools/runkit/test/selftest.sh	sleep 1; kill -0 "$(cat "$T/child.pid")" 2>/dev/null; [ $? -ne 0 ]; ok "heavy timeout killed the grandchild (process group)" $?	OPEN: not yet converted
-tools/runkit/test/selftest.sh	( "$B/runkit-heavy" -- sleep 4 ) & sleep 1	OPEN: not yet converted
-tools/runkit/test/selftest.sh	sleep 33 & busy=$!; sleep 0.3	OPEN: not yet converted
 tools/runkit/test/selftest.sh	bash -c 'sleep 34; true' pendtest-p3 & sp=$!; sleep 0.3	OPEN: not yet converted
 tools/runkit/test/selftest.sh	bash -c 'sleep 35; true' unrelated-p3 other & sp=$!; sleep 0.3	OPEN: not yet converted
 tools/runkit/test/selftest.sh	sleep 0.5	OPEN: not yet converted
@@ -35,7 +33,7 @@ tools/runkit/test/selftest.sh	sleep 4; kill $wp; wait $wp 2>/dev/null      # sev
 tools/runkit/test/selftest.sh	( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1	OPEN: not yet converted
 tools/runkit/test/selftest.sh	"$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)	OPEN: not yet converted
 tools/runkit/test/selftest.sh	JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- bash -c "$hold" "$T/h-$kind")"); [ $kind = pasthistory ] && sleep 3.5	OPEN: not yet converted
-tools/runkit/test/selftest.sh	JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	JB=$(jid "$("$R" start --class check --slots 1 -- true)"); looked $JH $JM $JB; sleep 3	subject is real time: the holder must be past the usual time of its kind, a slower machine is further past
 tools/runkit/test/selftest.sh	sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM"	OPEN: not yet converted
 tools/runkit/test/selftest.sh	( sleep 1.5; rm "$H/host-b/down" ) & both wait --report --poll 0.5 --misses 60 --timeout 5 > "$H/back.out" 2>/dev/null; rc=$?; wait $!	OPEN: not yet converted
 tools/runkit/test/selftest.sh	JH=$(jid "$(on host-a "$R" start --class check --slots 2 --timeout 600 -- sleep 60)"); JM=$(jid "$(on host-a "$R" start --class measured -- true)"); sleep 2	OPEN: not yet converted
@@ -55,8 +53,6 @@ tools/runkit/test/selftest.sh	A=$(mq a --min-free-mb 1000 --priority 5); sleep 0
 tools/runkit/test/selftest.sh	A=$(mq a --min-free-mb 1000); B1=$(mq b --min-free-mb 0); runs $B1; sleep 2.5	OPEN: not yet converted
 tools/runkit/test/selftest.sh	E=$(mq e --min-free-mb 0); sleep 1.5; eq "memq: past pass_s nothing new starts beside the running ones" "$(jf "$E" state)" queued	OPEN: not yet converted
 tools/runkit/test/selftest.sh	echo "note: GATE-END is not here yet" > "$W/gate.out"; sleep 1	OPEN: not yet converted
-tools/runkit/test/selftest.sh	out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6	OPEN: not yet converted
-tools/runkit/test/selftest.sh	out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")	OPEN: not yet converted
 tools/runkit/test/selftest.sh	[ $el -lt 6 ]; ok "class check: the build did not wait for it (${el}s)" $?	OPEN: not yet converted
 tools/runkit/test/selftest.sh	bash -c 'sleep 4; :' --bench & sp=$!; sleep 0.3	OPEN: not yet converted
 tools/runkit/test/selftest.sh	sleep 0.2	OPEN: not yet converted
@@ -74,19 +70,8 @@ tools/runkit/test/test_lock.sh	sleep 2003 & sp=$!; disown	OPEN: not yet converte
 tools/runkit/test/test_lock.sh	sleep 4	OPEN: not yet converted
 tools/runkit/test/test_lock.sh	/usr/bin/lockf -k $T/k.lock sleep 2005 & lp=$!; sleep 1; /usr/bin/lockf -k $T/k.lock true & wl=$!; sleep 1	OPEN: not yet converted
 tools/runkit/test/test_lock.sh	$L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 4; $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 1	OPEN: not yet converted
-tools/runkit/test/test_lock.sh	echo "99999 2026-12-13T05:48:41 old" > $T/s.lock; /usr/bin/lockf -k $T/h.lock sleep 4 & hp=$!; sleep 0.5	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(1.0)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(3)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(0.3)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(7)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(0.5)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(3)	OPEN: not yet converted
-tools/runkit/test/test_attacks.py	time.sleep(1)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(21)	subject is real time: held for longer than its cap, a slower machine holds it longer
 tools/runkit/test/test_cancel.py	time.sleep(0.3)	OPEN: not yet converted
-tools/runkit/test/test_guards.py	time.sleep(0.5)	OPEN: not yet converted
-tools/runkit/test/test_guards.py	time.sleep(25)                                  # past the time a guess is held when somebody waits	OPEN: not yet converted
 tools/runkit/test/test_guards.py	time.sleep(1)	OPEN: not yet converted
 tools/runkit/test/test_hush.py	time.sleep(0.2); self.assertNotIn("T", stat(self.busy))	OPEN: not yet converted
 tools/runkit/test/test_memwatch.py	time.sleep(1.0)	OPEN: not yet converted
