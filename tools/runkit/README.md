@@ -6,7 +6,7 @@ taken with an old binary, an environment variable that no longer did anything, a
 Each tool is one script, driven by a config file or environment variables, with no paths of its own.
 
 Bash 3.2 and Python >= 3.9 (TOML: `tomllib` on 3.11+, `tomli` if installed, else the shared subset parser, which names the file and the construct when it cannot read one). Tested on
-macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on macOS only.
+macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on both; on Linux without the parts that need a Mac (`realmem`, `attacks`, `build`, `memwatch`).
 
 | tool | what it does |
 |---|---|
