@@ -165,9 +165,10 @@ class T(unittest.TestCase):
         self.assertIn(jid, json.dumps(self.idle.call("list_jobs")["data"]["finished_last_hour"]))
 
     def test_too_large_waits_and_says_for_what(self):
-        """64 GB machine (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself."""
+        """64 GB machine with 8 cores (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself.
+        The cores are faked too: on a machine with 3 the small one waits for cores, and that is not what is asked here."""
         w = self.p("state-fit")
-        s = Server(dict(self.env, MPK_RUNKIT_HOME=w))
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=w, MPK_RUNKIT_MEM_FAKE=self.env["MPK_RUNKIT_MEM_FAKE"] + " ncpu=%s" % os.environ.get("MPK_TEST_NCPU", 8)))
         try:
             go = self.p("state-fit-go")                # the small ones hold until the others have been looked at, however slow the machine is
             hold = ["/bin/sh", "-c", 'n=0; while [ ! -e "$0" ] && [ $n -lt 600 ]; do sleep 0.2; n=$((n+1)); done', go]
