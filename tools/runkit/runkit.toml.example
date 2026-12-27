@@ -28,6 +28,8 @@ drain_patience_s = 1200       # after standing aside this long it holds the queu
 hold_min = 6                  # queue report: a job that held its place this long (0 = off) ...
 wait_min = 2                  # ... while another waited behind it this long
 watch_every = 60              # runkit wait --report: seconds between looks
+# again = ["render-*", "class:cpu"]   # these kinds or classes may run twice: ended to make room, they are queued once more (--again)
+no_room_s = 60                # a job that other programs leave no room for ends with 77 after this long (0 = waits)
 host_misses = 3               # ... --host: looks in a row without an answer that end the wait
 host_timeout_s = 25           # ... --host: seconds one machine has for one look
 remote_runkit = "runkit"      # ... --host: how runkit is called there; one machine: --host NAME=COMMAND
@@ -35,6 +37,13 @@ keep_output_mb = 16           # a job without --out that writes to a pipe or a t
 
 [sched]                       # admission by memory (runkit start / run)
 give_back_s = 180             # a declared or guessed reservation far above the use goes back after this long (0 = off)
+hold = 1                      # when peaks meet the youngest jobs stand still (0 = off: all known peaks must fit side by side)
+hold_step_mb = 1024           # what a job may grow by between two looks
+hold_idle_s = 30              # the others do nothing for this long: one that stands still may hold their lock, it goes on
+slow_pct = 70                 # recorded runs are read as if this one could be this much slower
+core_share_pct = 50           # no job books more of the cores than this
+small_pct = 6.25              # a job below this share of RAM, with at most 2 cores, passes a larger one that waits ...
+starve_s = 600                # ... until that one has waited this long
 give_back_guess_s = 45        # the same for a guess (a kind that never ran, no --need-mb) while another job waits
 
 [health]                      # runkit health, runkit run --health

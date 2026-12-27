@@ -556,15 +556,15 @@ class Reservation(unittest.TestCase):
             sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "20"], env)
         self.assertEqual(states, ("running", True))
 
-    def test_spare(self):
-        import runkit_sched as S
-        st, m = dict(margin_pct=10, margin_mb=128), 1 << 20
-        v = lambda mb, basis="declared": dict(mem=mb * m, wired=mb * m, basis=basis)
-        self.assertEqual(S.spare(v(8320), 3000 * m, st)["mem"], 3750 * m)
-        self.assertIsNone(S.spare(v(8320, "measured"), 3000 * m, st))          # its peak may come late
-        self.assertIsNone(S.spare(v(8320, "forced"), 3000 * m, st))
-        self.assertIsNone(S.spare(v(8320), 3000 * m, st, 7900))                # the kind has used 7900 before
-        self.assertIsNone(S.spare(v(3400), 3000 * m, st))
+    def test_what_is_given_back(self):
+        import runkit_book as K
+        st, m = dict(margin_pct=10, margin_mb=128, slow=0.7), 1 << 20
+        f = lambda mb, basis="declared", known=0: K.worst_now(dict(first=mb * m, basis=basis), [], 3000 * m, 3000 * m, 300, 300, st, 180, known * m) // m
+        self.assertEqual(f(8320), 3750)
+        self.assertEqual(f(8320, "measured"), 8320)         # its peak may come late
+        self.assertEqual(f(8320, known=7900), 8320)         # the kind has used 7900 before
+        self.assertEqual(f(8320, known=4000), 5000)
+        self.assertEqual(f(3400), 3400)
 
 
 class WatcherStoodStill(unittest.TestCase):
