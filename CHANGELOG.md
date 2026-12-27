@@ -11,6 +11,9 @@
   `runkit-compare fields`, `runkit-speed-gate` and `runkit-passtimes compare` do not compare it with one that was measured in another way.
 - `runkit-gpucap`: a capture that lost a texture file, or half of it, was drawn as if it were whole. `capture` writes the list of files, `inspect` and `profile`
   refuse (78) what does not fit it.
+- The memory guard of `runkit-guard`, `runkit run` and `runkit memwatch` also looks at the kernel's pressure level (critical ends the command) and at how fast swap
+  grows, and says with each verdict what was still to be had. The floors are as they were. A high floor of available memory (`rt_avail_mb`) ends healthy
+  programs: 23 GB of calm pages lived on a 24 GB Mac at 1.3 GB available, noise at the same figure was half a second from critical.
 - `runkit-experiment`, adapter key `turns`: no series starts, or goes on, while a turn file of somebody else stands there.
 - `tools/guard-check`: a list of every guard with what it promises and the test that has seen it stop the real fault; CI is red for a guard without a row, a proof that is gone
   or skipped, a test file that CI never starts (nine stood so, one was red), and one more guard that is proven on made-up figures only.

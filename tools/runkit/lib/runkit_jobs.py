@@ -1656,6 +1656,7 @@ class Watch(object):
         self.job, self.light, self.pfx = job, light, pfx
         self.meter = sched.Meter(pid, job["kind"], wired0)
         self.st = mem.settings()
+        self.danger = mem.Danger(self.st)
         self.next_sample = self.next_guard = 0.0
         self.low, self.low_since, self.told, self.named = 0, None, False, False
         self.mach = sched.machine()
@@ -1754,7 +1755,7 @@ class Watch(object):
     def guard(self, snap, t):
         """Several jobs see the same low memory. One stops at a time, in sched.stop_order(); the next one only when the
         machine is still low after the first had time to end."""
-        why = mem.runtime_low(snap, self.st)
+        why = self.danger.why(snap)
         self.low = self.low + 1 if why else 0
         if self.low < 2:
             self.low_since = None

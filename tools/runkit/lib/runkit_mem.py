@@ -8,12 +8,12 @@ Two decisions, both pure functions of a snapshot (so they are tested with fake n
   fits(snap, need)      before the job: will `need` more wired bytes leave the system its floor?
   runtime_low(snap)     while it runs: is the system closer to the edge than the runtime floor?
 Floors: pre-flight keeps max(margin_gb, margin_pct of RAM) unwired; runtime aborts below max(rt_gb, rt_pct of RAM)
-unwired, or when ready memory (what macOS gives back without writing or compressing: ready_pages()) is below rt_avail_mb.
+unwired, at critical memory pressure or fast growing swap (Danger), or when ready memory (what macOS gives back without writing or compressing: ready_pages()) is below rt_avail_mb.
 Settings (env MPK_RUNKIT_MEMGUARD_<KEY>, or [memguard] in runkit.toml): margin_gb 3, margin_pct 10, rt_gb 2, rt_pct 4,
-rt_avail_mb 256, poll_ms 250, gpu_pct 95 (GPU in-use above this share of the GPU limit counts as not fitting).
+rt_avail_mb 256 (the last line: a high one ends healthy programs, see Danger), rt_swap_mbs 500, rt_warn_swap_mbs 50, rt_swap_s 2, poll_ms 250, gpu_pct 95 (GPU in-use above this share of the GPU limit counts as not fitting).
 Test hook: MPK_RUNKIT_MEM_FAKE=memsize_mb=..,wired_mb=..,avail_mb=..,gpu_limit_mb=..,gpu_inuse_mb=.. (ready_mb: as
 avail_mb when not given; the other fields not given come from the machine), or MPK_RUNKIT_MEM_FAKE_FILE=F with the same pairs, re-read at every sample."""
-import ctypes, os, re, subprocess, sys
+import ctypes, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import runkit_config as cfg
 
@@ -53,7 +53,7 @@ def _run(cmd):
 def settings():
     g = lambda k, d: float(cfg.get("memguard", k, d))
     return dict(margin_gb=g("margin_gb", 3), margin_pct=g("margin_pct", 10), rt_gb=g("rt_gb", 2), rt_pct=g("rt_pct", 4),
-                rt_avail_mb=g("rt_avail_mb", 256), poll_ms=g("poll_ms", 250), gpu_pct=g("gpu_pct", 95))
+                rt_avail_mb=g("rt_avail_mb", 256), rt_swap_mbs=g("rt_swap_mbs", 500), rt_warn_swap_mbs=g("rt_warn_swap_mbs", 50), rt_swap_s=g("rt_swap_s", 2), poll_ms=g("poll_ms", 250), gpu_pct=g("gpu_pct", 95))
 
 
 def _fake():
@@ -191,6 +191,60 @@ def runtime_low(snap, st=None):
     if ready < st["rt_avail_mb"] * MIB:
         return "available memory %d MB < %d MB (free, purgeable and clean file cache)" % (ready // MIB, st["rt_avail_mb"])
     return ""
+
+
+PRESSURE = {1: "normal", 2: "warning", 4: "critical"}
+
+
+def kernel_memory():
+    """{pressure: 1, 2 or 4, swap: bytes in use, None each where they cannot be read}: two reads of the kernel, no program is started."""
+    out, fk = dict(pressure=None, swap=None), _fake()
+    if sys.platform == "darwin" and "avail_mb" not in fk:           # made-up memory has made-up pressure, or none
+        libc, v, n = ctypes.CDLL(None), ctypes.c_uint32(0), ctypes.c_size_t(4)
+        if libc.sysctlbyname(b"kern.memorystatus_vm_pressure_level", ctypes.byref(v), ctypes.byref(n), None, ctypes.c_size_t(0)) == 0:
+            out["pressure"] = v.value
+        u, n = (ctypes.c_uint64 * 4)(), ctypes.c_size_t(32)             # struct xsw_usage: total, avail, used, page size and a flag
+        if libc.sysctlbyname(b"vm.swapusage", ctypes.byref(u), ctypes.byref(n), None, ctypes.c_size_t(0)) == 0:
+            out["swap"] = u[2]
+    if "pressure" in fk: out["pressure"] = fk["pressure"]
+    if "swap_mb" in fk: out["swap"] = fk["swap_mb"] * MIB
+    return out
+
+
+class Danger(object):
+    """What brings a Mac down while a command runs: why(snap), asked four times a second -> why the
+    command must stop, or ""; the caller acts at the second answer in a row.
+
+    The floors of runtime_low (wired memory; available memory as the last line), and
+      critical   the kernel says critical memory pressure
+      growth     swap grew faster than rt_swap_mbs over rt_swap_s, or, with the kernel at warning, faster than rt_warn_swap_mbs.
+    Seen on a 24 GB Mac: 23 GB of pages that compress well, touched once: 1.3 GB available, level normal, no swap, nothing slow. Noise that is touched again and
+    again: at the same 1.3 GB warning, half a second later critical, and swap grew by 1.3 GB in that time. The available figure cannot tell them apart.
+    A warning by itself, with swap standing still, ends nothing: a full Mac can stand there for hours."""
+
+    def __init__(self, st=None, kernel=kernel_memory, clock=time.monotonic):
+        self.st, self.kernel, self.clock, self.swaps, self.bad = st or settings(), kernel, clock, [], 0
+
+    def why(self, snap):
+        t, k, st = self.clock(), self.kernel(), self.st
+        level, swap, grow, dt = k["pressure"], k["swap"], 0.0, 0.0
+        if swap is not None:
+            self.swaps.append((t, swap))
+            while len(self.swaps) > 2 and t - self.swaps[1][0] >= st["rt_swap_s"]:
+                self.swaps.pop(0)
+            dt = t - self.swaps[0][0]
+            grow = (swap - self.swaps[0][1]) / MIB / dt if dt >= st["rt_swap_s"] else 0.0
+        low = runtime_low(snap, st)
+        if not low and level is not None and level >= 4:
+            low = "critical memory pressure, says the kernel"
+        limit = st["rt_warn_swap_mbs"] if (level or 1) >= 2 else st["rt_swap_mbs"]
+        if not low and grow > limit:
+            low = "swap grows by %d MB/s for %.0f s (over %d, memory pressure %s)" % (grow, dt, limit, PRESSURE.get(level, "not known"))
+        if not low:
+            return ""
+        return "%s; still to be had: %d MB available, %d MB with what would have to be compressed; wired %d MB; pressure %s; swap %s" % (
+            low, snap.get("ready", snap["avail"]) // MIB, snap["avail"] // MIB, snap["wired"] // MIB, PRESSURE.get(level, "not known"),
+            "not known" if swap is None else "%d MB, %+d MB/s" % (swap // MIB, grow))
 
 
 _mach = {}
