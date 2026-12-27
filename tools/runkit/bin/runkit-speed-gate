@@ -5,20 +5,26 @@
   runkit-speed-gate selftest
 
 A RUN is a TSV file `name<TAB>milliseconds` (one row per pass; `#` lines are skipped) or a directory of such files
-(*.tsv), one per repeat. Give at least 3 repeats per side when you can: the spread is read from them.
+(*.tsv), one per repeat. Three repeats a side are the least for a verdict: with fewer there are only figures.
 
 For each pass: ref = median of its repeats, spread = max - min of the reference repeats (0 with one repeat),
 cand = median of the candidate repeats. A pass REGRESSED when
     cand - ref > max(--min-ms, --spread-k * spread)   and   (cand - ref) / ref * 100 > --min-pct.
 So a pass has to move by more than the absolute floor, more than the percentage floor and more than the reference's own
-wobble. The total (sum of passes) is judged the same way with the spread of the per-repeat totals. A pass missing from a
+wobble, and the difference must be told from noise (the rule of runkit-experiment, the risk of 5 % shared among the passes). One that
+moved past the floors and is not told from noise, too few repeats, or a total too noisy to see a change of the size of the floors:
+CANNOT TELL, with the least difference that these repeats can see. The total (sum of passes) is judged the same way with the spread of the per-repeat totals. A pass missing from a
 side counts as absent: a pass only in the candidate is NEW (a failure when above --min-ms), one only in the reference is
 GONE (listed, never a failure). Defaults: --min-ms 0.3 --min-pct 5 --spread-k 1.5.
-Exit 0 PASS, 1 FAIL, 2 no data. Prints the worst passes, then one summary line starting `SPEED-GATE`."""
+Exit 0 PASS, 1 FAIL, 2 no data, 3 CANNOT TELL, 78 refused:
+the files of one side say `# disturbs=order,cost:4%` (a timer that changes what it measures), those of the other do not. Prints the worst passes, then one summary line starting `SPEED-GATE`."""
 import glob, os, statistics, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
+import runkit_decide as D
+import runkit_disturb as DI
 
 def read_run(p):
     d = {}
@@ -38,11 +44,11 @@ def read_run(p):
         d[f[0]] = d.get(f[0], 0.0) + v
     return d
 
+def files_of(paths):
+    return [f for p in paths for f in (sorted(glob.glob(os.path.join(p, "*.tsv"))) if os.path.isdir(p) else [p])]
+
 def load(paths):
-    runs = []
-    for p in paths:
-        files = sorted(glob.glob(os.path.join(p, "*.tsv"))) if os.path.isdir(p) else [p]
-        runs += [read_run(f) for f in files]
+    runs = [read_run(f) for f in files_of(paths)]
     return [r for r in runs if r]
 
 def stats(runs):
@@ -60,7 +66,14 @@ def compare(ref, cand, min_ms=0.3, min_pct=5.0, spread_k=1.5):
         d = c - r
         pct = d / r * 100.0 if r > 0 else (float("inf") if d > 0 else 0.0)
         return d > max(min_ms, spread_k * spread) and pct > min_pct
-    rows, new, gone = [], [], []
+    rows, new, gone, unsure = [], [], [], []
+    enough = min(len(ref), len(cand)) >= 3
+    share = 0.05 / max(1, len(set(a) & set(b)))
+    def sure(name, x, y):                   # a move past the floors: told from noise? if not, say what these repeats see
+        if not enough or D.told(x, y, 0.05) and (share == 0.05 or not D.noisy(x, y, share)):
+            return enough
+        unsure.append("%s: %s" % (name, D.say(D.decide(x, y)) if not D.told(x, y, 0.05) else "one of %d passes may move that far by luck" % len(set(a) & set(b))))
+        return False
     for k in sorted(set(a) | set(b)):
         if k not in a:
             new.append((k, b[k][0]))
@@ -69,11 +82,17 @@ def compare(ref, cand, min_ms=0.3, min_pct=5.0, spread_k=1.5):
         else:
             r, sp = a[k]
             c = b[k][0]
-            rows.append((c - r, k, r, c, sp, bad(r, c, sp)))
+            rows.append((c - r, k, r, c, sp, bad(r, c, sp) and sure(k, [x.get(k, 0.0) for x in ref], [x.get(k, 0.0) for x in cand])))
     regress = [x for x in rows if x[5]]
     new_bad = [x for x in new if x[1] > min_ms]
-    why = (["passes"] if regress else []) + (["new"] if new_bad else []) + (["total"] if bad(ta[0], tb[0], ta[1]) else [])
-    return dict(rows=sorted(rows, reverse=True), regress=regress, new=new, gone=gone, ref_total=ta, cand_total=tb, fail=bool(why), why=why)
+    x, y = [sum(r.values()) for r in ref], [sum(r.values()) for r in cand]
+    total = bad(ta[0], tb[0], ta[1]) and sure("total", x, y)
+    if not enough:
+        unsure.append("%d repeats against %d show no noise: figures only, 3 a side are the least" % (len(ref), len(cand)))
+    elif not total and not unsure and (D.least(x, y)[1] or 0) > max(min_ms, ta[0] * min_pct / 100.0):
+        unsure.append("total: these repeats see no change under %.3f ms (%.1f %%), and %g ms and %g %% are asked" % (D.least(x, y)[1], 100 * D.least(x, y)[1] / ta[0], min_ms, min_pct))
+    why = (["passes"] if regress else []) + (["new"] if new_bad and enough else []) + (["total"] if total else [])
+    return dict(rows=sorted(rows, reverse=True), regress=regress, new=new, gone=gone, ref_total=ta, cand_total=tb, fail=bool(why), why=why, unsure=unsure, word="FAIL" if why else "CANNOT TELL" if unsure else "PASS")
 
 def report(res, nref, ncand):
     for d, k, r, c, sp, b in res["rows"][:5]:
@@ -82,9 +101,11 @@ def report(res, nref, ncand):
         print("NEW %s cand=%.3f ms" % (k, c))
     for k, r in res["gone"]:
         print("GONE %s ref=%.3f ms" % (k, r))
+    for x in res["unsure"]:
+        print("CANNOT TELL %s" % x)
     (rt, rs), (ct, cs) = res["ref_total"], res["cand_total"]
     print("SPEED-GATE %s total_ms ref=%.3f (spread %.3f) cand=%.3f ratio=%.3f repeats=%d/%d regressed=%d new=%d gone=%d%s" % (
-        "FAIL" if res["fail"] else "PASS", rt, rs, ct, ct / rt if rt else float("nan"), nref, ncand,
+        res["word"], rt, rs, ct, ct / rt if rt else float("nan"), nref, ncand,
         len(res["regress"]), len(res["new"]), len(res["gone"]), (" why=" + "+".join(res["why"])) if res["fail"] else ""))
 
 def cmd_compare(argv):
@@ -106,20 +127,23 @@ def cmd_compare(argv):
             print(__doc__); return 2
         i += 1
     R, C = load(ref), load(cand)
+    why = DI.unlike([DI.of(f) for f in files_of(ref)], [DI.of(f) for f in files_of(cand)], ("ref", "cand"))
+    if why:
+        print("SPEED-GATE REFUSED " + why, file=sys.stderr); return 78
     if not R or not C or not any(sum(r.values()) for r in R) or not any(sum(r.values()) for r in C):
         print("SPEED-GATE NODATA ref_runs=%d cand_runs=%d" % (len(R), len(C))); return 2
     res = compare(R, C, float(o["--min-ms"]), float(o["--min-pct"]), float(o["--spread-k"]))
     if js:
         import json
         row = lambda x: dict(name=x[1], ref_ms=x[2], spread_ms=x[4], cand_ms=x[3], delta_ms=x[0])
-        print(json.dumps(dict(format="runkit.speed-gate", version=1, verdict="FAIL" if res["fail"] else "PASS", why=res["why"], repeats=[len(R), len(C)],
+        print(json.dumps(dict(format="runkit.speed-gate", version=1, verdict=res["word"], why=res["why"], unsure=res["unsure"], repeats=[len(R), len(C)],
                               regressed=[row(x) for x in res["regress"]], rows=[row(x) for x in res["rows"]],
                               new=[dict(name=k, cand_ms=c) for k, c in res["new"]], gone=[dict(name=k, ref_ms=r) for k, r in res["gone"]],
                               total=dict(ref_ms=res["ref_total"][0], spread_ms=res["ref_total"][1], cand_ms=res["cand_total"][0]),
                               limits=dict(min_ms=float(o["--min-ms"]), min_pct=float(o["--min-pct"]), spread_k=float(o["--spread-k"])))))
-        return 1 if res["fail"] else 0
+        return {"PASS": 0, "FAIL": 1}.get(res["word"], 3)
     report(res, len(R), len(C))
-    return 1 if res["fail"] else 0
+    return {"PASS": 0, "FAIL": 1}.get(res["word"], 3)
 
 def selftest():
     ok = bad = 0
@@ -143,7 +167,11 @@ def selftest():
     chk("gone pass listed, not a failure", go({k: v for k, v in base.items() if k != "a"})["gone"] == [("a", 10.0)])
     chk("wobbly reference absorbs +6 %", not go({k: v * 1.06 for k, v in base.items()}, rwob=0.10)["fail"])
     chk("quiet reference fails +6 %", go({k: v * 1.06 for k, v in base.items()})["fail"])
-    chk("one repeat per side works", compare([base], [{**base, "d": 22.0}])["fail"])
+    one = compare([base], [{**base, "d": 32.0}])
+    chk("one repeat a side: figures, no verdict", one["word"] == "CANNOT TELL" and one["rows"][0][0] == 12.0)
+    noisy = lambda *k: [{**base, "d": 20.0 * x} for x in k]
+    chk("a jump that three noisy repeats cannot tell", compare(noisy(1, 1.01, 0.99), noisy(1, 1.2, 1.25))["word"] == "CANNOT TELL")
+    chk("a total too noisy to see 5 % is no pass", compare(noisy(0.7, 1, 1.3), noisy(0.75, 1, 1.25))["word"] == "CANNOT TELL")
     print("runkit-speed-gate selftest: %d ok, %d failed" % (ok, bad))
     return 1 if bad else 0
 

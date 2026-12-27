@@ -622,13 +622,13 @@ def read_experiment(a):
         else:
             say.append("%s is %s than %s: %s went from %.2f to %.2f %s (%+.2f, %+.1f %%, interval %+.2f to %+.2f, n=%s and %s)" % (
                 c["cand"], c["decision"], c["base"], field, c["median_base"], c["median_cand"], unit, c["delta"], c.get("delta_pct") or 0, c["ci_lo"], c["ci_hi"], c.get("n_base"), c.get("n_cand"))
-                if c["decision"] in ("FASTER", "SLOWER") else "%s against %s: %s (%+.2f %s, interval %+.2f to %+.2f)" % (c["cand"], c["base"], c["decision"], c["delta"], unit, c["ci_lo"], c["ci_hi"]))
+                if c["decision"] in ("FASTER", "SLOWER") else "%s against %s: %s (%+.2f %s; %s)" % (c["cand"], c["base"], c["decision"], c["delta"], unit, c.get("why")))
     say += [x["text"] for x in v.get("findings", [])]
     if v.get("criteria"):
         say.append("criteria %s: %s" % (v["criteria"]["sha256"][:12], some(v["criteria"]["changes"], 4, "; ") or "nothing changed"))
     if v.get("criteria_after"):
         say.append(v["criteria_after"])
-    keep = ("base", "cand", "decision", "verdict", "why", "label", "median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "runs_per_label")
+    keep = ("base", "cand", "decision", "verdict", "why", "label", "median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "sees", "sees_pct", "finds_pct", "more", "risk", "n_base", "n_cand", "runs_per_label")
     return result("; ".join(say) + "." if say else "No comparison in this verdict.", dict({"verdict": v["verdict"], "comparisons": [{k: c[k] for k in keep if k in c} for c in v.get("comparisons", [])]},
                   **{k: v[k] for k in ("criteria", "findings", "report") if k in v}),
                   {k: v.get("experiment", {}).get(k) for k in ("adapter", "mode", "differing", "metric")}, coverage="%s valid run(s) of %d" % (v.get("n"), len(v.get("runs", []))),
@@ -657,7 +657,7 @@ def what_do_logs_say(a):
     say = "; ".join("%s: %s" % (g["group"], ", ".join("%s %.4g (%.4g to %.4g over %d logs)" % (f, v["median"], v["low"], v["high"], v["logs"]) for f, v in g["fields"].items())) for g in r["groups"][:6])
     cmp = "; ".join("%s against %s, %s %s%s: %s" % (p["group"], p["base"], p["field"], "%+.4g" % p["delta"], " (%+.1f %%)" % p["delta_pct"] if p["delta_pct"] is not None else "", p["apart"]) for p in r["compared"][:6])
     return result("Medians. %s.%s%s" % (say, " " + cmp + "." if cmp else "", " Left out: %s." % left if left else ""), clean(r), coverage="%d logs read, %d left out" % (len(r["logs"]), len(r["left_out"])), untrusted=True,
-                  limits="beyond = every log of one side is past every log of the other: apart, not proven to be caused by the change; read_experiment judges an A/B")
+                  limits="`sees` is the least difference that so many logs tell from noise; told from noise is not yet caused by the change: read_experiment judges an A/B")
 
 
 # ---- judge a change ------------------------------------------------------------------------------------------------
@@ -716,17 +716,15 @@ def is_picture_sound(a):
 
 def did_speed_change(a):
     r = run_json("runkit-speed-gate", ["compare", "--json", "--ref"] + paths_of(a, "before", "TSV files `stage<TAB>milliseconds`, or a directory of them, one file per repeat") +
-                 ["--cand"] + paths_of(a, "after", "the same for the changed program"), fix="each file has lines `stage<TAB>milliseconds`, one file per repeat")
+                 ["--cand"] + paths_of(a, "after", "the same for the changed program"), ok=(0, 1, 3), fix="each file has lines `stage<TAB>milliseconds`, one file per repeat")
     say = lambda x: "%s %.2f to %.2f ms (%+.2f, its own spread is %.2f)" % (x["name"], x["ref_ms"], x["cand_ms"], x["delta_ms"], x["spread_ms"])
     bad, faster = r["regressed"], [x for x in r["rows"] if -x["delta_ms"] > max(r["limits"]["min_ms"], r["limits"]["spread_k"] * x["spread_ms"])]
     t = r["total"]
-    ans = "Yes, slower: %s." % "; ".join(map(say, bad[:5])) if bad else "Yes, slower (%s)." % ", ".join(r["why"]) if r["why"] else "No stage got slower beyond its own spread."
+    ans = "Yes, slower: %s." % "; ".join(map(say, bad[:5])) if bad else "Yes, slower (%s)." % ", ".join(r["why"]) if r["why"] else "Cannot tell: %s." % "; ".join(r["unsure"]) if r["unsure"] else "No stage got slower beyond its own spread."
     if faster:
         ans += " Faster: %s." % "; ".join(map(say, faster[-3:]))
     ans += " Sum of the stages: %.2f to %.2f ms." % (t["ref_ms"], t["cand_ms"])
     lim = ["a stage counts when it moves more than %s ms, %s %% and %s times its own spread" % tuple(num(r["limits"][k]) for k in ("min_ms", "min_pct", "spread_k"))]
-    if min(r["repeats"]) < 3:
-        lim.append("fewer than 3 repeats on a side: the spread is not known well")
     return result(ans, clean(r, "limits"), {"repeats_before_after": r["repeats"]}, limits=lim)
 
 

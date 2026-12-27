@@ -86,7 +86,7 @@ def adapter(d, **over):
          "poll_s": 0.02, "max_run_s": 120, "stop_grace_s": 5, "min_coverage": 0.6,
          "control": {"argv": [sys.executable, FAKE, "ctl", "{run_dir}", "{assign...}"], "ok_regex": "^ok "},
          "inrun": {"warm_s": 0.2, "block_s": 0.5, "settle_s": 0.1, "pairs": 4},
-         "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 500, "ci": 0.95, "seed": 1},
+         "decision": {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95},
          "lock": {"path": os.path.join(d, "lock"), "wait_s": 1.0}}
     for k, v in over.items():
         if isinstance(v, dict) and isinstance(a.get(k), dict):
@@ -256,7 +256,7 @@ class Decide(unittest.TestCase):
         self.assertEqual(D.decide([40, 41, 40.5, 40.2], [34, 34.5, 34.2, 34.1])["decision"], "FASTER")
         self.assertEqual(D.decide([40, 41, 40.5], [46, 47, 46.5])["decision"], "SLOWER")
         self.assertEqual(D.decide([40.0, 40.1, 40.05, 40.02], [40.01, 40.06, 40.03, 40.08])["decision"], "SAME")
-        self.assertEqual(D.decide([30, 50, 40], [31, 52, 38])["decision"], "INCONCLUSIVE")
+        self.assertEqual(D.decide([30, 50, 40], [31, 52, 38])["decision"], "CANNOT TELL")
         d = D.decide([40, 41], [30, 31, 32])
         self.assertEqual((d["decision"], d["verdict"]), ("VOID", "VOID"))
 
@@ -296,6 +296,32 @@ class Judge(unittest.TestCase):
         n = v["numbers"][0]
         for k in ("binary_sha", "env_hash", "label", "n", "coverage_min", "source"):
             self.assertIn(k, n["provenance"])
+
+    def test_equal_programs_that_differ_by_luck_are_no_verdict(self):
+        """Seen: three runs a side of one and the same program came out SLOWER."""
+        runs = [fake_run(i, "base", "fast", x) for i, x in enumerate((40.0, 41.0, 40.4))] + [fake_run(3 + i, "cand", "fast", x) for i, x in enumerate((41.05, 41.3, 41.1))]
+        v = E.judge(self.plan, runs, self.a)
+        c = v["comparisons"][0]
+        self.assertEqual((v["verdict"], c["decision"]), ("VOID", "CANNOT TELL"))
+        self.assertRegex(c["why"], r"\(sees 2\.\d+ %, measured 1\.\d+ %; \d+ more pairs? would see it")
+        self.assertGreater(c["sees_pct"], abs(c["delta_pct"]))
+
+    def test_a_timer_in_one_arm_only_is_no_comparison(self):
+        def runs(base, cand):
+            return [dict(fake_run(i, "base", "fast", 43.5 + i * .1), disturbs=base) for i in range(3)] + [dict(fake_run(3 + i, "cand", "fast", 40 + i * .1), disturbs=cand) for i in range(3)]
+        v = E.judge(self.plan, runs("", "cost,order"), self.a)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("its measuring changed cost,order, that of the base nothing", str(v["runs"][3]["reasons"]))
+        v = E.judge(self.plan, runs("order", "order"), self.a)
+        self.assertEqual(v["verdict"], "PASS")
+        self.assertIn("no figure here is that of play", str(v["unknowns"]))
+
+    def test_one_run_an_arm_has_figures_and_no_verdict(self):
+        self.a["decision"]["min_n"] = 1
+        v = E.judge(self.plan, [fake_run(0, "base", "fast", 40.0), fake_run(1, "cand", "fast", 20.0)], self.a)
+        self.assertEqual(v["verdict"], "VOID")
+        self.assertIn("no verdict on speed", str(v["comparisons"][0]))
+        self.assertEqual(v["comparisons"][0]["per_label"][0]["median_cand"], 20.0)
 
     def test_void_runs_do_not_count(self):
         runs = [fake_run(i, "base", "fast", 43.5) for i in range(3)] + \

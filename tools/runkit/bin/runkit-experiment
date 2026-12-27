@@ -58,8 +58,8 @@ compared with it; env = space-separated VAR=VAL. Adapter: JSON `runkit.experimen
 Guards (adapter, off unless set): "work": {"field": F, "max_diff_pct": 5, "action": "void"|"warn"} refuses a comparison
 whose arms did different work (F = a per-frame counter in the samples; medians per arm); "gpu_errors": {"log": REGEX,
 "field": F} drops a run with GPU errors. Both are reported on GUARD lines and in verdict.json "guards".
-Decision: median of the units per arm (ABAB: one per run; in-run: one per block), bootstrap CI of the difference,
-FASTER / SLOWER / SAME / INCONCLUSIVE; runs of different scene labels are never compared.
+Decision (ABAB: one unit per run; in-run: one per block): FASTER / SLOWER / SAME / CANNOT TELL, each with the least difference that this
+series can tell from noise ("sees") beside the measured one; under it nothing is faster or slower. Runs of different scene labels are never compared.
 Summary line: `EXPERIMENT verdict=PASS|FAIL|VOID n=RUNS mode=M decision=...`; exit 0 PASS, 1 FAIL, 3 VOID,
 2 usage, 75 lock busy / machine not quiet, 78 disk budget refused.
 """
@@ -73,6 +73,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import mpk_verdict as V  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_criteria as C  # noqa: E402
+import runkit_decide as D  # noqa: E402
 import runkit_experiment as E  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_rehearse as H  # noqa: E402
@@ -107,6 +108,9 @@ def summary(v):
         if k.get("base_ms") is not None and c.get("delta_pct") is not None:
             print("CYCLES %s: %.2f to %.2f million (%+.1f %%); in time %.2f ms at %.0f MHz to %.2f ms at %.0f MHz" % (
                 c["cand"], c["median_base"], c["median_cand"], c["delta_pct"], k["base_ms"], k["base_mhz"], k["cand_ms"], k["cand_mhz"]))
+    for c in v["comparisons"]:
+        if c.get("delta") is not None:
+            print("DECISION %s against %s%s: %s" % (c["cand"], c["base"], " (%s)" % c["label"] if c.get("label") else "", D.say(c)))
     decs = ",".join("%s:%s" % (c["cand"], c["decision"]) for c in v["comparisons"])
     for x in v.get("findings", []):
         print("FINDING run %s: %s" % (x["run"], x["text"]))

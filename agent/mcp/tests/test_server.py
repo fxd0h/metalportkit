@@ -288,6 +288,7 @@ class T(unittest.TestCase):
         self.assertNotIn("sky", r["answer"])
         self.says(self.idle.call("did_speed_change", before=b, after=b), "No stage got slower")
         self.says(self.idle.call("did_speed_change", before=a, after=b), "No stage got slower", "Faster: ", "shadows")
+        self.says(self.idle.call("did_speed_change", before=[self.p("times", "before", "r0.tsv")], after=[self.p("times", "after", "r0.tsv")]), "Cannot tell: 1 repeats against 1", "3 a side are the least")
 
     def test_cancel_takes_only_this_sessions_jobs(self):
         s = Server(dict(self.env, MPK_ALLOW_QUEUE="1", MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock")))
@@ -316,7 +317,7 @@ class T(unittest.TestCase):
                 self.write(line(ms, 5), "logs", "%s-%d" % (g, i), "app.log")
         self.write(line(5, 5).replace("640x360", "1280x720"), "logs", "new-9", "app.log")
         ask = dict(logs=[self.p("logs", "*", "app.log")], fields=["frame_ms", "gpu_ms/frame_ms"], group=r"/logs/(\w+)-", base="old", must_have=["size 640x360"])
-        r = self.says(self.idle.call("what_do_logs_say", **ask), "old: frame_ms 20.5", "new against old, frame_ms -4", "beyond", "Left out: new-9/app.log")
+        r = self.says(self.idle.call("what_do_logs_say", **ask), "old: frame_ms 20.5", "new against old, frame_ms -4", "CANNOT TELL (measured 19.5 %", "Left out: new-9/app.log")
         self.assertIn("1 left out", r["coverage"])
         self.says(self.idle.call("what_do_logs_say", logs=[self.p("logs", "nope.log")], fields=["x"]), "Nothing can be said", "no such log")
         self.fails(self.idle.call("what_do_logs_say", logs=["x"], fields=["a b"]), "--field")

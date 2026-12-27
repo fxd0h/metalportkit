@@ -50,12 +50,14 @@ runkit-waitfor	A wait ends as failed at a line that says so, and never waits pas
 runkit-loose	Finished work that is in no build is named	live	tools/runkit/test/test_reading.py::test_what_is_in_no_build	
 runkit-hazards	A read before its write landed is reported	unit	tools/runkit/test/test_probejack_hazards.py::test_every_class_positive_and_negative	traces are written by hand; owed: a planted hazard on a real GPU
 runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/selftest.sh::runkit-$t --selftest	owed: a real recording whose clock is missing
-runkit-ab-read	-	-		reads the verdicts of finished series
+runkit-ab-read	A difference between two arms that the segments cannot tell from noise is no verdict	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	
 runkit-cost-drift	-	-		shows how a cost moved over runs
 runkit-critpath	-	-		explains a recorded frame
 runkit-gpubusy	-	-		reads a recording of the GPU
 runkit-liftgaps	-	-		lists gaps of a translation
 runkit-machine	-	-		records the machine, judges nothing
+runkit.disturbs	A recording whose timer changed the order or the cost of the work is not ranked, and not compared with one of play	live	tools/runkit/test/test_reading.py::test_a_timer_that_changes_the_order_gives_no_ranking + tools/runkit/test/test_reading.py::test_the_speed_gate_refuses_unlike_timers + tools/runkit/test/test_reading.py::test_a_measuring_that_disturbs_is_not_compared_with_a_plain_run + tools/runkit/test/test_experiment.py::test_a_timer_in_one_arm_only_is_no_comparison	the timer must say it (disturbs=... in its log); one that says nothing is taken, and told
+runkit-experiment:decision	Equal programs are called faster or slower in at most 5 % of the series, and a difference that the series cannot see is no verdict	live	tools/runkit/test/test_decide.py::test_equal_programs_are_told_apart_no_more_often_than_the_risk + tools/runkit/test/test_decide.py::test_equal_blocks_inside_one_run + tools/runkit/test/test_decide.py::test_a_difference_is_found_at_the_promised_rate + tools/runkit/test/test_experiment.py::test_equal_programs_that_differ_by_luck_are_no_verdict + tools/runkit/test/test_experiment.py::test_one_run_an_arm_has_figures_and_no_verdict	the arms must take turns; noise that follows the arms (one always first) is not seen
 runkit-experiment:alike	A run in another state of the machine does not count	live	tools/runkit/test/test_experiment.py::test_a_run_in_another_state_of_the_machine_does_not_count	
 runkit-experiment:app	No run starts beside a copy that is still running	live	tools/runkit/test/test_experiment.py::test_runner_refuses_beside_a_running_app	
 runkit-experiment:criteria_may	Criteria of one experiment are frozen and stay inside what the adapter allows	live	tools/runkit/test/test_experiment.py::test_frozen_and_judged_again_with_others	
@@ -98,7 +100,6 @@ runkit-experiment:stop_grace_s	-	-		a setting of the other keys: refuses nothing
 runkit-experiment:stop_cmd_timeout_s	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:stop_escalate_wait_s	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:min_coverage	-	-		a setting of the other keys: refuses nothing by itself
-runkit-experiment:decision	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:control	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:extends	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:app_run_dir_regex	-	-		a setting of the other keys: refuses nothing by itself
