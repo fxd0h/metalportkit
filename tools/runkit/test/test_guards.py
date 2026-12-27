@@ -666,5 +666,56 @@ class WatcherStoodStill(unittest.TestCase):
         self.assertEqual(quiet(range(10, 611, 10), lambda t: 1.0, "R"), 0)
 
 
+class ReadyMemory(unittest.TestCase):
+    """The runtime floor over made-up vm statistics, in the unit and order host_statistics64 gives them (pages of 16 KiB)."""
+    GB = 65536                                                                                # pages in a GiB
+
+    def why(self, floor_mb=3072, fast=False, **gb):
+        import runkit_mem as m
+        gb = dict(dict(free=0.1, active=2.0, inactive=2.0, wired=3.0, purgeable=0.0, speculative=0.0, file_backed=1.0), **gb)
+        words = {0: "free", 1: "active", 2: "inactive", 3: "wired", 22: "purgeable", 23: "speculative", 34: "file_backed"}
+        class Lib:
+            @staticmethod
+            def host_statistics64(host, flavor, buf, count):
+                for i, k in words.items():
+                    buf[i] = int(gb[k] * ReadyMemory.GB)
+                return 0
+        old, env = (list(m._host), dict(m._mach), m._fake, sys.platform, os.sysconf), dict(rt_gb=2, rt_pct=4, rt_avail_mb=floor_mb)
+        try:
+            m._fake, sys.platform = (lambda: {"memsize_mb": 24576}), "darwin"
+            m._host[:] = [Lib, 0]
+            m._mach.clear(); m._mach.update(lib=Lib, host=0, memsize=24 << 30, page=16384)
+            os.sysconf = lambda k: 16384
+            return m.runtime_low(m.snapshot_fast() if fast else m.snapshot(gpu=False), env)
+        finally:
+            m._host[:] = old[0]
+            m._mach.clear(); m._mach.update(old[1])
+            m._fake, sys.platform, os.sysconf = old[2:]
+
+    def test_ready_memory(self):
+        for fast in (False, True):
+            low = lambda **k: self.why(fast=fast, **k)
+            # 22 GB of dirty memory: 8 GB of it inactive. The old count said 8.1 GB available
+            self.assertIn("available memory 614 MB < 3072", low(active=9.0, inactive=8.0, file_backed=1.0))
+            # a reader of large files: the same inactive pages, but file cache
+            self.assertEqual(low(active=9.0, inactive=8.0, file_backed=16.0), "")
+            self.assertEqual(low(free=4.0), "")
+            self.assertEqual(low(purgeable=4.0), "")
+            # speculative pages are in free AND in file-backed: once only
+            self.assertIn("available memory 2048 MB", low(free=2.0, speculative=2.0, file_backed=2.0))
+            # cache alone does not hide a full machine: 4 GB may be dirty or code in use
+            self.assertIn("available memory", low(file_backed=4.0))
+            self.assertIn("unwired headroom", low(free=9.0, wired=23.0))
+
+    def test_ready_memory_on_this_mac(self):
+        if sys.platform != "darwin":
+            self.skipTest("macOS only")
+        import runkit_mem as m
+        slow, fast = m.snapshot(gpu=False), m.snapshot_fast()
+        self.assertLess(abs(slow["ready"] - fast["ready"]), 1 << 30)
+        self.assertGreater(slow["ready"], 0)
+        self.assertLessEqual(slow["ready"], slow["memsize"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
