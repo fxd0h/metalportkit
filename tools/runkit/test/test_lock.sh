@@ -88,6 +88,7 @@ t0=$(date +%s); "$B/runkit-ssh" --timeout 4 -o ConnectTimeout=30 10.255.255.1 tr
 [ $(( $(date +%s) - t0 )) -ge 3 ]; ok "...and it was the deadline, not an argument error" $?
 
 # 10 legacy lockf holders: a stuck holder is found and killed, a WAITER is never mistaken for it
+if [ -x /usr/bin/lockf ]; then      # macOS and BSD only
 export MPK_RUNKIT_LOCK_ALERTS=$A
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import runkit_lock as L; sys.exit(L.setting("MPK_RUNKIT_LOCK_DIRS") != "/new" or L.setting("MPK_RUNKIT_LOCK_META_DIR") != "/old")' "$B/../lib" 2>/dev/null; rc=$?
 [ $rc = 1 ]; ok "settings: absent names are absent" $?
@@ -96,8 +97,11 @@ old=RUNKIT; env MPK_RUNKIT_LOCK_DIRS=/new "${old}_LOCK_DIRS=/x" "${old}_LOCK_MET
 $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 4; $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 1
 ! kill -0 $lp 2>/dev/null; ok "legacy lockf holder with a child killed" $?
 kill -0 $wl 2>/dev/null || true; kill $wl 2>/dev/null
+fi
 # 11 status: a FREE lock with a dead holder's text is STALE (not held); --clean empties it; a HELD lock is never touched
-echo "99999 2026-12-13T05:48:41 old" > $T/s.lock; /usr/bin/lockf -k $T/h.lock sleep 4 & hp=$!; sleep 0.5
+echo "99999 2026-12-13T05:48:41 old" > $T/s.lock; rm -f $T/h.up
+python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w"); time.sleep(600)' $T/h.lock $T/h.up & hp=$!
+until [ -e $T/h.up ]; do sleep 0.1; done
 $L status --lock $T/s.lock --lock $T/h.lock > $T/st.out 2>&1
 grep -q 's.lock state=FREE STALE .*alive=False' $T/st.out; ok "status: free lock with dead pid text = STALE" $?
 grep -q 'h.lock state=HELD' $T/st.out; ok "status: held lock = HELD" $?

@@ -1380,7 +1380,7 @@ subprocess.run(sys.argv[1:], stdout=w, stderr=w)' "$B/runkit-heavy" -- touch "$T
   eq "relaunch: env vars and cwd survive (even called without them, from another dir)" "$(cat "$T/relaunch.out")" "$(cat "$T/relaunch.first")"
   grep -q 'v a l ue|2|' "$T/relaunch.out"; ok "relaunch: the value with spaces is intact" $?
   eq "relaunch: records where it came from" "$(jf "$JN" relaunch_of)" "$JR"
-  eq "relaunch: the env file is private (0600)" "$(stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$JR.env.json" 2>/dev/null || stat -c %a "$MPK_RUNKIT_HOME/jobs/$JR.env.json")" 600
+  eq "relaunch: the env file is private (0600)" "$(stat -c %a "$MPK_RUNKIT_HOME/jobs/$JR.env.json" 2>/dev/null || stat -f %Lp "$MPK_RUNKIT_HOME/jobs/$JR.env.json")" 600
   out=$("$R" start -- sleep 20); JS=$(jid "$out")
   "$R" jobs relaunch "$JS" >/dev/null 2>&1; eq "relaunch: a running job is refused (3)" $? 3
   killjob "$JS"; "$R" jobs --ack-lost >/dev/null

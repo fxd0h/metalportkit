@@ -152,6 +152,8 @@ def lib():
 
 def proc_info(pid):
     """The process, or None when it is gone, a zombie or not readable."""
+    if sys.platform != "darwin":
+        return proc_info_linux(pid)
     L = lib()
     bsd = ctypes.create_string_buffer(136)                          # struct proc_bsdinfo
     if L.proc_pidinfo(pid, 3, ctypes.c_uint64(0), bsd, 136) != 136:
@@ -173,7 +175,27 @@ def proc_info(pid):
     return Proc(pid, uid, ppid, path.raw[:max(n, 0)].decode(errors="replace"), cwd, max(wired, resident, footprint), start)
 
 
+def proc_info_linux(pid):
+    import runkit_sched as sched
+    s, u = sched._stat(pid), sched.usage(pid)
+    if not s or not u or s[1] == "Z":
+        return None
+
+    def link(name):
+        try:
+            return os.readlink("/proc/%d/%s" % (pid, name)).replace(" (deleted)", "")
+        except OSError:
+            return ""                       # of another user
+    try:
+        uid = os.stat("/proc/%d" % pid).st_uid
+    except OSError:
+        return None
+    return Proc(pid, uid, int(s[2]), link("exe"), link("cwd"), u["mem"], u["start"])
+
+
 def processes():
+    if sys.platform != "darwin":
+        return [p for p in (proc_info(int(d)) for d in os.listdir("/proc") if d.isdigit() and d != "1") if p]
     L = lib()
     pids = (ctypes.c_int * 16384)()
     n = L.proc_listallpids(pids, ctypes.sizeof(pids))
