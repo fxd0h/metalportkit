@@ -27,4 +27,12 @@ chk "final target PNG" 'file "$out/run/targets/final.png" | grep -q "PNG image d
 "$bin" profile "$out/run/frame.gputrace" --out "$out/run/profile" > "$out/profile.txt" 2>&1; rc=$?
 chk "runkit-gpucap profile exit 0 (rc=$rc; needs M3 or newer)" '[ $rc = 0 ]'
 chk "shaders.tsv names the compute function" 'cut -f2 "$out/run/profile/shaders.tsv" | grep -q "fill"'
+# a capture that is not whole: the replay itself draws it without a word
+tex=$(cd "$out/run/frame.gputrace" && ls -S | grep -E '^MTL(Texture|Buffer)' | head -1)
+for how in half gone; do
+  rm -rf "$out/cut.gputrace"; cp -R "$out/run/frame.gputrace" "$out/cut.gputrace"; cp "$out/run/frame.gputrace.capture.json" "$out/cut.gputrace.capture.json"
+  "$bin" inspect "$out/cut.gputrace" --out "$out/cut" > /dev/null 2>&1; chk "$how: the copy is taken while it is whole" "[ $? = 0 ]"
+  if [ $how = half ]; then truncate -s $(($(stat -f %z "$out/cut.gputrace/$tex") / 2)) "$out/cut.gputrace/$tex"; else rm -f "$out/cut.gputrace/$tex"; fi
+  "$bin" inspect "$out/cut.gputrace" --out "$out/cut" > "$out/cut.txt" 2>&1; chk "$how: a capture with $tex cut is refused" "[ $? = 78 ]"
+done
 [ $fail = 0 ] && echo "PASS runkit-gpucap" || { echo "FAIL runkit-gpucap (see $out/run.txt)"; exit 1; }

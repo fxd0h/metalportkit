@@ -17,12 +17,14 @@
       --base NAME    the group the others are compared with (default: the first)
 A log that holds `disturbs=WHAT` (a timer or probe that changes the order or the cost of what it measures, for example disturbs=order,cost:4%) is
 compared only with logs that say the same, and never with a plain run: refused, exit 78. --disturbed-ok REASON shows the medians, not the comparison.
-One log is one unit: its median. A group shows the median of its logs and their lowest and highest. Two groups are compared from two logs a
-side on: beyond = every log of one side is above every log of the other; this says that they are apart, not that it is proven
-(with n logs a side the chance of that by luck is printed). A judged A/B is `runkit-experiment`.
+One log is one unit: its median. A group shows the median of its logs and their lowest and highest. Two groups are compared by the rule
+of `runkit-experiment`: "told from noise" or "CANNOT TELL", with the least difference that so many logs can tell. Two logs a side
+tell nothing, one a side has figures only. Told from noise is not caused by the change: a judged A/B is `runkit-experiment`.
 Exit: 0 answered | 78 refused | 2 usage | 3 nothing to answer from (no log, no sample, a field in none)."""
-import glob, json, math, os, re, sys
+import glob, json, os, re, sys
 
+import runkit_decide as D
+import runkit_disturb as DI
 import runkit_experiment as E
 from runkit_decide import median
 
@@ -128,16 +130,6 @@ def samples(lines, names, rxs):
     return out
 
 
-def disturbs(log):
-    """What the log says that its own measuring changed, as a set of words ("" = it says nothing)."""
-    out = set()
-    with open(log, errors="replace") as f:
-        for l in f:
-            for m in re.findall(r"\bdisturbs=([\w:.,%+-]+)", l) if "disturbs=" in l else ():
-                out |= {x.split(":")[0] for x in m.split(",") if x and x not in ("none", "nothing")}
-    return ",".join(sorted(out))
-
-
 def read(log, o, names, ad):
     """(rows of numbers, text why there are none)"""
     with open(log, errors="replace") as f:
@@ -223,7 +215,7 @@ def answer(o, paths):
         if why:
             left.append({"log": name, "group": arm, "why": why})
             continue
-        r = {"log": name, "group": arm, "samples": len(rows), "disturbs": disturbs(log), "median": {}, "low": {}, "high": {}}
+        r = {"log": name, "group": arm, "samples": len(rows), "disturbs": DI.key(DI.of(log)), "median": {}, "low": {}, "high": {}}
         for f, spec in fields:
             v = [x for x in (value(row, spec) for row in rows) if x is not None]
             if v:
@@ -259,11 +251,9 @@ def answer(o, paths):
             if not b or not c:
                 continue
             p = {"field": f, "base": base, "group": g["group"], "delta": c["median"] - b["median"], "delta_pct": 100.0 * (c["median"] - b["median"]) / b["median"] if b["median"] else None}
-            if min(b["logs"], c["logs"]) < 2:
-                p["apart"] = "not known: one log on a side shows no spread"
-            else:
-                p["apart"] = "beyond" if c["low"] > b["high"] or c["high"] < b["low"] else "inside the spread"
-                p["by_luck"] = 2.0 / math.comb(b["logs"] + c["logs"], b["logs"])
+            d = D.decide(*([r["median"][f] for r in logs if r["group"] == x and f in r["median"]] for x in (base, g["group"])), min_n=1)
+            p.update({k: d[k] for k in ("sees", "sees_pct", "finds_pct", "more", "risk")}, told=d["decision"] in ("FASTER", "SLOWER"))
+            p["apart"] = "told from noise" + D.measured(d) if p["told"] else "no verdict: one log on a side shows no noise" if d["decision"] == "VOID" else D.say(dict(d, decision="CANNOT TELL"))
             pairs.append(p)
     return {"format": "runkit.compare-fields", "version": 1, "refused": refused, "groups": groups if not refused or o.get("disturbed-ok") else [], "compared": pairs, "logs": logs, "left_out": left}
 
@@ -294,8 +284,7 @@ def main(a):
         for f, v in g["fields"].items():
             print("%-16s %-20s %10.4g   lowest %.4g highest %.4g   (logs %d, samples %d)" % (g["group"], f, v["median"], v["low"], v["high"], v["logs"], g["samples"]))
     for p in r["compared"]:
-        print("%s against %s, %s: %+.4g%s, %s%s" % (p["group"], p["base"], p["field"], p["delta"], " (%+.1f %%)" % p["delta_pct"] if p["delta_pct"] is not None else "", p["apart"],
-                                                 "; by luck %.2g" % p["by_luck"] if "by_luck" in p else ""))
+        print("%s against %s, %s: %+.4g%s, %s" % (p["group"], p["base"], p["field"], p["delta"], " (%+.1f %%)" % p["delta_pct"] if p["delta_pct"] is not None else "", p["apart"]))
     for x in r["left_out"]:
         print("LEFT OUT %s: %s" % (x["log"], x["why"]))
     if not r["groups"]:

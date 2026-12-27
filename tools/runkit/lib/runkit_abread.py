@@ -13,8 +13,11 @@ A log line is a sample at its timestamp covering the window of the `--window` se
 summary line). A sample is dropped when its window contains a flip or starts less than settle seconds (default 2) after one,
 or when it comes before the first flip. Output: per segment (between flips) and per arm: n, mean, median of each metric;
 then ABBA pairing: segments of arm A/B in order, deltas (B-A) of adjacent segments and the ABBA estimate
-((B1-A1) + (B2-A2))/2 over each A B B A quartet. Exit 0, 3 when nothing was usable."""
+((B1-A1) + (B2-A2))/2 over each A B B A quartet. The last line says whether the segments of the two arms are told from noise, and the
+least difference that so many segments can tell. Exit 0, 3 when nothing was usable."""
 import os, re, sys, statistics as st, datetime
+
+import runkit_decide as D
 
 DEF_RE = r"fps=([\d.]+).*?frame_ms=([\d.]+).*?gpu_ms=([\d.]+)"
 DEF_NAMES = "fps,frame_ms,gpu_ms"
@@ -147,6 +150,10 @@ def report(flips, samples, nm, key, settle, window):
             ab["arms"][0], ab["arms"][1], nm[0], len(ab["adjacent"]),
             "%+.3f" % st.median(ab["adjacent"]) if ab["adjacent"] else "n/a",
             len(ab["quartets"]), "%+.3f" % st.median(ab["quartets"]) if ab["quartets"] else "n/a"))
+        side = lambda a: [st.median(r[0] for r in p) for s, p in zip(segs, per) if p and s[2] == a]
+        d = D.decide(side(ab["arms"][0]), side(ab["arms"][1]), min_n=1)
+        word = {"FASTER": "LOWER", "SLOWER": "HIGHER"}.get(d["decision"], d["decision"])          # fps or ms: this reader does not know which is better
+        out.append("verdict %s against %s on %s: %s%s" % (ab["arms"][1], ab["arms"][0], nm[0], word, D.say(d)[len(d["decision"]):]))
     return out, n_used
 
 
@@ -171,7 +178,12 @@ def selftest():
     A = [l for l in out if l.startswith("A\t")][0]
     B = [l for l in out if l.startswith("B\t")][0]
     assert "\t20.000\t20.000" in A and "\t30.000\t30.000" in B, (A, B)
-    assert "ABBA quartets n=" in out[-1] and "+10.000" in out[-1], out[-1]
+    assert "ABBA quartets n=" in out[-2] and "+10.000" in out[-2], out[-2]
+    assert out[-1].startswith("verdict B against A on fps: HIGHER (sees 0.00 %, measured 50.0 %"), out[-1]
+    out, _ = report(flips[:4], smp[:20], nm, "arm", 2.0, 5.0)
+    assert "CANNOT TELL (measured 50.0 %" in out[-1], out[-1]               # two segments an arm, as far apart as they are
+    out, _ = report(flips[:2], smp[:10], nm, "arm", 2.0, 5.0)
+    assert "VOID" in out[-1] and "no verdict on speed" in out[-1], out[-1]
     # a straddling sample is dropped: window (t0-?): sample at flip+1 covers the flip itself
     smp2 = read_samples("1031.0 fps=99 frame_ms=1 gpu_ms=1", rx, 0)
     seg, per, dr = analyse(flips, smp2, "arm", 2.0, 5.0)

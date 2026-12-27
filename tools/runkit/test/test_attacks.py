@@ -240,7 +240,7 @@ class Jobs(Base):
         self.until("the job is gone at its cap", lambda: not alive(job))
 
     def test_the_memory_floor_holds_after_the_supervisor_was_killed(self):
-        good = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 gpu_limit_mb=16384 gpu_inuse_mb=0"
+        good = "memsize_mb=24576 wired_mb=4000 avail_mb=12000 gpu_limit_mb=16384 gpu_inuse_mb=0 ncpu=15"
         job = self.orphan("--timeout", 60, MPK_RUNKIT_MEM_FAKE_FILE=self.file("mem", good))
         self.file("mem", good.replace("wired_mb=4000", "wired_mb=23900"))
         self.until("the job is gone at the floor", lambda: not alive(job))
@@ -363,6 +363,36 @@ class YieldTo(Base):
         out = j.communicate(timeout=60)[0]
         self.assertEqual(j.returncode, 79, out)
         self.assertIn("VOID", out)
+
+
+class Pressure(unittest.TestCase):
+    """What was recorded on a 24 GB Mac, one row a second: (level, swap, wired, ready, avail in MB)."""
+    CALM = [(1, 2983, 3002, 9443, 11931), (1, 2983, 3006, 3065, 10090), (1, 2983, 3007, 1782, 10082), (1, 2983, 3006, 1269, 9715)] + [(1, 2983, 3016, 1433, 9245)] * 8
+    DIRTY = [(1, 2983, 3022, 5282, 9216), (1, 2983, 3022, 2259, 6947), (1, 2983, 3023, 1326, 9728), (2, 2983, 3023, 1248, 4720), (4, 4255, 3031, 1246, 3531)]
+
+    def ends(self, rows, **st):
+        import runkit_mem as mem
+        at = {"i": 0}
+        d = mem.Danger(dict(mem.settings(), rt_avail_mb=256, **st), lambda: dict(pressure=rows[at["i"]][0], swap=rows[at["i"]][1] << 20), lambda: float(at["i"]))
+        for at["i"], r in enumerate(rows):
+            why = d.why(dict(memsize=24576 << 20, wired=r[2] << 20, ready=r[3] << 20, avail=r[4] << 20))
+            if why:
+                return at["i"], why
+        return None, ""
+
+    def test_a_large_calm_program_lives_and_a_dirty_one_ends(self):
+        self.assertEqual(self.ends(self.CALM), (None, ""))
+        i, why = self.ends(self.DIRTY)
+        self.assertEqual(i, 4)
+        self.assertRegex(why, "^critical memory pressure.*still to be had: 1246 MB available, 3531 MB with .*pressure critical; swap 4255 MB")
+        self.assertIn("unwired headroom", self.ends([(1, 0, 23000, 900, 1000)])[1])
+
+    def test_warning_alone_ends_nothing_and_growing_swap_does(self):
+        full = lambda level, step: [(level, 3000 + step * i, 3000, 1300, 5000) for i in range(30)]
+        self.assertEqual(self.ends(full(2, 0)), (None, ""), "an hour at warning is no danger while swap stands still")
+        self.assertIn("swap grows by 100 MB/s", self.ends(full(2, 100))[1])
+        self.assertEqual(self.ends(full(1, 100)), (None, ""))
+        self.assertIn("swap grows by 800 MB/s", self.ends(full(1, 800))[1])
 
 
 @unittest.skipUnless(MAC and os.environ.get("MPK_TEST_REAL_MEMORY") == "1", "takes up to 3 GB for real: MPK_TEST_REAL_MEMORY=1")

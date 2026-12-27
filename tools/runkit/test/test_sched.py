@@ -4,11 +4,12 @@
   test_sched.py plan        the decision, with a simulated clock and machine (jobs ramp up over minutes in milliseconds)
   test_sched.py live PART   real processes and the real lock, fake memory figures (PART: race dead foreign misc guard idle)
 Every scenario runs twice: on the code (must pass) and on a copy with a seeded fault (must fail). Prints `ok`/`FAIL` lines."""
-import json, os, re, shutil, signal, subprocess, sys, time
+import json, os, re, shutil, signal, subprocess, sys, threading, time
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(os.environ.get("MPK_RUNKIT_TEST_DIR") or os.path.join(ROOT, "scratch", "sched-%d" % os.getpid()), "sched")
 GB = 1024
+NEVER = 120      # s: only against hanging; when it passes the awaited state never came
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 SRC = open(os.path.join(ROOT, "lib", "runkit_sched.py")).read()
 passed = failed = 0
@@ -421,9 +422,9 @@ class Box(object):
         self.fake = os.path.join(self.dir, "mem.txt")
         self.mem(fake)
         self.rk = os.path.join(rk, "bin", "runkit")
-        e = dict((k, v) for k, v in os.environ.items() if not k.startswith(("MPK_", "RUNKIT_")))
+        e = dict((k, v) for k, v in os.environ.items() if k == "MPK_TEST_SLOW_S" or not k.startswith(("MPK_", "RUNKIT_")))
         self.env = dict(e, MPK_HOME=os.path.join(self.dir, "mpk"), MPK_RUNKIT_HOME=os.path.join(self.dir, "home"), MPK_RUNKIT_MEM_FAKE_FILE=self.fake,
-                        MPK_RUNKIT_HEAVY_GRACE="1", MPK_RUNKIT_JOBS_HEARTBEAT="1", MPK_RUNKIT_SCHED_POLL="0.3", MPK_RUNKIT_HEAVY_POLL="1",
+                        MPK_RUNKIT_HEAVY_GRACE="1", MPK_RUNKIT_LOOKS="1", MPK_RUNKIT_JOBS_HEARTBEAT="1", MPK_RUNKIT_SCHED_POLL="0.3", MPK_RUNKIT_HEAVY_POLL="1",
                         MPK_RUNKIT_CONFIG=os.path.join(self.dir, "none.toml"))
         open(self.env["MPK_RUNKIT_CONFIG"], "w").close()
         self.env.update(env)
@@ -454,7 +455,27 @@ class Box(object):
     def state(self, jid):
         return self.rec(jid)["state"]
 
-    def until(self, f, limit=12.0):
+    def looks(self, jid):
+        try:
+            return os.path.getsize(os.path.join(self.env["MPK_RUNKIT_HOME"], "jobs", jid + ".looks"))
+        except OSError:
+            return 0
+
+    def looked(self, *jids):
+        """Wait until every one of these jobs has looked again, twice (the first look may have begun before): after that,
+        "still queued" and "still running" are what the program decided knowing what the test did last."""
+        marks = [self.looks(j) for j in jids]
+        return self.until(lambda: all(self.looks(j) >= m + 2 or self.state(j) == "finished" for j, m in zip(jids, marks)))
+
+    def held(self, name):
+        """A command that runs until release(name): no job ends while the test still asks about it."""
+        return ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.1; done', os.path.join(self.dir, name + ".go")]
+
+    def release(self, name):
+        open(os.path.join(self.dir, name + ".go"), "w").close()
+
+    def until(self, f, limit=NEVER):
+        """The state f() must come. The limit is only against hanging: when it passes, the state never came."""
         end = time.time() + limit
         while time.time() < end:
             if f():
@@ -498,9 +519,9 @@ def race(box):
     """20 supervisors ask at the same moment; 2000 MB each (2328 with the margin): 5 fit in the
     13312 MB of available memory above the floor."""
     b = box()
-    ps = [subprocess.Popen([b.rk, "run"] + list(GPU5) + ["--", "sleep", "60"], env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(20)]
+    ps = [subprocess.Popen([b.rk, "run"] + list(GPU5) + ["--", "sleep", "3600"], env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(20)]
     b.until(lambda: len(b.recs()) == 20 and sum(r["state"] == "running" for r in b.recs()) >= 5)
-    time.sleep(2.5)
+    b.looked(*[r["id"] for r in b.recs() if r["state"] == "queued"])
     n = sum(r["state"] == "running" for r in b.recs())
     b.close()
     for p in ps:
@@ -511,41 +532,43 @@ def race(box):
 def dead(box):
     """Supervisor killed: the job still runs and keeps its share. Job gone too: the share is free."""
     b = box()
-    a = b.start("--class", "gpu", "--kind", "one", "--need-mb", "9000", "--", "sleep", "60")
-    c = b.start("--class", "gpu", "--kind", "two", "--need-mb", "9000", "--", "sleep", "60")
+    a = b.start("--class", "gpu", "--kind", "one", "--need-mb", "9000", "--", "sleep", "3600")
+    c = b.start("--class", "gpu", "--kind", "two", "--need-mb", "9000", "--", "sleep", "3600")
     first = b.state(a) == "running" and b.state(c) == "queued"
     ra = b.rec(a)
     os.kill(ra["waiter"], signal.SIGKILL)
-    time.sleep(1.5)
+    b.looked(c)
     kept = b.state(c) == "queued"
     os.killpg(ra["pgid"], signal.SIGKILL)
-    freed = b.until(lambda: b.state(c) == "running", 5)
+    freed = b.until(lambda: b.state(c) == "running")
     return first and kept and freed, (first, kept, freed)
 
 
 def foreign(box):
     b = box()
-    a = b.start(*(GPU5 + ("--", "sleep", "60")))
+    a = b.start(*(GPU5 + ("--", "sleep", "3600")))
     b.mem("memsize_mb=24576,wired_mb=19500,avail_mb=3000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=21500,ncpu=15")
-    c = b.start(*(GPU5 + ("--", "sleep", "60")))
-    time.sleep(1)
+    c = b.start(*(GPU5 + ("--", "sleep", "3600")))
+    b.looked(c)
     waits = b.state(c) == "queued" and "other job running" in b.rec(c)["waiting"] and b.state(a) == "running"
     b.mem("memsize_mb=24576,wired_mb=3072,avail_mb=15360,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
-    return waits and b.until(lambda: b.state(c) == "running", 5), (waits, b.rec(c)["waiting"])
+    return waits and b.until(lambda: b.state(c) == "running"), (waits, b.rec(c)["waiting"])
 
 
 def shown(box):
     """timing alone; `runkit jobs` names the blocker and since when; old and new classes respect each other."""
     b = box()
-    a = b.start("--class", "gpu", "--kind", "corr", "--need-mb", "500", "--", "sleep", "4")
-    t = b.start("--class", "timing", "--drain-max", "0", "--kind", "bench", "--need-mb", "500", "--", "sleep", "3")
-    c = b.start("--class", "cpu", "--kind", "lint", "--need-mb", "500", "--cores", "1", "--", "sleep", "1")
-    s = b.start("--class", "check", "--slots", "2", "--", "sleep", "1")
+    a = b.start("--class", "gpu", "--kind", "corr", "--need-mb", "500", "--", *b.held("a"))
+    t = b.start("--class", "timing", "--drain-max", "0", "--kind", "bench", "--need-mb", "500", "--", *b.held("t"))
+    c = b.start("--class", "cpu", "--kind", "lint", "--need-mb", "500", "--cores", "1", "--", "true")
+    s = b.start("--class", "check", "--slots", "2", "--", "true")
     txt = b.text("jobs")
     line = [l for l in txt.splitlines() if l.startswith(c)][0]
     said = t in line and a in line and "since" in line and "no known duration" in line and "reserved mem=678MB" in txt and "ROOM " in txt
-    alone = b.until(lambda: b.state(t) == "running", 10) and not time.sleep(1.2) and b.state(c) == "queued" and b.state(s) == "queued"
-    end = b.until(lambda: all(b.state(x) == "finished" for x in (a, t, c, s)), 15)
+    b.release("a")
+    alone = b.until(lambda: b.state(t) == "running") and b.looked(c, s) and b.state(c) == "queued" and b.state(s) == "queued"
+    b.release("t")
+    end = b.until(lambda: all(b.state(x) == "finished" for x in (a, t, c, s)))
     prof = b.text("jobs", "--profiles")
     return said and alone and end and "PROFILE bench" in prof, (said, alone, end, line, prof)
 
@@ -554,7 +577,7 @@ def easy(box):
     """The plain command: no class, slots or number. One answer line, the same in --json, and every refusal has its fix."""
     b = box()
     run = lambda *a: subprocess.run([b.rk, "start"] + list(a), env=b.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-    one = run("--", "sleep", "60").stdout
+    one = run("--", "sleep", "3600").stdout
     two = json.loads(run("--json", "--", "perl", "-e", "sleep 61").stdout)
     first = two["waiting_for"] and one.startswith("STARTED ")
     same = two["answer"].startswith("WAITING " + two["id"]) and two["waiting_for"][0] in two["answer"] and "expected start unknown" in two["answer"]
@@ -572,16 +595,16 @@ def nested(box):
     """A job that calls runkit again does not wait for itself."""
     b = box()
     a = b.start("--class", "timing", "--kind", "outer", "--", b.rk, "run", "--class", "gpu", "--kind", "inner", "--", "true")
-    return b.until(lambda: b.state(a) == "finished", 6) and b.rec(a)["outcome"] == "ok", b.recs()
+    return b.until(lambda: b.state(a) == "finished") and b.rec(a)["outcome"] == "ok", b.recs()
 
 
 def exceeds(box):
     """A job above its reservation: said, reservation raised, profile updated while it still runs."""
     b = box()
     b.mem(open(b.fake).read() + ",use_grower=9000")
-    a = b.start("--class", "gpu", "--kind", "grower", "--need-mb", "1000", "--", "sleep", "60")
-    up = b.until(lambda: b.rec(a).get("over"), 5)
-    c = b.start("--class", "gpu", "--kind", "next", "--need-mb", "7000", "--", "sleep", "60")
+    a = b.start("--class", "gpu", "--kind", "grower", "--need-mb", "1000", "--", "sleep", "3600")
+    up = b.until(lambda: b.rec(a).get("over"))
+    c = b.start("--class", "gpu", "--kind", "next", "--need-mb", "7000", "--", "sleep", "3600")
     return bool(up) and "ABOVE ITS RESERVATION" in b.text("jobs") and "peak=9000MB" in b.text("jobs", "--profiles") and \
         b.state(c) == "queued", (up, b.state(c))
 
@@ -589,52 +612,64 @@ def exceeds(box):
 def guard(box):
     """Wired memory runs out under two jobs: one stops with 76, the other goes on."""
     b = box(MPK_RUNKIT_JOBS_GUARD_GAP_S="600")     # a test that stalls must not outlast the pause between two stops
-    a = b.start("--class", "gpu", "--kind", "old", "--need-mb", "2000", "--", "sleep", "60")
-    c = b.start("--class", "gpu", "--kind", "young", "--need-mb", "2000", "--", "sleep", "60")
+    a = b.start("--class", "gpu", "--kind", "old", "--need-mb", "2000", "--", "sleep", "3600")
+    c = b.start("--class", "gpu", "--kind", "young", "--need-mb", "2000", "--", "sleep", "3600")
     b.mem("memsize_mb=24576,wired_mb=23000,avail_mb=300,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
-    hit = b.until(lambda: b.state(c) == "finished", 90)
-    time.sleep(1)           # still low: the other one must give the memory time to come back
+    hit = b.until(lambda: b.state(c) == "finished")
+    b.looked(a)             # still low: the other one must give the memory time to come back
     b.mem("memsize_mb=24576,wired_mb=9000,avail_mb=9000,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15")
-    time.sleep(1)
+    b.looked(a)
     return hit and b.rec(c)["exit"] == 76 and b.rec(c)["outcome"] == "wired-guard" and b.state(a) == "running", (hit, b.state(a), b.rec(c)["exit"])
 
 
 def red_recorded(box):
     """Real jobs: how each ended is in the profile; two red ones make the declared need known, a timed out one does not."""
     b = box(MPK_RUNKIT_SCHED_RED_MIN_S="0")
-    run = lambda kind, *a: b.until(lambda j=b.start(*(("--class", "gpu", "--kind", kind, "--need-mb", "2650") + a)): b.state(j) == "finished", 15)
+    run = lambda kind, *a: b.until(lambda j=b.start(*(("--class", "gpu", "--kind", kind, "--need-mb", "2650") + a)): b.state(j) == "finished")
     for _ in range(2):
         run("redkind", "--", "sh", "-c", "sleep 2; exit 1")
-        run("cutkind", "--timeout", "2", "--", "sleep", "60")
+        run("cutkind", "--timeout", "2", "--", "sleep", "3600")
     ends = sorted((r["kind"], r.get("measured", {}).get("full"), r["exit"]) for r in b.recs())
-    a = b.start("--class", "gpu", "--kind", "redkind", "--need-mb", "2650", "--", "sleep", "60")
-    c = b.start("--class", "gpu", "--kind", "cutkind", "--need-mb", "2650", "--", "sleep", "60")
-    b.until(lambda: b.rec(a).get("reserve") and b.rec(c).get("reserve"), 8)
+    a = b.start("--class", "gpu", "--kind", "redkind", "--need-mb", "2650", "--", "sleep", "3600")
+    c = b.start("--class", "gpu", "--kind", "cutkind", "--need-mb", "2650", "--", "sleep", "3600")
+    b.until(lambda: b.rec(a).get("reserve") and b.rec(c).get("reserve"))
     got = [(b.rec(j).get("reserve") or {}).get("basis") for j in (a, c)]
     return got == ["declared, 2 red runs measured", "declared"] and "declared, 2 red runs measured" in b.text("jobs"), (got, ends)
 
 
 def idle(box):
-    """No CPU, but the GPU works for it, or it runs one child after another: not idle. A loop that only sleeps: idle."""
+    """No CPU, but the GPU works for it, or it runs one child after another: not idle. A loop that only sleeps: idle.
+    No job ends by itself and nothing is judged by how long it took: the test waits until the hung one is judged."""
     b = box(MPK_RUNKIT_JOBS_IDLE_POLL="0.5")
     g = os.path.join(b.dir, "gpu.txt")
     open(g, "w").close()
     b.env["MPK_RUNKIT_GPU_TIMES_FAKE"] = g
     opt = ("--class", "gpu", "--need-mb", "100", "--idle-min", "0.2", "--kill-idle")
-    a = b.start(*(opt + ("--kind", "gpuwork", "--", "sleep", "60")))
-    c = b.start(*(opt + ("--kind", "children", "--", "bash", "-c", "while :; do perl -e 'select(undef,undef,undef,0.9)'; done")))
-    d = b.start(*(opt + ("--kind", "hung", "--", "bash", "-c", "while :; do sleep 1; done")))
-    pid, end, ns, after = b.rec(a)["pid"], time.time() + 150, 0, None
-    while time.time() < (after or end):          # until the hung one is judged, and a few polls more for the other two
-        if not after and b.state(d) == "finished":
-            after = time.time() + 4
-        ns += int(2e8)
-        with open(g + ".new", "w") as f:
-            f.write("%d %d\n" % (pid, ns))
-        os.replace(g + ".new", g)
-        time.sleep(0.2)
-    s = [b.state(x) for x in (a, c, d)]
-    return s == ["running", "running", "finished"] and b.rec(d)["outcome"] == "idle-killed", s
+    a = b.start(*(opt + ("--kind", "gpuwork", "--", "sleep", "3600")))
+    pid, done = b.rec(a)["pid"], threading.Event()
+
+    def gpu_works():            # from the start of `a` on: the starts of the other two can take long on a slow machine
+        ns = 0
+        while not done.is_set():
+            ns += int(2e8)
+            with open(g + ".new", "w") as f:
+                f.write("%d %d\n" % (pid, ns))
+            os.replace(g + ".new", g)
+            done.wait(0.2)
+
+    w = threading.Thread(target=gpu_works)
+    w.start()
+    try:
+        c = b.start(*(opt + ("--kind", "children", "--", "bash", "-c", "while :; do perl -e 'select(undef,undef,undef,0.9)'; done")))
+        d = b.start(*(opt + ("--kind", "hung", "--", "bash", "-c", "while :; do sleep 1; done")))
+        judged = b.until(lambda: b.state(d) == "finished")
+        b.looked(a, c)          # the other two, started before it, are looked at again
+        s = [b.state(x) for x in (a, c, d)]
+    finally:
+        done.set()
+        w.join()
+    note = (s, [b.rec(x).get("outcome") for x in (a, c, d)], "" if judged else "the judgment of the hung job never came")
+    return s == ["running", "running", "finished"] and b.rec(d)["outcome"] == "idle-killed", note
 
 
 def lock_idle(box):

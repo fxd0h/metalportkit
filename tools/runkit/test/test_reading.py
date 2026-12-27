@@ -17,7 +17,8 @@ def write(text, *p):
 
 
 def go(tool, *a):
-    r = subprocess.run([sys.executable, os.path.join(BIN, tool)] + [str(x) for x in a], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+    by = [] if tool == "runkit-passtimes" else [sys.executable]         # a shell script
+    r = subprocess.run(by + [os.path.join(BIN, tool)] + [str(x) for x in a], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
     return r, json.loads(r.stdout) if r.stdout.startswith("{") else None
 
 
@@ -38,11 +39,14 @@ class Fields(unittest.TestCase):
     def test_two_groups_that_are_apart_and_two_that_are_not(self):
         r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", *self.world("apart"))
         self.assertEqual([(g["group"], g["logs"], round(g["fields"]["frame_ms"]["median"], 2)) for g in j["groups"]], [("a", 3, 20.6), ("b", 3, 16.6)])
-        self.assertEqual((j["compared"][0]["apart"], round(j["compared"][0]["by_luck"], 3)), ("beyond", 0.1))
+        self.assertTrue(j["compared"][0]["told"])
+        self.assertRegex(j["compared"][0]["apart"], r"told from noise \(sees 5\.\d+ %, measured 19\.\d %\)")
         r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", *self.world("mixed", b=(16, 20.7, 16.5)))
-        self.assertEqual(j["compared"][0]["apart"], "inside the spread")
+        self.assertRegex(j["compared"][0]["apart"], r"CANNOT TELL \(sees .* more pairs? would see it")
+        r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", *self.world("two", a=(20, 20.1), b=(16, 16.1)))
+        self.assertIn("CANNOT TELL", j["compared"][0]["apart"], "two a side, wholly apart: one series of three does that by luck")
         r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", *self.world("one", a=(20,), b=(16,)))
-        self.assertIn("not known", j["compared"][0]["apart"])
+        self.assertIn("no verdict", j["compared"][0]["apart"])
 
     def test_products_carried_values_and_named_groups(self):
         p = write(log(20, clock=1500), "carry", "x.log")
@@ -83,6 +87,41 @@ class Fields(unittest.TestCase):
         self.assertIn("cost,order", j["refused"])
         r, j = go("runkit-compare", "fields", "--json", "--field", "frame_ms", "--group", r"/(\w)-\d/", timer, timer2)
         self.assertEqual((r.returncode, len(j["compared"])), (0, 1), "made in the same way")
+
+    def test_a_timer_that_changes_the_order_gives_no_ranking(self):
+        """Seen: a frame was ranked by a timer that let its passes run one by one, and four people followed the chains it showed."""
+        rows = ("timer: sampled frames 10\npipeline made handle=0x7f01 shaders=[vertex 01ab, fragment 02cd]\n"
+                "pass row 1920x1080 color vertex 0.1000 fragment 2.0000 ms 2.1000 passes 10 list 0x7f01:44+0\n")
+        plain, silent, order = (write(x + rows, "timer", n) for n, x in (("plain", "timer on disturbs=none\n"), ("silent", ""), ("order", "timer on disturbs=order,cost:4%\n")))
+        self.assertEqual(go("runkit-passtimes", plain)[0].returncode, 0)
+        r = go("runkit-passtimes", silent)[0]
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("does not say whether its timer changes", r.stderr)
+        for a in ([order], ["table", order]):
+            r = go("runkit-passtimes", *a)[0]
+            self.assertEqual((r.returncode, r.stdout), (4, ""), a)
+            self.assertIn("its timer changed cost (4%), order", r.stderr)
+        self.assertEqual(go("runkit-passtimes", order, "--disturbed-ok", "only the sizes are read")[0].returncode, 0)
+        r = go("runkit-passtimes", "compare", "--a", plain, "--b", order, "--no-account", "a", "--no-account", "b")[0]
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("not alike: A: nothing; B: cost (4%), order", r.stderr)
+
+    def test_the_speed_gate_refuses_unlike_timers(self):
+        ref, cand = ([write(h + "a\t%g\nb\t%g\n" % (5 + i / 100, 3 + i / 100), "gate", "%s%d.tsv" % (n, i)) for i in range(3)] for n, h in (("r", ""), ("c", "# disturbs=order\n")))
+        self.assertEqual(go("runkit-speed-gate", "compare", "--ref", *ref, "--cand", *ref)[0].returncode, 0)
+        r = go("runkit-speed-gate", "compare", "--ref", *ref, "--cand", *cand)[0]
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+
+    def test_a_capture_that_is_not_whole_is_refused(self):
+        t = os.path.dirname(write("index", "cap", "x.gputrace", "index"))
+        write("p" * 1000, "cap", "x.gputrace", "MTLTexture-1")
+        write(json.dumps({"files": {"index": 5, "MTLTexture-1": 1000}}), "cap", "x.gputrace.capture.json")
+        for what, how in (("500 bytes of 1000", lambda p: os.truncate(p, 500)), ("MTLTexture-1: gone", os.remove)):
+            how(os.path.join(t, "MTLTexture-1"))
+            for cmd in ("inspect", "profile"):
+                r = go("runkit-gpucap", cmd, t, "--out", os.path.join(TEST, "cap", "out"))[0]
+                self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+                self.assertIn(what, r.stdout + r.stderr)
 
     def test_wrong_use(self):
         p = write(log(20), "use", "x.log")

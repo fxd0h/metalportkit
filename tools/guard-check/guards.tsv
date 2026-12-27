@@ -1,10 +1,11 @@
-# mpk.guards 1 owed 8
+# mpk.guards 1 owed 7
 guard	promise	kind	proof	note
 runkit-guard.time	A command that runs too long is ended, with everything below it	live	tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_in_a_session_of_its_own + tools/runkit/test/test_attacks.py::test_time_limit_holds_when_the_clock_goes_back	a daemon that left the tree before the limit is not found
 runkit-guard.idle	A command that hangs is ended	live	tools/runkit/test/selftest.sh::guard aborts an idle job with 97	by default the GPU's use by other programs counts as activity (--gpu-busy 0 turns that off)
 runkit-guard.end	A command never outlives its guard	live	tools/runkit/test/test_attacks.py::test_a_killed_guard_leaves_no_command_unwatched + tools/runkit/test/test_attacks.py::test_a_terminated_guard_ends_its_command + tools/runkit/test/test_attacks.py::test_a_leash_whose_shell_is_dead + tools/runkit/test/test_attacks.py::test_a_signal_that_comes_with_the_start	guard and leash both killed with SIGKILL: nobody is left
 runkit-guard.free	A command is ended when free memory or swap passes its limit	live	tools/runkit/test/test_attacks.py::test_a_memory_limit_that_cannot_be_read_is_refused + tools/runkit/test/test_attacks.py::test_swap_told_in_another_unit + tools/runkit/test/selftest.sh::guard aborts when free memory stays below the limit	the readers are real programs with planted answers; full memory by hand: runkit-guard.wired
 runkit-guard.wired	A command is ended before memory that cannot be paged out, or dirty memory, brings the machine down	real	2026-12-26 24-GB-Mac 22 GB of dirty memory: stopped at 12.75 GB held (76); a reader of 23.6 GB of files was not stopped	decision and stop also in CI on made-up figures. Wired memory itself was never filled by hand
+runkit.danger	A large calm program lives; critical memory pressure, fast growing swap and too much wired memory end the command	real	2026-12-26 24-GB-Mac runkit-guard, floor 256 MB: 23 GB that compress well lived (a floor of 3072 ended them at 15.5 GB, pressure normal); noise ended at 17.25 GB by critical pressure; wired ended at 18.6 GB with 6 GB kept unwired	in CI on the rows recorded there (test_attacks.py, Pressure). The swap rates were never seen to end anything real
 runkit.memwatch	The biggest process of ours is stopped at the memory floor however it was started, never a foreign one	live	tools/runkit/test/test_memwatch.py::test_stops_ours_biggest_first_and_never_the_foreign_one + tools/runkit/test/test_memwatch.py::test_many_small_ones_are_stopped_as_one_big_one_is + tools/runkit/test/test_memwatch.py::test_it_stops_also_when_nothing_can_be_written + tools/runkit/test/test_memwatch.py::test_a_job_that_ignores_sigterm_is_killed_after_the_grace + tools/runkit/test/test_attacks.py::test_the_watcher_ends_a_process_that_no_job_started	1.5 GB really taken and read, with the floor moved to just under what the machine has; the machine itself was not filled
 runkit-memfit	A job whose memory does not fit is not started	live	tools/runkit/test/selftest.sh::memfit: says REFUSE + tools/runkit/test/test_attacks.py::test_no_start_when_the_memory_is_taken	1.5 GB really wired, with the margin moved to where that counts
 runkit.cap	A job is ended at its time cap, with everything below it, also when its supervisor was killed	live	tools/runkit/test/test_attacks.py::test_cap_ends_a_child_in_a_session_of_its_own_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_cap_holds_when_the_clock_goes_back + tools/runkit/test/test_attacks.py::test_the_cap_holds_after_the_supervisor_was_killed	
@@ -36,7 +37,7 @@ runkit-kernel	No stage of a rewrite opens without the proof of the one before	li
 runkit-switches	Settings that must not go together, or never act, are told	live	tools/runkit/test/selftest.sh::switches: equality conflict found + tools/runkit/test/test_experiment.py::test_old_logs_are_asked_which_switches_never_acted	
 runkit-prs	Only the tested commit is merged, and only when it is green	unit	tools/runkit/test/test_reading.py::test_merge_takes_only_the_tested_commit_when_it_is_green	not tried on purpose: a guard that failed would merge a real request. The service is a script with recorded answers
 runkit-pending	A queued job whose result never came is told	live	tools/runkit/test/selftest.sh::pending check exits 1 when something is LOST	
-runkit-gpucap	A capture that is not whole is refused	unit	tools/runkit/test/selftest.sh::test_gpucap.sh	the debugger is a script with recorded answers; owed: a cut capture of a real program (no GPU in CI)
+runkit-gpucap	A capture that is not whole is refused	real	2026-12-26 24-GB-Mac a real capture: index or metadata cut in half refused by the debugger; a texture gone or cut in half was drawn as if whole, refused (78) since	in CI the list of files is planted (test_reading.py); test_gpucap.sh makes and cuts a real capture where there is a GPU
 runkit-parity	Two runs under unlike settings are told apart	live	tools/runkit/test/test_lessons.py::test_parity	
 runkit-windows	A window that does not cover the run is told	live	tools/runkit/test/test_lessons.py::test_windows	
 runkit-stackcheck	A stack too small for its thread is told	live	tools/runkit/test/test_lessons.py::test_stack	
@@ -50,12 +51,14 @@ runkit-waitfor	A wait ends as failed at a line that says so, and never waits pas
 runkit-loose	Finished work that is in no build is named	live	tools/runkit/test/test_reading.py::test_what_is_in_no_build	
 runkit-hazards	A read before its write landed is reported	unit	tools/runkit/test/test_probejack_hazards.py::test_every_class_positive_and_negative	traces are written by hand; owed: a planted hazard on a real GPU
 runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/selftest.sh::runkit-$t --selftest	owed: a real recording whose clock is missing
-runkit-ab-read	-	-		reads the verdicts of finished series
+runkit-ab-read	A difference between two arms that the segments cannot tell from noise is no verdict	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	
 runkit-cost-drift	-	-		shows how a cost moved over runs
 runkit-critpath	-	-		explains a recorded frame
 runkit-gpubusy	-	-		reads a recording of the GPU
 runkit-liftgaps	-	-		lists gaps of a translation
 runkit-machine	-	-		records the machine, judges nothing
+runkit.disturbs	A recording whose timer changed the order or the cost of the work is not ranked, and not compared with one of play	live	tools/runkit/test/test_reading.py::test_a_timer_that_changes_the_order_gives_no_ranking + tools/runkit/test/test_reading.py::test_the_speed_gate_refuses_unlike_timers + tools/runkit/test/test_reading.py::test_a_measuring_that_disturbs_is_not_compared_with_a_plain_run + tools/runkit/test/test_experiment.py::test_a_timer_in_one_arm_only_is_no_comparison	the timer must say it (disturbs=... in its log); one that says nothing is taken, and told
+runkit-experiment:decision	Equal programs are called faster or slower in at most 5 % of the series, and a difference that the series cannot see is no verdict	live	tools/runkit/test/test_decide.py::test_equal_programs_are_told_apart_no_more_often_than_the_risk + tools/runkit/test/test_decide.py::test_equal_blocks_inside_one_run + tools/runkit/test/test_decide.py::test_a_difference_is_found_at_the_promised_rate + tools/runkit/test/test_experiment.py::test_equal_programs_that_differ_by_luck_are_no_verdict + tools/runkit/test/test_experiment.py::test_one_run_an_arm_has_figures_and_no_verdict	the arms must take turns; noise that follows the arms (one always first) is not seen
 runkit-experiment:alike	A run in another state of the machine does not count	live	tools/runkit/test/test_experiment.py::test_a_run_in_another_state_of_the_machine_does_not_count	
 runkit-experiment:app	No run starts beside a copy that is still running	live	tools/runkit/test/test_experiment.py::test_runner_refuses_beside_a_running_app	
 runkit-experiment:criteria_may	Criteria of one experiment are frozen and stay inside what the adapter allows	live	tools/runkit/test/test_experiment.py::test_frozen_and_judged_again_with_others	
@@ -76,6 +79,7 @@ runkit-experiment:require	A run that lacks a wanted line, or shows a forbidden o
 runkit-experiment:screen	A run with a locked session or a dark screen does not count	unit	tools/runkit/test/test_experiment.py::test_a_change_between_the_looks_is_kept	cannot be made here: locking the session takes the screen from the person who uses it. The state of the screen is planted
 runkit-experiment:stop	A program that does not stop voids its run	live	tools/runkit/test/test_experiment.py::test_stop_command_timeout_voids_the_run_and_the_series_continues	
 runkit-experiment:stop_after_void	Two runs void for one reason end the series	live	tools/runkit/test/test_experiment.py::test_two_runs_void_for_one_reason_end_it	
+runkit-experiment:turns	No series starts or goes on while it is somebody else's turn	live	tools/runkit/test/test_experiment.py::test_the_turn_of_another_owner	the stop in the middle of a series is by the same function, not tried
 runkit-experiment:work	Arms that did different work are not compared	live	tools/runkit/test/test_experiment.py::test_arms_that_did_different_work_are_refused	
 runkit-experiment:inrun	Blocks judged before the change settled are void	live	tools/runkit/test/test_experiment.py::test_a_short_settle_is_refused_and_a_long_one_passes	
 runkit-experiment:machine	A run beside busy programs does not count	live	tools/runkit/test/test_experiment.py::test_a_run_beside_busy_programs_does_not_count	
@@ -98,7 +102,6 @@ runkit-experiment:stop_grace_s	-	-		a setting of the other keys: refuses nothing
 runkit-experiment:stop_cmd_timeout_s	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:stop_escalate_wait_s	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:min_coverage	-	-		a setting of the other keys: refuses nothing by itself
-runkit-experiment:decision	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:control	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:extends	-	-		a setting of the other keys: refuses nothing by itself
 runkit-experiment:app_run_dir_regex	-	-		a setting of the other keys: refuses nothing by itself

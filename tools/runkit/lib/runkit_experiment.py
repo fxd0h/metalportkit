@@ -13,6 +13,7 @@ label only, written as verdict.json. Formats: docs in tools/runkit/README.md ("r
 """
 import calendar
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ import runkit_clock as CK  # noqa: E402
 import runkit_config  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
+import runkit_disturb as DI  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
 import runkit_screen  # noqa: E402
@@ -69,8 +71,9 @@ DEFAULTS = {
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
     "screen": None,                     # "on": a lit, unlocked screen from start to end, else no start and VOID; "any" or left out: it runs and the verdict warns
     "held_back": None,                  # {"gpu_busy_pct" (60), "power_under_pct" (70), "clock_under_pct" (95), "usual": {"system_w","gpu_mhz"}, "min_earlier" (3)}: a run of a busy GPU in the fast mode far under the usual power and clock is VOID; on with `machine`, false = off
+    "turns": None,                      # {"files": GLOB, "mine": NAME}: a file of that kind with another name = somebody else has the machine, no start
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
-    "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
+    "decision": {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
     "control": None,                    # {"argv": [... "{assign}" ...], "ok_regex": "..."}
     "orders": None,                     # {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS] (all), "said": REGEX}: a list of orders given to the ready program; the first one not answered ends the run, VOID
@@ -1622,6 +1625,8 @@ class Engine:
 
     def _require_guard(self, res, tail):
         """The conditions the comparison stands on, read back from what the program says it did, not from what it was given."""
+        if tail is not None:
+            res["disturbs"] = DI.key(DI.said(x[2] for x in tail.lines))
         if not self.a.get("require") or tail is None:
             return
         res["require_missing"] = guard_require(self.a["require"], tail, res.get("world_t"), self.a)
@@ -1793,6 +1798,9 @@ class Engine:
 
     def run(self):
         self.need_proofs()
+        turn = not_my_turn(self.a.get("turns"), os.path.dirname(self.a["_path"]))
+        if turn:
+            raise EngineError("nothing was started: " + turn, 75)
         if self.a.get("screen") == "on":
             now = runkit_screen.read()
             if not runkit_screen.lit(now):
@@ -1846,6 +1854,11 @@ class Engine:
             for arm, mode, cands in todo:
                 if arm["label"] in out:
                     continue
+                turn = not_my_turn(self.a.get("turns"), os.path.dirname(self.a["_path"]))
+                if turn:
+                    ended = "after run %d of %d: %s" % (len(runs), len(todo), turn)
+                    self.log("SERIES ENDED " + ended)
+                    break
                 runs.append(self.run_one(len(runs), arm, mode, cands=cands))
                 ended = self._go_on(runs, out, len(todo))
                 if ended:
@@ -1928,11 +1941,36 @@ def sh(x):
     return "'" + str(x).replace("'", "'\\''") + "'"
 
 
+def not_my_turn(spec, base):
+    """People and agents take turns by files (one each, the owner in its name). -> whose turn it is instead of mine, or ""."""
+    if not spec:
+        return ""
+    if not isinstance(spec, dict) or not isinstance(spec.get("files"), str) or set(spec) - {"files", "mine"}:
+        raise EngineError("adapter turns: wants {\"files\": GLOB, \"mine\": NAME}, got %r" % (spec,))
+    mine = os.environ.get("MPK_RUNKIT_TURN") or spec.get("mine")
+    other = []
+    for p in sorted(glob.glob(os.path.join(base, os.path.expanduser(spec["files"])))):
+        if os.path.basename(p) != mine:
+            other.append("%s (%s)" % (p, last_line(p)))
+    return "it is somebody else's turn: %s; wait until the file is gone, or say which one is yours with turns.mine or MPK_RUNKIT_TURN" % "; ".join(other) if other else ""
+
+
 # ---------------------------------------------------------------------------------------------- the verdict
 def _prov(arm_plan, runs, label, n, cov, unit, source):
     return {"binary_sha": arm_plan["binary_sha"], "env_hash": arm_plan["env_hash"], "label": label, "n": n,
             "coverage_min": cov, "unit": unit, "source": source,
             "runs": [r["idx"] for r in runs]}
+
+
+def drop_disturbed(runs, base):
+    """A run whose own measuring changed the order or the cost of the work (`disturbs=` in its log) is not compared with one measured in another way."""
+    want = next((r["disturbs"] for r in runs if r["arm"] == base and r["verdict"] == "PASS" and "disturbs" in r), None)
+    out = []
+    for r in runs:
+        if want is not None and r["verdict"] == "PASS" and r.get("disturbs", want) != want:
+            r = dict(r, verdict="VOID", reasons=r["reasons"] + ["its measuring changed %s, that of the base %s: not comparable" % (r["disturbs"] or "nothing", want or "nothing")])
+        out.append(r)
+    return out
 
 
 def judge(plan, runs, a):
@@ -1943,6 +1981,9 @@ def judge(plan, runs, a):
     base = plan["arms"][0]
     comps, unknowns, guards = [], [], []
     work = a.get("work")
+    runs = drop_disturbed(runs, base["label"])
+    if any(r.get("disturbs") and r["verdict"] == "PASS" for r in runs):
+        guards.append("WARN the runs were measured in a way that changes %s: the arms compare with each other, no figure here is that of play" % ", ".join(sorted({r["disturbs"] for r in runs if r.get("disturbs")})))
     runs = drop_unlike(runs, a.get("alike"), base["label"], a.get("_expect"))
     for arm in plan["arms"]:
         mine = [r["switches_on"] for r in runs if r["arm"] == arm["label"] and r.get("switches_on")]
@@ -2011,8 +2052,7 @@ def judge(plan, runs, a):
                 comps.append(comp)
                 continue
             lab = labels[0] if labels else None
-            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], resamples=dec["resamples"],
-                         ci=dec["ci"], seed=dec["seed"])
+            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], ci=dec["ci"])
             if lab == "unknown" and d["verdict"] != "VOID":
                 unknowns.append("scene label unknown (fingerprint metrics missing or no label matched); in-run A/B "
                                 "is still same-scene")
@@ -2027,8 +2067,8 @@ def judge(plan, runs, a):
                     comp["beside_base"] = {"n": len(pct), "median_pct": round(D.median(pct), 3), "low_pct": round(pct[0], 3), "high_pct": round(pct[-1], 3)}
             comp["clock"], other_clock = CK.beside(a["metric"], [b for r in good for b in near_base(r.get("blocks", []), c["label"] if many else None)],
                                                    [b for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None and (not many or b["label"] == c["label"])])
-            if other_clock and d["verdict"] != "VOID":
-                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi"):
+            if other_clock and d["decision"] != "VOID":
+                for k in D.FIGURES:
                     comp.pop(k, None)
                 comp.update(decision="VOID", verdict="VOID", why=other_clock)
                 guards.append("refused, two clocks: %s: %s" % (c["label"], other_clock))
@@ -2039,7 +2079,7 @@ def judge(plan, runs, a):
                 wc = [b.get("work") for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None and (not many or b["label"] == c["label"])]
                 comp["work"], refusal = guard_work(c["label"], lab, wb, wc)
                 if refusal:
-                    for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi"):
+                    for k in D.FIGURES:
                         comp.pop(k, None)
                     comp.update(decision="VOID", verdict="VOID", why=refusal)
             comps.append(comp)
@@ -2053,8 +2093,7 @@ def judge(plan, runs, a):
                 continue
             bu = [r["metric"]["value"] for r in br if r["label"] == lab]
             cu = [r["metric"]["value"] for r in cr if r["label"] == lab]
-            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], resamples=dec["resamples"],
-                         ci=dec["ci"], seed=dec["seed"])
+            d = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], ci=dec["ci"])
             src = "median of %s over world+%s..%ss per run" % (field, a["window"]["start_s"], a["window"]["end_s"])
             covb = [r["metric"]["coverage"] for r in br if r["label"] == lab]
             covc = [r["metric"]["coverage"] for r in cr if r["label"] == lab]
@@ -2062,7 +2101,7 @@ def judge(plan, runs, a):
                 "base": _prov(base, [r for r in br if r["label"] == lab], lab, len(bu), min(covb) if covb else None, unit, src),
                 "cand": _prov(c, [r for r in cr if r["label"] == lab], lab, len(cu), min(covc) if covc else None, unit, src)})
             d["clock"], other_clock = CK.beside(a["metric"], [r["metric"] for r in br if r["label"] == lab], [r["metric"] for r in cr if r["label"] == lab])
-            if other_clock and d["verdict"] != "VOID":
+            if other_clock and d["decision"] != "VOID":
                 d.update(decision="VOID", verdict="VOID", why=other_clock, refused="clock")
                 guards.append("refused, two clocks: %s: %s" % (c["label"], other_clock))
             if work and bu and cu:
@@ -2083,6 +2122,8 @@ def judge(plan, runs, a):
             if not br or not cr:
                 why = "no valid runs on %s" % ("both arms" if not br and not cr else ("the base" if not br else "the candidate"))
             comp.update(decision="VOID", verdict="VOID", why=why + dropped, per_label=per, runs_per_label=counts)
+            if len(per) == 1 and per[0].get("delta") is not None:      # the figures are shown, and they are no verdict
+                comp.update({k: per[0].get(k) for k in D.FIGURES + ("n_base", "n_cand", "provenance", "clock")}, why=per[0]["why"] + dropped)
         else:
             words = [d["verdict"] for d in judged]
             decs = sorted({d["decision"] for d in judged})
@@ -2090,11 +2131,14 @@ def judge(plan, runs, a):
                         verdict="VOID" if "VOID" in words or len(decs) > 1 else words[0],
                         per_label=per, runs_per_label=counts, label=",".join(d["label"] for d in judged))
             if len(judged) == 1:
-                for k in ("median_base", "median_cand", "delta", "delta_pct", "ci_lo", "ci_hi", "n_base", "n_cand", "why", "provenance", "clock",
-                          "work"):
+                for k in D.FIGURES + ("risk", "n_base", "n_cand", "why", "provenance", "clock", "work"):
                     if k != "work" or work:
                         comp[k] = judged[0].get(k)
         comps.append(comp)
+    many = sum(x["decision"] in ("FASTER", "SLOWER") or "sees" in x for x in comps)
+    if many > 1:                                       # each comparison takes the risk by itself
+        guards.append("WARN %d candidates, each judged at a risk of %g %%: the chance that at least one equal one is called faster or slower is up to %.0f %%" % (
+            many, 100 * (1 - dec["ci"]), 100 * (1 - dec["ci"] ** many)))
     words = [x["verdict"] for x in comps]
     overall = "VOID" if not words or "VOID" in words else ("FAIL" if "FAIL" in words else "PASS")
     numbers = []
@@ -2114,7 +2158,7 @@ def judge(plan, runs, a):
                            "inrun_refused": plan["inrun_refused"]},
             "arms": plan["arms"], "comparisons": comps, "numbers": numbers, "unknowns": unknowns,
             "runs": [{k: r.get(k) for k in ("idx", "arm", "verdict", "label", "metric", "reasons", "env_hash", "binary_sha",
-                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers", "screen", "settling") if r.get(k))} for r in runs],
+                                            "world_t", "fingerprint", "effects", "exit", "app_run_dir", "blocks", "left", "not_put_back", "picture", "alike", "switches_on") + tuple(k for k in ("warnings", "machine", "power", "same", "compilers", "screen", "settling", "disturbs") if r.get(k))} for r in runs],
             "states": [{"run": r.get("idx"), "arm": r.get("arm"), "state": CK.state(r)} for r in runs],
             "verdict": overall, "n": sum(1 for r in runs if r["verdict"] == "PASS")}
     findings = []

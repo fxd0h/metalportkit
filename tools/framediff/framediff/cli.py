@@ -320,6 +320,10 @@ def cmd_gate(a):
         print("gate: runkit-speed-gate not found. Put it on PATH, set MPK_FRAMEDIFF_RUNKIT_SPEED_GATE or pass --speed-gate.", file=sys.stderr)
         return mpk_exit.ENVIRONMENT
     ref, cand = os.path.join(a.work, "ref"), os.path.join(a.work, "cand")
+    for d in (ref, cand):                       # the tables of an earlier gate in this folder would be judged as repeats of this one
+        for f in os.listdir(d) if os.path.isdir(d) else ():
+            if f.endswith(".tsv"):
+                os.remove(os.path.join(d, f))
     write_times(a.ref, ref)
     write_times(a.cand, cand)
     extra = [x for x in a.extra if x != "--"]

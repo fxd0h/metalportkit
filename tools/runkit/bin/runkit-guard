@@ -136,11 +136,11 @@ def swap_used_mb():
 
 def wired_watch(p, a, out):
     """WIRED guard: every poll_ms, stop the command when wired memory leaves too little unwired (2 samples in a row)."""
-    st = runkit_mem.settings(); bad = 0
+    st = runkit_mem.settings(); bad = 0; danger = runkit_mem.Danger(st)
     while p.poll() is None:
         time.sleep(st["poll_ms"] / 1000.0)
         try:
-            why = runkit_mem.runtime_low(runkit_mem.snapshot(gpu=False), st)
+            why = danger.why(runkit_mem.snapshot(gpu=False))
         except Exception as e:              # a guard that sees nothing guards nothing
             why = "the memory of the machine cannot be read (%s: %s)" % (type(e).__name__, e)
         bad = bad + 1 if why else 0

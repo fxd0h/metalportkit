@@ -6,7 +6,7 @@ started by plain ssh can wire a machine to the point where the kernel watchdog p
 What it does, every memguard poll_ms (250), with the floors of runkit_mem (the same test runkit-guard uses):
   high mark   unwired headroom below max(high_gb, high_pct of RAM): a warning, and `level: high` in the state file
               (runkit's job admission reads it and new jobs wait).
-  floor       runkit_mem.runtime_low() twice in a row: stop the biggest process that is OURS (SIGTERM, SIGKILL after
+  floor       runkit_mem.Danger (floors, critical pressure, growing swap) twice in a row: stop the biggest process that is OURS (SIGTERM, SIGKILL after
               grace_s), then sample again. The time from floor to stop is measured and logged.
 OURS = the same user, and the executable path or the working directory under a prefix of [memwatch] roots. There is no
 default: with no roots it only alerts. No other process is ever signalled, even when it is the cause: it is named in an
@@ -236,6 +236,7 @@ def high(snap, st):
 class Watcher:
     def __init__(self):
         self.st, self.mst = settings(), mem.settings()
+        self.danger = mem.Danger(self.mst)
         self.p = paths()
         self.level, self.bad, self.beat = "ok", 0, 0.0
         self.last_stop, self.last_alert, self.alerted = None, None, float("-inf")
@@ -332,7 +333,7 @@ class Watcher:
 
     def step(self):
         snap = mem.snapshot_fast()
-        why = mem.runtime_low(snap, self.mst)
+        why = self.danger.why(snap)
         if why:
             self.floor_at = self.floor_at or time.monotonic()
             self.bad += 1

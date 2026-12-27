@@ -25,5 +25,5 @@
  "lock": {"path": "~/.metalportkit/runkit/experiment.lock", "wait_s": 7200},
  "quiet": {"window_s": 60, "interval_s": 5, "gpu_max": 2, "cpu_max": 400, "max_wait_s": 900},
  "disk": {"min_free_gb": 50, "max_total_gb": 40, "paths": []},
- "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1}
+ "decision": {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95}
 }

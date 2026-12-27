@@ -4,6 +4,7 @@
   runkit-passtimes LOG [--blocks A:B] [--top N] [--group NAME=REGEX ...] [--json] [--re-frames RE] [--re-row RE]
                        [--re-item RE] [--re-made RE] [--re-name RE]
   runkit-passtimes compare --a LOG [LOG ...] --b LOG [LOG ...] [--blocks A:B] [--rest PCT] [--no-account a|b] [--re[-a|-b] KEY=RE ...]
+                       all three: [--disturbed-ok REASON]
   runkit-passtimes table LOG [--tables DIR] [--names TSV] [--notes TSV] [--blocks A:B] [--rest PCT] [--no-account]
   runkit-passtimes --selftest
 
@@ -50,8 +51,14 @@ Patterns of both, --re KEY=RE for all logs, --re-a and --re-b for one side:
   table    a table was written, group `table` (file name): it stands for the block's comp and sizes rows. Looked for in --tables, else beside the log
 A table's first line is `# account rows_ms= covered_ms= gpu_ms= lost= frames=`; its columns used here: kind (compute, render, other), size, ms,
 count, calls, list (the pipelines). Any more columns are shown by `table`. `-pairs-` and `-chains-` in place of `-times-` name its two neighbours.
+A TIMER THAT CHANGES WHAT IT MEASURES. A timer that splits passes, waits between them or lets them run one by one writes `disturbs=order,cost:4%` into its
+log (runkit_disturb.py). Rows of a run whose order was changed are not ranked, their chains and pairs are not shown, and they are not compared with
+those of a run that says something else: REFUSED, exit 4. --disturbed-ok REASON shows them, with the reason on top. A log that says nothing is
+taken, and the table says that nothing is known.
 Exit 0; 2 usage; 3 when a log has no block with rows or the rows do not parse (nothing is reported then); 4 refused."""
 import argparse, collections, json, os, re, sys
+
+import runkit_disturb as DI
 
 RE_FRAMES = r"sampled frames (?P<frames>\d+)"
 RE_ROW = (r"pass row (?P<size>\d+x\d+).*? vertex (?P<vertex>[\d.]+) fragment (?P<fragment>[\d.]+) ms (?P<ms>[\d.]+) "
@@ -70,6 +77,17 @@ PATTERNS = dict(frames=RE_FRAMES, frame=r"frame summary frame=(?P<frame>\d+)", a
 NEEDS = dict(frame=["frame"], account=["rows", "covered", "total", "lost"], comp=["pipe", "ms", "calls"], made=["pipe", "program"],
              made_c=["pipe", "program"], name=["program", "name"], sizes=["size", "passes", "ms"], table=["table"])
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def undisturbed(log, reason):
+    """The line about what the timer changed. Refuses a log whose order of work is not the program's own."""
+    d = DI.of(log)
+    if d is None:
+        return "%s does not say whether its timer changes the order or the cost of the work (a timer writes disturbs=...)" % os.path.basename(log)
+    if "order" in d and not reason:
+        raise Refused("%s: its timer changed %s: this is no ranking of the plain program, and its chains are not those of the plain program. Take the order from a run "
+                      "without the timer; --disturbed-ok REASON shows the rows all the same" % (os.path.basename(log), DI.text(d)))
+    return "%s: its timer changed %s%s" % (os.path.basename(log), DI.text(d) or "nothing", "; shown because: " + reason if "order" in d else "")
 
 
 class Bad(Exception):
@@ -459,6 +477,7 @@ def main2(cmd, argv):
         a.add_argument("--no-account", action="store_true")
         a.add_argument("--notes")
     a.add_argument("--tables", metavar="DIR")
+    a.add_argument("--disturbed-ok", metavar="REASON")
     a.add_argument("--names", metavar="TSV", help="columns program (or hash) and name")
     a.add_argument("--blocks", default=":", metavar="A:B")
     a.add_argument("--rest", type=float, default=3.0, metavar="PCT")
@@ -481,17 +500,22 @@ def main2(cmd, argv):
     try:
         names = dict((k.lower(), v) for k, v in two_columns(o.names, ("program", "hash"), "name")) if o.names else {}
         if cmd == "compare":
+            why = DI.unlike([DI.of(x) for x in o.a], [DI.of(x) for x in o.b], ("A", "B"))
+            if why and not o.disturbed_ok:
+                raise Refused(why)
+            said0 = [why + "; shown because: " + o.disturbed_ok] if why else ["A and B: the timer changed %s in both" % (DI.text(DI.of(o.a[0])) or "nothing, or does not say")]
             A, na, sa = arm(o.a, patterns(o.re, o.re_a), m.groups(), o.rest, "a" in o.no_account, o.tables)
             B, nb, sb = arm(o.b, patterns(o.re, o.re_b), m.groups(), o.rest, "b" in o.no_account, o.tables)
             for n in (nb, na):
                 names.update(n)
-            rows, said = compare(A, B, names), ["A " + x for x in sa] + ["B " + x for x in sb]
+            rows, said = compare(A, B, names), said0 + ["A " + x for x in sa] + ["B " + x for x in sb]
             print(json.dumps(dict(accounts=said, rows=rows), indent=1) if o.json else show_compare(rows, said, o.top))
         else:
+            said0 = undisturbed(o.log, o.disturbed_ok)
             blocks, n = reports(o.log, patterns(o.re), o.tables)
             blocks = pick([b for b in blocks if b["table"]], m.groups(), o.log)
             names.update(n)
-            said = [account(o.log, blocks, o.rest, o.no_account)]
+            said = [said0, account(o.log, blocks, o.rest, o.no_account)]
             notes = [(rx(k, ()), v) for k, v in two_columns(o.notes, ("pattern",), "note")] if o.notes else []
             if o.json:
                 print(json.dumps(dict(accounts=said, rows=merged(blocks, "rows", ("row", "shape", "mixed", "list")), pairs=merged(blocks, "pairs", ("what", "row", "other")), chains=merged(blocks, "chains", ("chain",))), indent=1))
@@ -633,6 +657,7 @@ def main():
     a.add_argument("--top", type=int, default=40)
     a.add_argument("--group", action="append", default=[], metavar="NAME=REGEX")
     a.add_argument("--json", action="store_true")
+    a.add_argument("--disturbed-ok", metavar="REASON")
     for k, v in (("frames", RE_FRAMES), ("row", RE_ROW), ("item", RE_ITEM), ("made", RE_MADE), ("name", RE_NAME)):
         a.add_argument("--re-" + k, default=v)
     o = a.parse_args()
@@ -648,12 +673,17 @@ def main():
     res = [rx(o.re_frames, ["frames"]), rx(o.re_row, ["size", "vertex", "fragment", "ms", "passes", "list"]), rx(o.re_item, ["pipe", "draws", "records"]),
            rx(o.re_made, ["pipe", "program"]), rx(o.re_name, ["program", "name"])]
     try:
+        about = undisturbed(o.log, o.disturbed_ok)
         with open(o.log, errors="replace") as f:
             blocks, names = read(f, *res)
         t = table(blocks[slice(*(int(x) if x else None for x in m.groups()))], names, groups)
+    except Refused as e:
+        print("runkit-passtimes: REFUSED: %s" % e, file=sys.stderr)
+        return 4
     except (OSError, Bad) as e:
         print("runkit-passtimes: %s: %s" % (os.path.basename(o.log), e), file=sys.stderr)
         return 3
+    print("runkit-passtimes: " + about, file=sys.stderr)
     print(json.dumps(t, indent=1) if o.json else show(t, o.top))
     return 0
 

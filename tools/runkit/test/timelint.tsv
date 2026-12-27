@@ -1,0 +1,99 @@
+# file	line	reason   (see timelint.py; a reason that starts with OPEN is owed)
+tools/labfarm/test/selftest.sh	( $L run a -- sh -c 'echo a1 >> '"$T"'/order; sleep 2; echo a2 >> '"$T"'/order' 2>/dev/null ) & sleep 0.7	OPEN: not yet converted
+tools/labfarm/test/selftest.sh	kill -9 "$(cat "$T/a/.labfarm/locks/slot0/pid")"; sleep 0.3	OPEN: not yet converted
+tools/labfarm/test/selftest.sh	kill -TERM "$(cat "$T/a/.labfarm/locks/slot0/pid")"; sleep 0.5	OPEN: not yet converted
+tools/labfarm/test/selftest.sh	sleep 1.5	OPEN: not yet converted
+tools/labfarm/test/selftest.sh	sleep 1	OPEN: not yet converted
+tools/labfarm/test/selftest.sh	sleep 2; eq "expired claim no longer blocks" "$(rc $L claims take --role r3 --resource a:lock)" 0	OPEN: not yet converted
+tools/runkit/test/selftest.sh	bare "$N" "$B/runkit-heavy" -- bash -c 'touch "$0"; sleep 6' "$N/up" 2>/dev/null & job=$!	OPEN: not yet converted
+tools/runkit/test/selftest.sh	[ $el -lt 15 ]; ok "heavy timeout returns promptly (${el}s)" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 1; kill -0 "$(cat "$T/child.pid")" 2>/dev/null; [ $? -ne 0 ]; ok "heavy timeout killed the grandchild (process group)" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-heavy" -- sleep 4 ) & sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 33 & busy=$!; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	bash -c 'sleep 34; true' pendtest-p3 & sp=$!; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	bash -c 'sleep 35; true' unrelated-p3 other & sp=$!; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 0.5; kill -0 $p_old 2>/dev/null; [ $? -ne 0 ]; ok "stall: job with an old output dir is terminated" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$FG" --grant CACHE --job 'tok-*' --reason "x" --uses 2 --ttl 1 >/dev/null; sleep 2	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-timing" hold --label measured -- sleep 5 ) & holder=$!; sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-timing" hold -- sleep 3 ) & holder=$!; sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 2 & sp=$!	OPEN: not yet converted
+tools/runkit/test/selftest.sh	eq "wait --pid returns 0 when the process ends" $rc 0; [ $el -ge 1 ] && [ $el -le 6 ]; ok "wait --pid actually waited (${el}s)" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 30 & sp=$!	OPEN: not yet converted
+tools/runkit/test/selftest.sh	rm -f "$T/done-flag"; ( sleep 1; touch "$T/done-flag" ) &	OPEN: not yet converted
+tools/runkit/test/selftest.sh	h1=$(jf "$J1" heartbeat); sleep 2.3; h2=$(jf "$J1" heartbeat)	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 2; eq "queued job started once the lock freed" "$(jf "$J2" state)" running	OPEN: not yet converted
+tools/runkit/test/selftest.sh	kill -9 "$(jf "$JB" waiter)"; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	kill -9 "$(jf "$JA" waiter)"; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$B/runkit-heavy" --slots 2 --class check -- bash -c 'touch "'"$T"'/conc/$$"; ls "'"$T"'/conc" | wc -l >> "'"$T"'/conc.log"; sleep 1.5; rm -f "'"$T"'/conc/$$"' 2>/dev/null; }	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-heavy" -- bash -c 'echo x-start >> '"$T"'/ord; sleep 1; echo x-end >> '"$T"'/ord' 2>/dev/null ) &	OPEN: not yet converted
+tools/runkit/test/selftest.sh	echo 100 > "$T/ram"; ( sleep 2; echo 9000 > "$T/ram" ) &	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-heavy" -- sleep 3 2>/dev/null ) & sleep 0.7	OPEN: not yet converted
+tools/runkit/test/selftest.sh	out=$("$R" start --idle-min 0.03 -- sleep 60); JI=$(jid "$out"); sleep 5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	eq "--kill-idle kills an idle job: exit 71" $rc 71; [ $el -lt 20 ]; ok "idle kill came promptly (${el}s)" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 4; kill $wp; wait $wp 2>/dev/null      # several more intervals: it must not say it again	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( "$B/runkit-heavy" --class check --slots 2 -- sleep 9 2>&1 | cat >/dev/null ) & f2=$!; sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$R" start --class check --slots 2 -- true >/dev/null; sleep 3; out=$("$R" jobs --report)	OPEN: not yet converted
+tools/runkit/test/selftest.sh	JH=$(jid "$("$R" start --class check --slots 2 --kind $kind --timeout 120 -- bash -c "$hold" "$T/h-$kind")"); [ $kind = pasthistory ] && sleep 3.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	JB=$(jid "$("$R" start --class check --slots 1 -- true)"); sleep 3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 2; JM=$(jid "$(MPK_RUNKIT_JOBS_DRAIN_PATIENCE_S=3 "$R" start --class timing --need-mb 32 -- sleep 1)"); gone "$JM"	OPEN: not yet converted
+tools/runkit/test/selftest.sh	( sleep 1.5; rm "$H/host-b/down" ) & both wait --report --poll 0.5 --misses 60 --timeout 5 > "$H/back.out" 2>/dev/null; rc=$?; wait $!	OPEN: not yet converted
+tools/runkit/test/selftest.sh	JH=$(jid "$(on host-a "$R" start --class check --slots 2 --timeout 600 -- sleep 60)"); JM=$(jid "$(on host-a "$R" start --class measured -- true)"); sleep 2	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 1; jf "$C" waiting | grep -q 'place 3 of 3 in the queue, behind job '; ok "fifo: the wait line says the place in the queue" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$R" start --class fifo --slots 1 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	A=$(jid "$(q 0.5 a 1)"); B1=$(jid "$(q 0.05 b 3)"); sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$R" start --class fifo --slots 2 -- sh -c "$(held "$F/go")" >/dev/null; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	A=$(jid "$(q 0.2 a 1)"); touch "$F/in"; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	touch "$H/s1"; seen "$H/order" out-s1; sleep 0.5; ! grep -q in-x "$H/order"; ok "shared: exclusive waits for the second too" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	"$L" run --lock "$K" --wait-max 2 -- true 2>"$H/x.err" & x=$!; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	take s2 --shared; sleep 0.7; ! grep -q in-s2 "$H/order"; ok "shared: held back while the exclusive one still waits" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	A=$(mq a --min-free-mb 1000); sleep 0.5; B1=$(mq b --min-free-mb 0)	OPEN: not yet converted
+tools/runkit/test/selftest.sh	D=$(mq d --min-free-mb 0); runs $D; C=$(mq c --min-free-mb 0); sleep 0.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	A=$(mq a --min-free-mb 1000 --priority 5); sleep 0.5; B1=$(mq b --min-free-mb 0)	OPEN: not yet converted
+tools/runkit/test/selftest.sh	A=$(mq a --min-free-mb 1000); B1=$(mq b --min-free-mb 0); runs $B1; sleep 2.5	OPEN: not yet converted
+tools/runkit/test/selftest.sh	E=$(mq e --min-free-mb 0); sleep 1.5; eq "memq: past pass_s nothing new starts beside the running ones" "$(jf "$E" state)" queued	OPEN: not yet converted
+tools/runkit/test/selftest.sh	echo "note: GATE-END is not here yet" > "$W/gate.out"; sleep 1	OPEN: not yet converted
+tools/runkit/test/selftest.sh	out=$("$R" start --priority 1 -- bash -c "date +%s.%N > $P/low; sleep 0.3"); JL=$(jid "$out"); sleep 0.6	OPEN: not yet converted
+tools/runkit/test/selftest.sh	out=$("$R" start --priority 9 -- bash -c "date +%s.%N > $P/high; sleep 0.3"); JHI=$(jid "$out")	OPEN: not yet converted
+tools/runkit/test/selftest.sh	[ $el -lt 6 ]; ok "class check: the build did not wait for it (${el}s)" $?	OPEN: not yet converted
+tools/runkit/test/selftest.sh	bash -c 'sleep 4; :' --bench & sp=$!; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	sleep 0.2	OPEN: not yet converted
+tools/runkit/test/selftest.sh	bash -c 'x="fakeapp run"; sleep 2' & sp=$!; kill $fp; wait $fp 2>/dev/null; sleep 0.3	OPEN: not yet converted
+tools/runkit/test/selftest.sh	$H --name orphan -- bash -c 'sleep 3; echo still-here' 2>/dev/null | cat > "$T/orphan.txt" & sleep 1.5	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 1; ! kill -0 "$(cat $T/b.child)" 2>/dev/null; ok "stuck holder: grandchild gone" $?	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 2000 & sp=$!; disown	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 2001 & hp=$!; disown	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 5; $L watchdog --dir $T >/dev/null 2>&1; sleep 1; ! kill -0 $hp 2>/dev/null; ok "watchdog pass 2 killed the idle holder" $?	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	$L run --lock $T/h.lock --stall-min 30 --alert $A -- sleep 2002 2>/dev/null & wp=$!; sleep 2	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	kill -9 $wp; sleep 1; kill -0 $cp 2>/dev/null; ok "orphan alive after wrapper SIGKILL" $?	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	$L watchdog --dir $T >/dev/null 2>&1; sleep 1; ! kill -0 $cp 2>/dev/null; ok "watchdog killed the orphan" $?	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	$L run --lock $T/i.lock --stall-min 30 -- sleep 6 2>/dev/null & sleep 1	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 2003 & sp=$!; disown	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	sleep 4	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	/usr/bin/lockf -k $T/k.lock sleep 2005 & lp=$!; sleep 1; /usr/bin/lockf -k $T/k.lock true & wl=$!; sleep 1	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	$L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 4; $L watchdog --legacy $T/k.lock:default:0.05 >/dev/null 2>&1; sleep 1	OPEN: not yet converted
+tools/runkit/test/test_lock.sh	echo "99999 2026-12-13T05:48:41 old" > $T/s.lock; /usr/bin/lockf -k $T/h.lock sleep 4 & hp=$!; sleep 0.5	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(1.5)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(1.0)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(3)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(0.3)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(7)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(0.5)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(3)	OPEN: not yet converted
+tools/runkit/test/test_attacks.py	time.sleep(1)	OPEN: not yet converted
+tools/runkit/test/test_cancel.py	time.sleep(0.3)	OPEN: not yet converted
+tools/runkit/test/test_guards.py	time.sleep(0.5)	OPEN: not yet converted
+tools/runkit/test/test_guards.py	time.sleep(25)                                  # past the time a guess is held when somebody waits	OPEN: not yet converted
+tools/runkit/test/test_guards.py	time.sleep(1)	OPEN: not yet converted
+tools/runkit/test/test_hush.py	time.sleep(0.2); self.assertNotIn("T", stat(self.busy))	OPEN: not yet converted
+tools/runkit/test/test_memwatch.py	time.sleep(1.0)	OPEN: not yet converted
+tools/runkit/test/test_memwatch.py	time.sleep(1.0)	OPEN: not yet converted
+tools/runkit/test/test_memwatch.py	time.sleep(1.0)	OPEN: not yet converted
+crates/metalbits/tests/metal_live.rs	assert!(t0.elapsed() < Duration::from_secs(5), "the completion handler never landed");	OPEN: not yet converted
+crates/ringtrace-tools/tests/e2e.rs	std::thread::sleep(std::time::Duration::from_millis(500));	OPEN: not yet converted
+crates/runkit-tools/tests/planted.rs	assert!(t.elapsed() < Duration::from_secs(20), "the recorder did not start");	OPEN: not yet converted
+crates/runkit-tools/tests/planted.rs	std::thread::sleep(Duration::from_millis(900));	OPEN: not yet converted
+crates/siltune/tests/siltune.rs	if round % 500 == 0 { std::thread::sleep(Duration::from_millis(2)); }	OPEN: not yet converted
