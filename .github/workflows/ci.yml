@@ -76,7 +76,14 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           mkdir -p target
       - name: runkit selftest
-        run: bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
+        # about 15 minutes; ended by itself at 30, so that what follows still runs and says which part stood
+        run: timeout 1800 bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
+      - name: the parts that did not finish
+        if: failure()
+        run: |
+          for f in tools/runkit/scratch/selftest-*/part-*.txt; do
+            tail -1 "$f" | grep -q '^runkit selftest:' || { echo "== $f"; tail -40 "$f"; }
+          done
   clean-machine:
     # The one command as a new Mac meets it: a release made of this commit, `curl | sh`, empty HOME, no git, cc, python3, Homebrew or Rust in reach.
     # On Linux the machine's own Python and zstd are used; the rest is the same.
