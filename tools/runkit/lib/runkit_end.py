@@ -79,6 +79,10 @@ def end_tree(root, pgid=0, grace=5.0, proc=None, start=None):
     return sorted(told)
 
 
+class NotHeld(Exception):
+    pass
+
+
 class Leash(object):
     def __init__(self, mode="end"):
         """Before the command starts. Without a leash there is no command: an OSError here is the caller's refusal."""
@@ -93,6 +97,19 @@ class Leash(object):
         """`until`: the time limit on the steady clock (time.monotonic(), one for the whole machine), 0 = none. floor: also the memory floor."""
         import runkit_sched as S
         os.write(self.w, ("%s %d %d %s %.3f %d\n" % (self.mode, pid, pgid, S.start_of(pid) or 0, until, floor)).encode())
+
+    def start(self, argv, until=0.0, floor=False, group=False, **kw):
+        """Start the command and hold it. What goes wrong between the two (the shell of the leash is dead) ends the command: OSError `not held`."""
+        p = subprocess.Popen(argv, start_new_session=group, **kw)
+        try:
+            self.hold(p.pid, p.pid if group else 0, until, floor)
+        except BaseException as e:
+            end_tree(p.pid, p.pid if group else 0, 1.0, p)
+            p.wait()
+            if isinstance(e, OSError):
+                raise NotHeld("the leash of the command is gone (%s): the command was ended" % e)
+            raise
+        return p
 
     def done(self):
         if self.w is not None:
@@ -110,6 +127,11 @@ def leash(argv):
     import runkit_sched as S
     mode, pid, pgid, start, until, floor = argv[0], int(argv[1]), int(argv[2]), int(argv[3]), float(argv[4]), argv[5] == "1"
     st, bad = mem.settings(), 0
+    for p in S.tree(S.procs(), pid) if S.start_of(pid) == start else ():     # the watcher may have held it (--yield-to): nobody else lets it go on
+        try:
+            os.kill(p, signal.SIGCONT)
+        except OSError:
+            pass
     # a start of 0: the command was over before it could be asked, and only its group may be left
     same = lambda: start != 0 and S.start_of(pid) == start
     while mode == "watch" and same():

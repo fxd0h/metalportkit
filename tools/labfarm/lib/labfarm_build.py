@@ -101,6 +101,8 @@ def queue_len(host, probe_timeout):
     rc, out, err = run_on(host, ["jobs", "--json"], probe_timeout)
     if rc not in (0, 1):       # 1 = an unacknowledged lost job exists: the listing is still valid
         return None, "cannot list jobs (exit %d: %s)" % (rc, err.strip()[:80])
+    if rc == 1 and not out.strip():     # a lost job would stand in the listing: this is a tool that failed
+        return None, "cannot list jobs (exit 1 and no listing: %s)" % (err.strip().splitlines() or ["no words"])[-1][:80]
     n = 0
     for l in out.splitlines():
         if not l.strip():
@@ -118,10 +120,11 @@ def queue_len(host, probe_timeout):
 
 HASH_SH = r'''cd %(cwd)s || exit 3
 for a in %(arts)s; do
-  if [ -d "$a" ]; then find "$a" -type f; elif [ -f "$a" ]; then echo "$a"; else echo "MISSING $a" >&2; fi
+  if [ -d "$a" ]; then n=$(find "$a" -type f) || echo "MISSING part of $a (cannot be read)" >&2; [ -n "$n" ] && printf '%%s\n' "$n" || echo "MISSING files in $a" >&2; elif [ -f "$a" ]; then echo "$a"; else echo "MISSING $a" >&2; fi
 done | while IFS= read -r f; do
   s=$(wc -c < "$f" | tr -d ' ')
   h=$( (shasum -a 256 "$f" 2>/dev/null || sha256sum "$f") | cut -d' ' -f1)
+  [ -n "$h" ] || echo "MISSING hash of $f (cannot be read)" >&2
   x=-; [ -x "$f" ] && x=x
   echo "$h $s $x $f"
 done'''

@@ -27,9 +27,15 @@ def read_run(p):
         if len(f) < 2 or l.startswith("#"):
             continue
         try:
-            d[f[0]] = d.get(f[0], 0.0) + float(f[1])
+            v = float(f[1])
         except ValueError:
-            continue
+            if not d:
+                continue            # the header
+            v = -1.0
+        if not 0 <= v < float("inf"):
+            print("SPEED-GATE NODATA %s: %s is no time: %s" % (p, f[0], f[1]))
+            sys.exit(2)
+        d[f[0]] = d.get(f[0], 0.0) + v
     return d
 
 def load(paths):
@@ -100,7 +106,7 @@ def cmd_compare(argv):
             print(__doc__); return 2
         i += 1
     R, C = load(ref), load(cand)
-    if not R or not C:
+    if not R or not C or not any(sum(r.values()) for r in R) or not any(sum(r.values()) for r in C):
         print("SPEED-GATE NODATA ref_runs=%d cand_runs=%d" % (len(R), len(C))); return 2
     res = compare(R, C, float(o["--min-ms"]), float(o["--min-pct"]), float(o["--spread-k"]))
     if js:

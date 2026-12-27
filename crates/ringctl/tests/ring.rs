@@ -154,3 +154,50 @@ fn list_inside_a_walk() {
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stdout));
     t.join().unwrap();
 }
+
+/// Runs the sender on `list` against a program that answers all, or stops after `answers`.
+fn walked(name: &str, list: &str, answers: usize) -> (Option<i32>, String) {
+    let p = dir(name);
+    let s = Server::create(&p, table()).unwrap();
+    let file = p.with_file_name("list.txt");
+    std::fs::write(&file, list).unwrap();
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ringctl"))
+        .args(["-t", "0.5", "-r"]).arg(&p).arg("walk").arg(&file)
+        .stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let (mut frame, mut n) = (0, 0);
+    while c.try_wait().unwrap().is_none() {
+        frame += 1;
+        if n < answers {
+            n += serve(&s, frame);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let out = c.wait_with_output().unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn a_walk_counts_its_answers() {
+    let list = "set fog=1  # low\n\nwait frames 2\nset fog=2\nset fog=3\n";
+    let (code, said) = walked("walk-good", list, 99);
+    assert!(code == Some(0) && said.ends_with("walk sent=4 answered=4 of=4\n"), "{code:?} {said}");
+    // The program answers no more after its second order.
+    let (code, said) = walked("walk-silent", list, 2);
+    assert!(code == Some(2) && said.ends_with("walk sent=4 answered=3 of=4\n"), "{code:?} {said}");
+    let (code, said) = walked("walk-refused", "set fog=9\nset fog=1\n", 99);
+    assert!(code == Some(1) && said.ends_with("walk sent=1 answered=0 of=2\n"), "{code:?} {said}");
+    let (code, said) = walked("walk-empty", "# nothing\n", 99);
+    assert!(code == Some(1) && said.ends_with("walk sent=0 answered=0 of=0\n"), "{code:?} {said}");
+}
+
+#[test]
+fn a_ring_under_another_name_is_told() {
+    let run = |k: &str| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_ringctl")).env_remove("MPK_RINGCTL_RING").env(k, "/nowhere/ctl.ring").arg("list").output().unwrap();
+        (o.status.code(), String::from_utf8(o.stderr).unwrap(), String::from_utf8(o.stdout).unwrap())
+    };
+    let (code, err, _) = run("OLD_CTL_RING");
+    assert!(code == Some(1) && err.contains("OLD_CTL_RING is set but not read"), "{code:?} {err}");
+    let (code, err, out) = run("MPK_RINGCTL_RING");
+    assert!(code == Some(2) && err.is_empty() && !out.is_empty(), "{code:?} {err} {out}");
+}

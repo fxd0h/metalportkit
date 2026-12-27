@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `tools/guard-check`: a list of every guard with what it promises and the test that has seen it stop the real fault; CI is red for a guard without a row, a proof that is gone
+  or skipped, a test file that CI never starts (nine stood so, one was red), and one more guard that is proven on made-up figures only.
+- Mended, each with an attack that was red before: `runkit-remote-guard` (a folder that holds a share, sshfs, `--opt=PATH`, other letters, `sh -c`), `runkit-timing` (two took a dead
+  holder's lock at once; a killed holder set the run free of its lock), `runkit-stall-watch` (a job that ignores SIGTERM, a date in the future), the start of a held command, `runkit-budget-gate`
+  (seconds for milliseconds), `runkit-speed-gate` (no time at all), `runkit-compare` and `framediff compare | ranges | judge` (missing or empty = exit 3, no longer "same"), `framediff verdict`,
+  `labfarm ci` (a refused checkout), `labfarm build` (artefacts it cannot read, a remote tool that crashed), `labfarm ci rotate` (an empty protect file), hook `block-rm`.
+- `runkit-experiment`, adapter key `orders`: a list of orders for the ready program; the first one without an answer ends the run, VOID. `ringctl walk` counts orders sent and answered.
 - runkit: a limit ends everything below the command, also what ignores SIGTERM or has its own session; a killed `runkit-guard` or `runkit-lock timeout`
   takes its command with it, and a job without its supervisor keeps its cap and memory floor (`lib/runkit_end.py`); limits run on the steady clock;
   `runkit-guard` refuses (78) a memory limit it cannot read; the memory watcher also stops many small processes. Each with a live attack (`test_attacks.py`).

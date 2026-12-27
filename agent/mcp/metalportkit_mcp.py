@@ -669,7 +669,7 @@ def did_output_change(a):
     runs = base + [new]
     if all(os.path.isfile(os.path.join(p, "framediff.json")) for p in runs):
         work = os.path.join(home(), "outputs", "judge-" + time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(2).hex())
-        r = run_json("framediff", ["judge", "--json", "--work", work, "--runkit", find_tool("runkit-compare")] + runs, timeout=300)
+        r = run_json("framediff", ["judge", "--json", "--work", work, "--runkit", find_tool("runkit-compare")] + runs, ok=(0, 1, 3), timeout=300)
         ch = [c["key"] for c in r["sig"]["changed"]] + r["digest"]["differ"]
         miss, noisy, n = r["sig"]["missing"] + r["digest"]["missing"], r["digest"]["noisy"], r["sig"]["keys"] + r["digest"]["keys"]
         how = "pictures and buffers of framediff runs"
@@ -685,11 +685,13 @@ def did_output_change(a):
         for p in runs:
             if not os.path.isfile(f(p, "digests.tsv" if kind == "digest" else "signatures.tsv")):
                 raise ToolError("%s is not something to compare" % p, "each run is a framediff run directory, or a file (or a directory with digests.tsv or signatures.tsv) with lines `name<TAB>digest` or `name<TAB>number,number`")
-        r = run_json("runkit-compare", [kind, "--json"] + runs)
+        r = run_json("runkit-compare", [kind, "--json"] + runs, ok=(0, 1, 3))
         ch = r["differ"] if kind == "digest" else [c["key"] for c in r["changed"]]
         miss, noisy, n = r["missing"], r.get("noisy", 0), r["keys"]
         how = "digests" if kind == "digest" else "numbers, against the largest difference between unchanged runs plus %s" % num(r["floor"])
-    ans = "Yes: %d of %d items changed beyond the program's own noise: %s." % (len(ch), n, some(ch, 8)) if ch else "No: no item changed beyond the program's own noise (%d compared)." % n
+    ans = "Yes: %d of %d items changed beyond the program's own noise: %s." % (len(ch), n, some(ch, 8)) if ch else \
+        "Not judged: nothing could be compared." if r["_exit"] == 3 and not miss else \
+        "Not judged: nothing changed among what could be compared, but the changed run is not whole." if miss else "No: no item changed beyond the program's own noise (%d compared)." % n
     if noisy:
         ans += " %d item(s) differ between unchanged runs already and prove nothing." % noisy
     if miss:

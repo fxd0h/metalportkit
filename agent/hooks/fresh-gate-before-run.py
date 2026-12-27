@@ -2,7 +2,7 @@
 """PreToolUse hook (Bash): run the freshness gate before a measured run.
 A command is a measured run when it matches `run_pattern` (regex, default: bench / run-bench / measured-run).
 The gate is `gate_cmd` (default `runkit-fresh-gate --wrap --`) followed by the command's words, plus `--bin B` for each
-entry of `gate_bins`. Exit 78 or any failure blocks the command and shows the gate's output. If the gate is not
+entry of `gate_bins`, with the variables the command line sets for the run. Exit 78 or any failure blocks the command and shows the gate's output. If the gate is not
 installed the run is blocked too (a silent skip would defeat the purpose). Config keys: run_pattern, gate_cmd, gate_bins."""
 import os, re, shlex, subprocess, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
@@ -13,6 +13,7 @@ DEFAULT = r"(^|[\s/])(bench|run-bench|measured-run)(\.sh)?(\s|$)"
 
 def main():
     cmd = h.read_command()
+    h.config()
     pat = re.compile(h.cfg("run_pattern", DEFAULT))
     for words in h.segments(cmd):
         w = h.effective(words)
@@ -28,7 +29,13 @@ def main():
         for b in bins:
             pre += ["--bin", b]
         try:
-            p = subprocess.run(pre + post + w, capture_output=True, text=True, timeout=60)
+            env = dict(os.environ)                      # as the run would get it: A=1 cmd, env A=1 cmd, export A=1; cmd
+            for k, v in words.env.items():
+                if v is None:
+                    env.pop(k, None)
+                elif k != "PATH":                       # the gate itself is found by this one
+                    env[k] = v
+            p = subprocess.run(pre + post + w, capture_output=True, text=True, timeout=60, env=env)
         except (OSError, subprocess.TimeoutExpired) as ex:
             h.block("Freshness gate could not run (%s). Install runkit or set gate_cmd; a measured run must not start unchecked." % ex)
         if p.returncode != 0:

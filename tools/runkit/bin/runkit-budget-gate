@@ -81,11 +81,12 @@ def main(a):
     for s in sorted(set(scenes) | set(bad)):
         xs = scenes.get(s, [])
         ps = {("p%g" % p): ("%.2f" % pctl(xs, p) if xs else "-") for p in pcts}
-        w = V.need(len(xs), min_n) or (V.VOID if s in bad else None)
+        unit = xs and pctl(xs, 50) < 0.1        # no frame takes that: seconds in a column of milliseconds would pass any budget
+        w = V.need(len(xs), min_n) or (V.VOID if s in bad or unit else None)
         if w is None:
             w = V.FAIL if any(pctl(xs, p) > budget for p in pcts) else V.PASS
         words.append(w)
-        print(V.line("budget", w, len(xs), scene=s, **ps) + ("" if s not in bad else " bad_values=1"))
+        print(V.line("budget", w, len(xs), scene=s, **ps) + ("" if s not in bad else " bad_values=1") + (" not_milliseconds=1" if unit else ""))
     word = V.VOID if why else V.worst(words)
     return V.finish("budget", word, len(words), budget_ms=budget, min_n=min_n, **({"void": ",".join(why)} if why else {}))
 

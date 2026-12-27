@@ -1098,6 +1098,70 @@ class NoSampleLines(unittest.TestCase):
         self.assertIn("samples.regex", why)
 
 
+class OrdersAnswered(unittest.TestCase):
+    """A run that is given a list of orders: one that was not answered makes the run nothing, and it ends there."""
+
+    SENDER = """import sys, time
+n, stop, dt = int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
+assert open(sys.argv[1]).read()
+if stop < 0:
+    print('usage: sender FILE'); sys.exit(0)
+for i in range(n):
+    time.sleep(dt)
+    print('%d\\tsize\\t%s' % (i + 1, 'no answer' if i + 1 == stop else 'taken'), flush=True)
+    if i + 1 == stop:
+        print('walk sent=%d answered=%d of=%d' % (i + 1, i, n)); sys.exit(2)
+print('walk sent=%d answered=%d of=%d' % (n, n, n))
+"""
+
+    def given(self, name, n, stop, dt=0.05, **over):
+        d = os.path.join(TEST, "orders-" + name)
+        sender = write(os.path.join(d, "sender.py"), self.SENDER)
+        write(os.path.join(d, "orders.txt"), "# a list\n" + "size 1\n" * over.pop("lines", n))
+        adapter(d, decision={"min_n": 1}, orders=dict({"argv": [sys.executable, sender, "{file}", str(n), str(stop), str(dt)], "file": "orders.txt"}, **over))
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        return experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+
+    def test_all_answered_and_the_window_waits_for_the_last(self):
+        r, v = self.given("good", 20, 0, dt=0.15)            # 3 s of orders, a window of 1.1 s
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("all answered"), 2, r.stdout)
+        with open(os.path.join(TEST, "orders-good", "out", "runs", "00-base", "run.json")) as f:
+            self.assertGreater(json.load(f)["wall_s"], 3.0)
+
+    def test_the_first_missing_answer_ends_the_run(self):
+        t0 = time.time()
+        r, v = self.given("bad", 400, 3)
+        self.assertLess(time.time() - t0, 60, r.stdout)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
+        self.assertIn("sent=3 answered=2 of=400, exit 2: 3\tsize\tno answer", v["runs"][0]["reasons"][0])
+
+    def test_a_sender_that_read_another_list(self):
+        r, v = self.given("other", 3, 0, lines=40)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
+        self.assertIn("the list has 40 orders and the sender speaks of 3", v["runs"][0]["reasons"][0])
+
+    def test_orders_for_an_arm_that_does_not_exist(self):
+        r, v = self.given("nobody", 3, 0, arms=["cnad"])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cnad", r.stdout + r.stderr)
+
+    def test_a_sender_that_prints_its_usage_gave_nothing(self):
+        r, v = self.given("usage", 1, -1)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
+        self.assertIn("no count of them, exit 0: usage", v["runs"][0]["reasons"][0])
+
+    def test_only_the_arms_named_get_them(self):
+        r, v = self.given("arms", 5, 2, arms=["cand"])
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "VOID"], r.stdout + r.stderr)
+
+    def test_a_missing_list_is_refused_at_load(self):
+        d = os.path.join(TEST, "orders-load")
+        for o in ({"argv": ["x", "{file}"], "file": "none.txt"}, {"argv": ["x"], "file": "adapter.json"}, {"argv": ["x", "{file}"], "file": "adapter.json", "arm": "a"}):
+            with self.assertRaises(E.EngineError):
+                E.load_adapter(adapter(d, orders=o))
+
+
 class HeldBack(unittest.TestCase):
     """The numbers of one real pair of runs: the same scene at 30 W of GPU and 1486 MHz, then at 16 W and 1300 MHz, pressure nominal."""
 

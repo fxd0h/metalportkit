@@ -25,7 +25,7 @@ Config (env MPK_RUNKIT_TIMING_<KEY> or [runkit.timing]): dir (default $MPK_HOME/
 busy_exe (comma list of process names of a measured run that did not take the lock: lib/runkit_app.py,
 exact process name, preferred), busy_pattern (legacy pgrep -f ERE), wait_max (3600), poll (2).
 Exit codes: the command's own; 75 gave up waiting; 124 never; 128+N died of signal N; 1 held (status)."""
-import argparse, os, re, shlex, signal, subprocess, sys, time
+import argparse, contextlib, fcntl, os, re, shlex, signal, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "lib"))
 import mpk_compat  # deprecated settings names, ARCHITECTURE.md 3.2
 mpk_compat.legacy_env()
@@ -35,6 +35,7 @@ import mpk_exit as ex
 ME = "runkit-timing"
 VERSION = "0.4.0"
 EV_HDR = ["time", "event", "pid", "pgid", "what", "holder"]
+JOB = "job"           # in the lock: the measured command itself, "pid start"; it holds the machine also when its wrapper was killed
 PH = ["pid", "pgid", "comm", "group"]
 DEFAULT_RE = r"^(cargo|rustc|clang|clang\+\+|cc1|cc1plus|ld|swift-frontend|metal|metallib|make|ninja)$"
 
@@ -100,12 +101,74 @@ def holder():
     except IOError:
         return None
     if not alive(pid):
-        return None
+        try:
+            pid, start = open(os.path.join(d, JOB)).read().split()
+        except (IOError, ValueError):
+            return None
+        if not sched().same_process(int(pid), int(start)):
+            return None
     try:
         label = open(os.path.join(d, "label")).read().strip()
     except IOError:
         label = ""
     return int(pid), label
+
+
+def sched():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+    import runkit_sched
+    return runkit_sched
+
+
+@contextlib.contextmanager
+def table():
+    """Taking, clearing and giving back the lock happen one at a time: of two that found the same dead holder, the second would take
+    away the fresh lock of the first."""
+    fd = os.open(os.path.join(S(), "lock.take"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def take(label):
+    """-> True: the lock is ours. False: somebody holds it (or is just taking it)."""
+    d = lock_dir()
+    with table():
+        if os.path.isdir(d):
+            if holder():
+                return False
+            try:                # no pid yet: another tool may be writing it
+                if not os.path.exists(os.path.join(d, "pid")) and abs(time.time() - os.path.getmtime(d)) <= 5:
+                    return False
+            except OSError:
+                pass
+            os.replace(d, "%s.stale.%d.%d" % (d, os.getpid(), time.monotonic_ns()))
+        os.mkdir(d)
+        for f, text in (("label", label), ("pid", str(os.getpid()))):       # the holder is this wrapper; the job is its child
+            with open(os.path.join(d, f), "w") as h:
+                h.write(text)
+    return True
+
+
+def give_back():
+    d = lock_dir()
+    with table():
+        try:
+            if open(os.path.join(d, "pid")).read().strip() != str(os.getpid()):
+                return
+        except OSError:
+            return
+        for f in ("pid", "label", JOB):
+            try:
+                os.remove(os.path.join(d, f))
+            except OSError:
+                pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
 
 
 def held(busy_re=""):
@@ -127,44 +190,31 @@ def held(busy_re=""):
 
 
 def cmd_hold(a):
-    d = lock_dir()
-    t0 = time.time()
-    while True:
-        try:
-            os.mkdir(d)
-            break
-        except OSError:
-            if not holder():  # a dead holder, or a lock dir whose pid file is not written yet (older than 5 s)
-                try:
-                    if os.path.exists(os.path.join(d, "pid")) or time.time() - os.path.getmtime(d) > 5:
-                        os.replace(d, d + ".stale.%d" % os.getpid())
-                except OSError:
-                    pass
-                time.sleep(0.1)
-                continue
-            if time.time() - t0 > a.wait:
-                die("timing lock busy: %s" % (holder(),), ex.BUSY)
-            time.sleep(1)
-    open(os.path.join(d, "pid"), "w").write(str(os.getpid()))  # the holder is this wrapper; the job is its child
-    open(os.path.join(d, "label"), "w").write(a.label or a.cmd[0])
+    t0 = time.monotonic()
+    while not take(a.label or a.cmd[0]):
+        if time.monotonic() - t0 > a.wait:
+            die("timing lock busy: %s" % (holder(),), ex.BUSY)
+        time.sleep(1)
+    p, came = None, []
+
+    def relay(sig, _frame):             # the run ends first, then the lock goes
+        came.append(sig)
+        if p is not None and p.poll() is None:
+            p.send_signal(sig)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(s) != signal.SIG_IGN:
+            signal.signal(s, relay)
     try:
         p = subprocess.Popen(a.cmd)
+        with open(os.path.join(lock_dir(), JOB), "w") as f:
+            f.write("%d %s" % (p.pid, sched().start_of(p.pid) or 0))
+        for sig in list(came):
+            p.send_signal(sig)
         rc = p.wait()
-    except KeyboardInterrupt:
-        p.terminate()
-        rc = 130
     except OSError as e:
         sys.stderr.write("%s: cannot run %s: %s\n" % (ME, a.cmd[0], e))
-        rc = 127
-    for f in ("pid", "label"):
-        try:
-            os.remove(os.path.join(d, f))
-        except OSError:
-            pass
-    try:
-        os.rmdir(d)
-    except OSError:
-        pass
+        rc = 127 if p is None else p.wait()
+    give_back()
     return -rc + 128 if rc < 0 else rc  # Popen reports death by signal N as -N
 
 

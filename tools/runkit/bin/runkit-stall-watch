@@ -5,7 +5,8 @@
 
 Every --interval seconds, for each process whose command line matches --match, take the first group of --dir-regex
 applied to its command line as the job's output directory (e.g. 'run --out (\\S+)'). When no file under that directory
-changed for more than --stall seconds, log a line and send SIGTERM. Directories that do not exist or hold no file yet
+changed for more than --stall seconds, log a line and send SIGTERM; SIGKILL at the next look when the job is still
+there. A file dated in the future is no sign of life: its silence counts from the first look that saw it. Directories that do not exist or hold no file yet
 are skipped (a job that has not started writing is not stalled). (Write --dir-regex=ERE with an equals sign when the pattern starts with dashes.) Defaults come from [stall] in runkit.toml:
 match, dir_regex, stall, interval, log. --once does a single pass (cron, tests); --dry-run only logs.
 When the watch itself stood still (the machine slept, no core for it), silence counts from its next look on. --once cannot know that."""
@@ -27,6 +28,8 @@ def newest(d):
             best = m if best is None or m > best else best
     return best
 
+told, ahead = {}, {}        # pid -> its command when SIGTERM was sent; (directory, date in the future) -> when it was first seen
+
 def scan(match, dir_re, stall, log, dry, key="dir", since=0.0):
     me = os.getpid()
     killed = []
@@ -40,16 +43,20 @@ def scan(match, dir_re, stall, log, dry, key="dir", since=0.0):
         n = newest(m.group(1))
         if n is None:
             continue
-        age = int(time.time() - max(n, since))
+        now = time.time()
+        if n > now + 2:
+            n = ahead.setdefault((m.group(1), n), now)
+        age = int(now - max(n, since))
         if age > stall:
-            line = "%s %s pid %s silent %ds %s=%s" % (time.strftime("%F %T"), "WOULD-KILL" if dry else "KILL", pid, age, key, m.group(1))
+            line = "%s %s pid %s silent %ds %s=%s" % (time.strftime("%F %T"), "WOULD-KILL" if dry else "KILL -9" if told.get(pid) == cmd else "KILL", pid, age, key, m.group(1))
             print(line)
             if log:
                 with open(log, "a") as f:
                     f.write(line + "\n")
             if not dry:
                 try:
-                    os.kill(int(pid), signal.SIGTERM)
+                    os.kill(int(pid), signal.SIGKILL if told.get(pid) == cmd else signal.SIGTERM)
+                    told[pid] = cmd
                 except OSError:
                     pass
             killed.append(int(pid))

@@ -44,6 +44,8 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           mkdir -p target   # for the selftest logs
       - name: runkit selftest
+        env:
+          MPK_TEST_REAL_MEMORY: "1"   # takes up to 3 GB for real, when all other parts have ended, with the limits moved to where that is seen
         run: bash tools/runkit/test/selftest.sh | tee target/selftest-runkit.log
       - name: labfarm selftest
         run: bash tools/labfarm/test/selftest.sh | tee target/selftest-labfarm.log
@@ -53,6 +55,8 @@ jobs:
         run: tools/runkit/bin/runkit doctor --scripts tools install.sh .github
       - name: tools selftest
         run: bash tools/selftest.sh | tee target/selftest-tools.log
+      - name: every guard has a proof that this run makes (tools/guard-check/guards.tsv)
+        run: tools/guard-check/guard-check
       - name: architecture rules (ARCHITECTURE.md)
         run: tools/arch-check/arch-check
       - name: selftest counts (one source - the summary line each selftest prints)

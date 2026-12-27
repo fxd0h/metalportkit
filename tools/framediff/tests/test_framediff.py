@@ -137,6 +137,15 @@ class Compare(unittest.TestCase):
         self.assertEqual(cli.main(["compare", self.a, self.same]), 0)
         self.assertEqual(cli.main(["compare", self.a, self.chg]), 1)
 
+    def test_a_run_that_lacks_targets_is_never_the_same(self):
+        none = write_run(os.path.join(self.d, "none"), [dict(passes=[dict(name="other", buffers=[("x", 0, b"1")])])])
+        for args in (["compare"], ["compare", "--json"]):
+            self.assertEqual(cli.main(args + [self.a, none]), 3)
+            self.assertEqual(cli.main(args + [none, none]), 3, "nothing was compared")
+        full = write_run(os.path.join(self.d, "full"), [dict(passes=[dict(name="p", buffers=[("x", 0, b"1"), ("y", 0, b"2")])])])
+        part = write_run(os.path.join(self.d, "part"), [dict(passes=[dict(name="p", buffers=[("x", 0, b"1")])])])
+        self.assertEqual((cli.main(["ranges", full, full]), cli.main(["ranges", full, part])), (0, 3))
+
     def test_export_files(self):
         out = os.path.join(self.d, "exp")
         export.write(self.a, out)
@@ -337,6 +346,21 @@ class Verdicts(unittest.TestCase):
         self.assertEqual([v for _, _, v in res], ["MATCH", "APPROX", "MISMATCH-TEMPORAL", "MISMATCH"])
         self.assertEqual(cli.main(["verdict", p, "--temporal-re", "taa"]), 1)
         self.assertEqual(cli.main(["verdict", p, "--approx-ulp", "100", "--temporal-re", "nothing"]), 0)
+
+
+class VerdictWords(unittest.TestCase):
+    def test_the_word_for_not_exact_in_any_letters(self):
+        for w, want in (("0", False), ("False", False), ("FALSE", False), ("no", False), ("1", True), ("True", True), ("yes", True)):
+            self.assertIs(verdicts.parse_rows(["k\t9\t%s" % w])[0][2], want, w)
+        with self.assertRaises(ValueError):
+            verdicts.parse_rows(["k\t9\tperhaps"])
+
+    def test_a_file_without_a_row_is_no_verdict(self):
+        p = os.path.join(workdir("norow"), "v.tsv")
+        for text in ("", "a 1 1\n"):
+            with open(p, "w") as f:
+                f.write(text)
+            self.assertEqual(cli.main(["verdict", p]), 3)
 
 
 class StoreTests(unittest.TestCase):

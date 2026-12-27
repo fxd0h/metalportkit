@@ -73,6 +73,7 @@ DEFAULTS = {
     "decision": {"min_n": 3, "equiv_pct": 1.0, "resamples": 2000, "ci": 0.95, "seed": 1},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
     "control": None,                    # {"argv": [... "{assign}" ...], "ok_regex": "..."}
+    "orders": None,                     # {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS] (all), "said": REGEX}: a list of orders given to the ready program; the first one not answered ends the run, VOID
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped
@@ -159,8 +160,59 @@ def load_adapter(path):
     return a
 
 
+ORDERS_SAID = r"sent=(\d+) answered=(\d+) of=(\d+)"      # the last line of `ringctl walk`
+
+
+class Orders:
+    """The adapter's `orders`: one process gives them all, its output beside the run (orders.tsv). It must end with 0 and say that
+    every order was sent and answered; a list that says nothing of it was not given (a sender that never found the program)."""
+
+    def __init__(self, spec, ctx, run_dir):
+        self.spec, self.path = spec, os.path.join(run_dir, "orders.tsv")
+        with open(self.path, "w") as f:
+            try:
+                self.p, self.why = subprocess.Popen(expand(spec["argv"], dict(ctx, file=spec["file"])), stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL), None
+            except OSError as x:
+                self.p, self.why = None, str(x)
+
+    def look(self):
+        """(done, None) or (True, why it failed); (False, None) while orders are still given."""
+        if self.p is not None and self.p.poll() is None:
+            return False, None
+        with open(self.path, errors="replace") as f:
+            text = f.read()
+        m = list(re.finditer(self.spec.get("said") or ORDERS_SAID, text))
+        n = [int(x) for x in m[-1].groups()] if m else []
+        if self.p is not None and self.p.returncode == 0 and n and n[-1] > 0 and len(set(n)) == 1:
+            with open(self.spec["file"], errors="replace") as f:
+                want = sum(1 for l in f if l.split("#")[0].strip())
+            if not self.spec.get("said") and n[-1] != want:         # a sender that read another list
+                return True, "the list has %d orders and the sender speaks of %d" % (want, n[-1])
+            return True, None
+        # the order that failed stands on the line before the count
+        last = [l for l in text.strip().splitlines() if not (m and m[-1].group(0) in l)]
+        return True, "orders sent and answered are not the same: %s, exit %s: %s" % (
+            m[-1].group(0) if m else "no count of them", "-" if self.p is None else self.p.returncode, (self.why or (last or ["it said nothing"])[-1])[:300])
+
+    def stop(self):
+        if self.p is not None and self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(5)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+
+
 def _check_guards(a, path):
     """The verdict guards, checked at load: a typo must not turn a guard off."""
+    o = a.get("orders")
+    if o is not None:
+        if not isinstance(o, dict) or set(o) - {"argv", "file", "arms", "said"} or not o.get("argv") or not o.get("file") or not any("{file}" in x for x in o["argv"]):
+            raise EngineError('adapter %s: orders is {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS], "said": REGEX}' % path, 2)
+        o["file"] = os.path.join(a["_dir"], os.path.expanduser(o["file"]))
+        if not os.path.isfile(o["file"]):
+            raise EngineError("adapter %s: no orders file %s" % (path, o["file"]), 2)
     w, g = a.get("work"), a.get("gpu_errors")
     if w is not None:
         if not isinstance(w, dict) or set(w) - {"field", "max_diff_pct", "action"} or not w.get("field"):
@@ -934,6 +986,9 @@ def disk_gate(a, out, app_dirs):
 # ---------------------------------------------------------------------------------------------- the engine
 class Engine:
     def __init__(self, adapter, arms, out, binary=None, base_env=None, mode="auto", repeats=None, echo=True):
+        lost = sorted(set((adapter.get("orders") or {}).get("arms") or []) - {x["label"] for x in arms})
+        if lost:
+            raise EngineError("adapter: orders name arms that are not in the arms table (%s): nobody would get them" % ", ".join(lost), 2)
         self.a, self.arms, self.out = adapter, arms, os.path.abspath(out)
         self.binary, self.base_env = binary, dict(base_env or {})
         self.mode_req, self.repeats, self.echo = mode, repeats, echo
@@ -1314,6 +1369,7 @@ class Engine:
         schedule, flips, effects_done, own = [], [], False, []
         seen, ready_wall, looked_at = {}, None, 0.0
         sides = self.inrun_sides(env, cands) if mode == "inrun" else {}
+        orders, told = None, not a.get("orders") or arm["label"] not in a["orders"].get("arms", [arm["label"]])
         try:
             L.now_running(self.out, p.pid, expand(a["stop"]["argv"], ctx) if a.get("stop") else None, run_dir)
             while True:
@@ -1368,6 +1424,17 @@ class Engine:
                         res["reasons"].append("no world-ready event (%s)" % a.get("world_ready"))
                         break
                     continue
+                if not told:
+                    if orders is None:
+                        orders = Orders(a["orders"], ctx, run_dir)
+                        self.log("ORDERS run %d %s" % (idx, a["orders"]["file"]))
+                    told, why = orders.look()
+                    if why:
+                        res["reasons"].append(why)
+                        self.log("ENDED run %d: %s" % (idx, why))
+                        break
+                    if told:
+                        self.log("ORDERS run %d all answered" % idx)
                 if mode == "abab" and not effects_done and at >= world + float(a["effect_deadline_s"]):
                     eff = guard_effects(self.registry, self.registry.effects_of(touched, env), tail, world, at)
                     res["effects"], effects_done = eff, True
@@ -1402,12 +1469,16 @@ class Engine:
                             break
                     if schedule is None:
                         break
-                if mode == "abab" and at >= world + float(win["end_s"]):
+                if mode == "abab" and at >= world + float(win["end_s"]) and told:      # a list longer than the window is given to its end
                     break
                 if exited:
                     res["reasons"].append("the program exited at t=%.1f before the window ended" % at)
                     break
         finally:
+            if orders is not None:
+                orders.stop()
+                if not told and not res["reasons"]:
+                    res["reasons"].append("the run ended before all orders were given")
             own = L.tree(p.pid, own)
             res["screen"] = screen.stop()
             t_stop = time.time()

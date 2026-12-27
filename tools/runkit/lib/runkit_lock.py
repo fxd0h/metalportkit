@@ -593,23 +593,31 @@ def cmd_beat(a):
 def cmd_timeout(a):
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     import runkit_end
-    leash = runkit_end.Leash()
+    leash, ch, came = runkit_end.Leash(), None, []
+
+    def fwd(sig, _f):
+        came.append(sig)                # until the command is held: passed on below
+        if ch is not None:
+            try:
+                os.killpg(ch.pid, sig)
+            except OSError:
+                pass
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, fwd)
     try:
-        ch = subprocess.Popen(cmd, start_new_session=True)
-        leash.hold(ch.pid, ch.pid)
+        try:
+            ch = leash.start(cmd, group=True)
+        except runkit_end.NotHeld as e:
+            print("runkit-lock: %s" % e, file=sys.stderr)
+            return 125
+        for sig in list(came):
+            fwd(sig, None)
         return timed(ch, cmd, a.secs)
     finally:
         leash.done()
 
 
 def timed(ch, cmd, secs):
-    def fwd(sig, _f):
-        try:
-            os.killpg(ch.pid, sig)
-        except OSError:
-            pass
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, fwd)
     try:
         rc = ch.wait(timeout=secs)
     except subprocess.TimeoutExpired:

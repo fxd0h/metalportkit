@@ -165,11 +165,14 @@ class T(unittest.TestCase):
         self.assertIn(jid, json.dumps(self.idle.call("list_jobs")["data"]["finished_last_hour"]))
 
     def test_too_large_waits_and_says_for_what(self):
-        """64 GB machine (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself."""
+        """64 GB machine with 8 cores (faked), 30 wired: two jobs of 4 GB run side by side, one of 20 GB waits until they end, then runs by itself.
+        The cores are faked too: on a machine with 3 the small one waits for cores, and that is not what is asked here."""
         w = self.p("state-fit")
-        s = Server(dict(self.env, MPK_RUNKIT_HOME=w))
+        s = Server(dict(self.env, MPK_RUNKIT_HOME=w, MPK_RUNKIT_MEM_FAKE=self.env["MPK_RUNKIT_MEM_FAKE"] + " ncpu=%s" % os.environ.get("MPK_TEST_NCPU", 8)))
         try:
-            small = [s.call("run_job", command=["/bin/sleep", "8"], dry_run=False, name="small-%d" % i, need_gb=4, job_for="gpu")["data"] for i in (1, 2)]
+            go = self.p("state-fit-go")                # the small ones hold until the others have been looked at, however slow the machine is
+            hold = ["/bin/sh", "-c", 'n=0; while [ ! -e "$0" ] && [ $n -lt 600 ]; do sleep 0.2; n=$((n+1)); done', go]
+            small = [s.call("run_job", command=hold, dry_run=False, name="small-%d" % i, need_gb=4, job_for="gpu")["data"] for i in (1, 2)]
             self.assertEqual([x["state"] for x in small], ["running"] * 2, small)
             r = self.says(s.call("run_job", command="echo large-ran", dry_run=False, name="large", need_gb=20, job_for="gpu"), "waits by itself")
             large = r["data"]
@@ -177,9 +180,13 @@ class T(unittest.TestCase):
             self.assertTrue(set(large["waiting_for"]) & {x["job_id"] for x in small}, large)
             self.says(s.call("list_jobs"), "2 running", "large", "waits behind small-")
             tiny = s.call("run_job", command="echo tiny", dry_run=False, name="tiny", need_gb=0.1)["data"]
-            self.assertIn(tiny["state"], ("running", "finished"), "a job that fits passes the one that waits")
-            r = s.call("check_job", job_id=large["job_id"], wait_s=45)
+            self.says(s.call("check_job", job_id=tiny["job_id"], wait_s=30), "finished well")       # a slow machine may show it queued for a moment
+            self.assertEqual(s.call("check_job", job_id=large["job_id"])["data"]["state"], "queued", "a job that fits passes the one that waits")
+            open(go, "w").close()
+            r = s.call("check_job", job_id=large["job_id"], wait_s=60)
             self.says(r, "finished well")
+            rec = lambda j: json.loads(self.read("state-fit", "jobs", j + ".json"))
+            self.assertLess(rec(tiny["job_id"])["finished_at"], rec(large["job_id"])["started_at"], "a job that fits passes the one that waits")
             self.assertEqual(r["data"]["output_tail"], ["large-ran"])
         finally:
             s.close()

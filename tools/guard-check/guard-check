@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""guard-check: every command that can refuse or stop has a row in guards.tsv, with a proof that CI runs.
+
+  guard-check [--list]        exit 0 all guards are proven as far as the list says, 1 not (one line for each fault)
+  guard-check --selftest      plants the faults this check exists for, in a copy of the list, and wants each one seen
+
+A guard counts when it was SEEN to stop the real fault it exists for. guards.tsv: first line `# mpk.guards 1`, header, TAB-separated.
+  guard    COMMAND or COMMAND.PART; an adapter key of runkit-experiment is runkit-experiment:KEY
+  promise  what a user may expect it to stop, in one sentence
+  kind     live  a test makes the real fault: a real process, file, lock, signal, clock
+           unit  the decision is tested on made-up figures only: a live proof is OWED (note says which)
+           real  CI cannot make the fault: seen once by hand (proof = DATE MACHINE-CLASS WHAT)
+           -     refuses and stops nothing (note says what it does)
+  proof    FILE::NAME, several joined by ` + `: a test function, or the exact words of a check in a selftest. CI must run FILE.
+  note     known limits, the live proof that is owed
+The first line may end with `owed N`: that many rows are unit. More is red, so a new guard cannot come in on made-up figures; fewer is red
+too, until N is lowered."""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+LIST = os.path.join(ROOT, "tools/guard-check/guards.tsv")
+HEADER = ["guard", "promise", "kind", "proof", "note"]
+STOPS = re.compile(r"os\.kill(pg)?\(|REFUSED|EXIT_REFUSE|EXIT_ABORT|EX_REFUSED|\bVOID\b|return 7[5-9]\b|exit\(?\s*7[5-9]\b|\brefuse[sd]?\b|h\.block\(|h\.ask\(")
+# What CI starts by itself; everything else must be named by one of these files (or by one that is).
+CI = [".github/workflows/ci.yml"]
+
+
+def text(p):
+    try:
+        with open(os.path.join(ROOT, p), errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def commands():
+    """-> {name: [files]} of every command and hook."""
+    out = {}
+    for d in sorted(os.listdir(os.path.join(ROOT, "tools"))):
+        b = os.path.join(ROOT, "tools", d, "bin")
+        for n in sorted(os.listdir(b)) if os.path.isdir(b) else ():
+            p = "tools/%s/bin/%s" % (d, n)
+            if n.startswith((".", "__")) or not os.path.isfile(os.path.join(ROOT, p)):
+                continue
+            libs = ["tools/%s/lib/%s.py" % (d, m) for m in set(re.findall(r"\b(%s_\w+)" % re.escape(d), text(p)))]
+            out[n] = [p] + [x for x in libs if os.path.isfile(os.path.join(ROOT, x)) and x.rsplit("/", 1)[1].replace("_", "").replace("-", "")[:-3] == n.replace("-", "")]
+    for n in sorted(os.listdir(os.path.join(ROOT, "agent/hooks"))):
+        if n.endswith(".py"):
+            out["hook " + n[:-3]] = ["agent/hooks/" + n]
+    return out
+
+
+def adapter_keys():
+    m = re.search(r"^DEFAULTS = \{\n(.*?)^\}", text("tools/runkit/lib/runkit_experiment.py"), re.S | re.M)
+    return re.findall(r'^    "(\w+)":', m.group(1), re.M) if m else []
+
+
+def ran_by_ci():
+    """Files that CI reaches: named in a workflow, or in a file that CI reaches. cargo runs every test of the workspace."""
+    seen, todo = set(), list(CI)
+    tests = [os.path.relpath(os.path.join(d, f), ROOT) for top in ("tools", "agent") for d, _, fs in os.walk(os.path.join(ROOT, top))
+             if "scratch" not in d.split(os.sep) for f in fs if f.endswith((".py", ".sh")) or "." not in f]
+    names = ["/".join(t.split("/")[-2:]) for t in tests]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        s = "\n".join(l for l in text(p).splitlines() if not l.lstrip().startswith("#"))
+        for t in tests:
+            tail = "/".join(t.split("/")[-2:])          # test/test_x.py, or in a loop: the bare name of a test
+            near = names.count(tail) == 1 or os.path.dirname(t).split("/")[:2] == os.path.dirname(p).split("/")[:2]
+            if t not in seen and (t in s or near and (tail in s or re.search(r"(?<![\w./])%s(?!\w)" % re.escape(t.rsplit("/", 1)[1]), s) and "/test_" in t and (p.endswith("selftest.sh") or os.path.dirname(p) == os.path.dirname(t)))):
+                todo.append(t)
+    return seen
+
+
+def nobody_runs(reached):
+    """Test files that CI never starts. Nine suites once stood so, one of them red, and all believed them."""
+    return sorted(os.path.relpath(os.path.join(d, f), ROOT) for top in ("tools", "agent") for d, _, fs in os.walk(os.path.join(ROOT, top)) if "scratch" not in d.split(os.sep)
+                  for f in fs if re.match(r"test_.*\.(py|sh)$", f) and os.path.relpath(os.path.join(d, f), ROOT) not in reached)
+
+
+def proof_fault(ref, reached):
+    f, _, name = ref.partition("::")
+    s = text(f)
+    if not s:
+        return "no file %s" % f
+    if not name:
+        return "%s: want FILE::NAME" % ref
+    if f.startswith("crates/"):
+        return "" if re.search(r"#\[test\][^{}]*?\bfn %s\(" % re.escape(name), s) else "no test %s in %s" % (name, f)
+    if f not in reached:
+        return "CI does not run %s" % f
+    live = "\n".join(l for l in s.splitlines() if not l.lstrip().startswith("#"))
+    if f.endswith(".py"):
+        ok = re.search(r"^ *def %s\(" % re.escape(name), live, re.M)
+        if ok and re.search(r"@unittest\.skip\b[^\n]*\n(?: *@[^\n]*\n)* *def %s\(" % re.escape(name), live):
+            return "%s is skipped" % name
+    else:
+        ok = re.search(r'(?:ok|eq|suite) "%s"' % re.escape(name), live)
+    return "" if ok else "no check %r in %s" % (name, f)
+
+
+def check(rows_text, reached=None, cmds=None, keys=None):
+    """-> (faults, rows)."""
+    bad, rows, lines = [], [], rows_text.splitlines()
+    m = re.match(r"^# mpk\.guards 1 owed (\d+)$", lines[0] if lines else "")
+    if not m or len(lines) < 2 or lines[1].split("\t") != HEADER:
+        return ["guards.tsv: the first line is `# mpk.guards 1 owed N`, the second the header %s" % " ".join(HEADER)], rows
+    reached = ran_by_ci() if reached is None else reached
+    cmds = commands() if cmds is None else cmds
+    keys = adapter_keys() if keys is None else keys
+    for n, l in enumerate(lines[2:], 3):
+        c = l.split("\t")
+        if len(c) != len(HEADER):
+            bad.append("line %d: %d cells, want %d" % (n, len(c), len(HEADER)))
+            continue
+        r = dict(zip(HEADER, c))
+        rows.append(r)
+        say = lambda why: bad.append("line %d %s: %s" % (n, r["guard"], why))
+        name = re.split(r"[.:]", r["guard"])[0]
+        if name not in cmds and not re.match(r"^(install|crates?/|release|tests?)", name):
+            say("no such command")
+        if not r["promise"]:
+            say("no promise")
+        if r["kind"] in ("live", "unit"):
+            for ref in r["proof"].split(" + "):
+                why = proof_fault(ref, reached)
+                if why:
+                    say("the proof is gone: " + why)
+            if r["kind"] == "unit" and not r["note"]:
+                say("made-up figures only: the note says which live proof is owed")
+        elif r["kind"] == "real":
+            if not re.match(r"^20\d\d-\d\d-\d\d \S+.* \S+", r["proof"]):
+                say("a proof by hand is DATE MACHINE-CLASS WHAT")
+        elif r["kind"] == "-":
+            if not r["note"]:
+                say("the note says what it does instead of refusing")
+            if r["guard"] in cmds and any(STOPS.search(text(f)) for f in cmds[r["guard"]]):
+                say("listed as one that refuses nothing, but its code can refuse or stop")
+        else:
+            say("kind %r" % r["kind"])
+    seen = [r["guard"] for r in rows]
+    bad += ["%s stands twice" % g for g in sorted(set(seen)) if seen.count(g) > 1]
+    have = {re.split(r"[.:]", g)[0] for g in seen}
+    bad += ["%s has no row: what does it refuse or stop, and which test has seen it?" % c for c in sorted(cmds) if c not in have]
+    bad += ["runkit-experiment:%s has no row: a new adapter key is a guard with a proof, or `-`" % k for k in keys if "runkit-experiment:" + k not in seen]
+    bad += ["%s is a test that CI never starts" % t for t in nobody_runs(reached)]
+    owed = sum(r["kind"] == "unit" for r in rows)
+    if owed != int(m.group(1)):
+        bad.append("%d guards are proven on made-up figures only, the first line says %s: %s" % (
+            owed, m.group(1), "give the new one a live proof" if owed > int(m.group(1)) else "lower it, so that it stays so"))
+    return bad, rows
+
+
+def selftest():
+    good, reached, cmds, keys = text("tools/guard-check/guards.tsv"), ran_by_ci(), commands(), adapter_keys()
+    go = lambda t, **k: check(t, **dict(dict(reached=reached, cmds=cmds, keys=keys), **k))[0]
+    lines = good.splitlines()
+    live = next(i for i, l in enumerate(lines) if "\tlive\t" in l and "test_attacks.py::" in l)
+    unit = next(i for i, l in enumerate(lines) if "\tunit\t" in l)
+    alone = next(i for i, l in enumerate(lines[2:], 2) if "." not in l.split("\t")[0] and ":" not in l.split("\t")[0] and sum(x.split("\t")[0].split(".")[0] == l.split("\t")[0] for x in lines) == 1)
+    swap = lambda i, f: "\n".join(lines[:i] + [f(lines[i])] + lines[i + 1:])
+    wants = [("the list as it is", go(good), None),
+             ("a test that was removed", go(swap(live, lambda l: re.sub(r"::\w+", "::test_that_is_gone", l, count=1))), "the proof is gone: no check"),
+             ("a file that CI does not run", go(good, reached=reached - {"tools/runkit/test/test_attacks.py"}), "CI does not run tools/runkit/test/test_attacks.py"),
+             ("a test nobody runs", go(good, reached=reached - {"tools/runkit/test/test_hush.py"}), "test_hush.py is a test that CI never starts"),
+             ("a command without a row", go("\n".join(lines[:alone] + lines[alone + 1:])), "has no row"),
+             ("a new command", go(good, cmds=dict(cmds, **{"runkit-new": []})), "runkit-new has no row"),
+             ("a new adapter key", go(good, keys=keys + ["brand_new"]), "brand_new has no row"),
+             ("a guard that says it refuses nothing", go(good + "\nrunkit-guard\tx\t-\t\treads", cmds=cmds), "its code can refuse or stop"),
+             ("one more on made-up figures", go(good + "\n" + lines[unit].replace("\t", ".more\t", 1)), "give the new one a live proof"),
+             ("a proof by hand without a date", go(good + "\nrunkit-guard.x\tx\treal\tseen\t"), "DATE MACHINE-CLASS"),
+             ("an empty list", go(""), "the first line is")]
+    fail = 0
+    for name, got, want in wants:
+        ok = not got if want is None else any(want in g for g in got)
+        fail += not ok
+        print("%s guard-check: %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else ": " + "; ".join(got[:5])))
+    print("guard-check selftest: %d passed, %d failed" % (len(wants) - fail, fail))
+    return 1 if fail else 0
+
+
+def main(argv):
+    if argv == ["--selftest"]:
+        return selftest()
+    if argv and argv != ["--list"]:
+        print(__doc__)
+        return 0 if argv[0] in ("-h", "--help") else 2
+    bad, rows = check(text("tools/guard-check/guards.tsv"))
+    if argv:
+        for r in rows:
+            print("%-5s %-34s %s" % (r["kind"], r["guard"], r["promise"]))
+    for b in bad:
+        print("GUARD " + b)
+    n = lambda k: sum(r["kind"] == k for r in rows)
+    print("GUARD-CHECK verdict=%s guards=%d live=%d by_hand=%d made_up_only=%d no_guard=%d faults=%d" % (
+        "FAIL" if bad else "PASS", len(rows) - n("-"), n("live"), n("real"), n("unit"), n("-"), len(bad)))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -62,6 +62,16 @@ def cmd_export(a):
     return 0
 
 
+def judged(changed, missing, compared):
+    """1 = changed. 3 = nothing changed among what could be compared, but something is missing or nothing was there: that is not "the same"."""
+    if changed:
+        return 1
+    if missing or not compared:
+        print("framediff: NOT the same and not judged: %s" % ("%d missing from the second run" % missing if missing else "nothing to compare"), file=sys.stderr)
+        return 3
+    return 0
+
+
 def cmd_compare(a):
     import numpy as np
 
@@ -94,9 +104,9 @@ def cmd_compare(a):
     if a.json:
         print(json.dumps({"format": "framediff.compare", "version": 1, "targets": len(rs), "changed": changed, "missing": missing,
                           "new": len(set(cs) - set(rs)), "floor": a.floor, "rows": rows}))
-        return 1 if changed else 0
+        return judged(changed, missing, len(rs))
     print("targets=%d changed=%d missing=%d new=%d floor=%g (no noise model: use `judge` with repeated runs of the unchanged program)" % (len(rs), changed, missing, len(set(cs) - set(rs)), a.floor))
-    return 1 if changed else 0
+    return judged(changed, missing, len(rs))
 
 
 def _find_target(run_dir, key):
@@ -134,7 +144,7 @@ def cmd_ranges(a):
     r = ranges_mod.compare(a.ref, a.run)
     if a.json:
         print(json.dumps({"format": "framediff.ranges", "version": 1, **r}))
-        return 1 if r["differing"] else 0
+        return judged(len(r["differing"]), len(r["missing"]), r["total"])
     for k in r["differing"]:
         print("DIFFERING", k)
     for k in r["missing"]:
@@ -142,7 +152,7 @@ def cmd_ranges(a):
     for k in r["new"]:
         print("NEW", k)
     print("ranges=%d differing=%d missing=%d new=%d" % (r["total"], len(r["differing"]), len(r["missing"]), len(r["new"])))
-    return 1 if r["differing"] else 0
+    return judged(len(r["differing"]), len(r["missing"]), r["total"])
 
 
 def find_tool(flag, key, name):
@@ -180,22 +190,29 @@ def cmd_judge(a):
         d = os.path.join(a.work, "%02d" % i)
         export_mod.write(r, d, a.grid)
         dirs.append(d)
-    rc = 0
+    got = []
     if a.json:
         out = {"format": "framediff.judge", "version": 1, "runs": a.runs, "work": os.path.abspath(a.work)}
         for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
             r = subprocess.run(launch(rk) + [kind, "--json"] + extra + dirs, stdout=subprocess.PIPE, universal_newlines=True)
-            if r.returncode not in (0, 1):
+            if r.returncode not in (0, 1, 3):
                 return r.returncode
             out[kind] = json.loads(r.stdout)
-            rc = max(rc, r.returncode)
         print(json.dumps(out))
-        return rc
+        return together(out["sig"], out["digest"])
     for kind, extra in (("sig", ["--floor", str(a.floor)]), ("digest", [])):
         print("== runkit-compare %s" % kind)
         sys.stdout.flush()
-        rc = max(rc, subprocess.call(launch(rk) + [kind] + extra + dirs))
-    return rc
+        r = subprocess.call(launch(rk) + [kind] + extra + dirs)
+        if r not in (0, 1, 3):
+            return r
+        got.append(json.loads(subprocess.run(launch(rk) + [kind, "--json"] + extra + dirs, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout))
+    return together(*got)
+
+
+def together(sig, digest):
+    """One answer for pictures and buffers: a run without buffers is judged by its pictures, and the other way round."""
+    return judged(len(sig["changed"]) + len(digest["differ"]), len(sig["missing"]) + len(digest["missing"]), sig["keys"] + digest["stable"])
 
 
 def _parse_set(items, base):
@@ -320,6 +337,9 @@ def cmd_verdict(a):
         return 1 if any(k.startswith("MISMATCH") for k in c) else 0
     with open(a.file) as f:
         rows = verdicts_mod.parse_rows(f)
+    if not rows:
+        print("framediff: no row `name<TAB>max_ulp[<TAB>exact]` in %s" % a.file, file=sys.stderr)
+        return 3
     res = verdicts_mod.classify_rows(rows, a.temporal_re, a.approx_ulp)
     for n, u, v in res:
         print("%s\t%s\tmax_ulp=%g" % (n, v, u))

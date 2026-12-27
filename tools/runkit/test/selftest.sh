@@ -22,7 +22,10 @@ if [ -z "$only$PART" ]; then
   nj=${MPK_RUNKIT_SELFTEST_JOBS:-$(n=$(( $(getconf _NPROCESSORS_ONLN) / 2 )); [ $n -lt 3 ] && n=3; [ $n -gt 10 ] && n=10; echo $n)}
   # the longest first, so that none is left alone at the end
   first="slots queue build prio jobs gate"; parts="$first $(for p in $parts; do case " $first " in (*" $p "*) ;; (*) echo $p;; esac; done)"
-  printf '%s\n' $parts | xargs -P "$nj" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}
+  ALONE=realmem
+  together() { xargs -P "$1" -I{} env MPK_RUNKIT_SELFTEST_PART={} MPK_RUNKIT_TEST_DIR="$T/{}" bash -c 's=$(date +%s); bash "$0" > "$1/part-$2.txt" 2>&1; echo "$2 rc=$? secs=$(( $(date +%s) - s ))" >> "$1/parts.txt"' "$0" "$T" {}; }
+  printf '%s\n' $parts | grep -vx "$ALONE" | together "$nj"
+  echo "$ALONE" | together 1
   for p in $parts; do
     if grep -q '^FAIL ' "$T/part-$p.txt"; then grep -E '^(ok  |FAIL|  \|) ' "$T/part-$p.txt"      # with what a failed suite says of itself
     else grep -E '^(ok  |FAIL) ' "$T/part-$p.txt"; fi
@@ -33,7 +36,7 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=657
+  DECLARED=676
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -403,8 +406,18 @@ fi
 
 # ---------------------------------------------------------------- attacks: the real fault each guard exists for (test_attacks.py)
 if want attacks; then
-  for c in Guard Timeout Jobs; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
+  for c in Guard Start Timeout Jobs YieldTo Stall Remote SharedBuild RemoteDelete TimingLock Judges; do suite "attacks: $c" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" "$c"; done
 fi
+# takes real memory: a part of its own that runs when all others have ended (ALONE)
+if want realmem; then suite "attacks: RealMemory" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_attacks.py" RealMemory; fi
+
+# ---------------------------------------------------------------- suites that stood in the tree and that nobody ran
+if want hushes; then
+  for t in test_hush.py test_recordings.py test_hazards.py test_probejack_hazards.py; do suite "$t" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/$t"; done
+  mkdir -p "$T/dt" "$T/gc"; suite "test_difftrace.sh" env MPK_RUNKIT_TEST_DIR="$T/dt" bash "$ROOT/test/test_difftrace.sh"
+  suite "test_gpucap.sh" env MPK_RUNKIT_TEST_DIR="$T/gc" bash "$ROOT/test/test_gpucap.sh"
+fi
+if want locks; then mkdir -p "$T/lk"; suite "test_lock.sh" env MPK_RUNKIT_TEST_DIR="$T/lk" bash "$ROOT/test/test_lock.sh"; fi
 
 # ---------------------------------------------------------------- memfit / wired guard (injected fake limits)
 if want memfit; then
@@ -456,14 +469,14 @@ if want compare; then
   eq "compare digest N=3: exit 1 (b still stable and differs)" $rc 1
   echo "$out" | grep -q 'stable 3 noisy 2; ON differs on 1 stable keys \[.b.\]'; ok "compare digest N=3: c becomes noisy only with the third run ($out)" $?
   echo "$out" | grep -q 'baselines 3; noisy keys with ON outside the baseline set 1 \[.d.\]'; ok "compare digest N=3: d (ON=Y not in {4,X,4}) listed apart" $?
-  printf 'a\t1\nb\t2\nc\t3\nd\tX\n' > "$T/on2.tsv"
+  printf 'a\t1\nb\t2\nc\t3\nd\tX\ne\t5\n' > "$T/on2.tsv"
   "$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/n3.tsv" "$T/on2.tsv" >/dev/null; eq "compare digest N=3: ON inside baseline set is noise, exit 0" $? 0
   "$B/runkit-compare" digest "$T/off1.tsv" "$T/off2.tsv" "$T/off1.tsv" "$T/off2.tsv" "$T/on.tsv" | grep -q 'baselines 4'; ok "compare digest N=4 accepted" $?
   printf 'k1\t10,32,30\n' > "$T/h1.tsv"; printf 'k1\t10,20,30\n' > "$T/h2.tsv"; printf 'k1\t10,26,30\n' > "$T/h3.tsv"
   printf 'k1\t10,50,30\n' > "$T/hon.tsv"
   out=$("$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/h3.tsv" "$T/hon.tsv"); rc=$?
   echo "$out" | grep -q 'noise_max=12'; ok "compare sig N=4: noise is the largest pairwise distance ($out)" $?
-  printf 'k1\t10,28,30\n' > "$T/hin.tsv"
+  printf 'k1\t10,28,30\nk2\t100,100\nk3\t0,0\n' > "$T/hin.tsv"
   "$B/runkit-compare" sig --floor 12 "$T/g1.tsv" "$T/g2.tsv" "$T/h1.tsv" "$T/hin.tsv" >/dev/null; eq "compare sig N=3: value inside the baseline range passes" $? 0
 fi
 
@@ -855,10 +868,14 @@ PY
   out=$(shared "$W/own/runkit/bin/runkit")
   eq "drain: with that fault the second does not share, so the check sees it" "${out%% *} $(echo "${out#*| }" | tr ' ' '\n' | grep -c '^m')" "alone 3"
   faulty nocap 's/if not left and r.get("cap_s"):/if False:/'; ok "drain: the fault of a cap not looked at is in" $?
-  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- sleep 5)")
-  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 30 -- true)"); sleep 0.6
-  JB=$(jid "$("$R" start --class check --slots 2 -- true)"); sleep 1.5
+  # each step waits for the state of the one before: the long job holds until it is told, and the third comes when the queue is closed
+  rm -f "$W/go"
+  JH=$(jid "$("$R" start --class check --slots 2 --kind unseen2 --timeout 120 -- python3 "$W/until.py" "$W/go" 110)")
+  JM=$(jid "$("$W/nocap/runkit/bin/runkit" start --class measured --drain-max 600 -- true)")
+  MPK_RUNKIT_HEAVY_HELD=$MPK_RUNKIT_HEAVY_LOCK python3 "$W/until.py" closed 60
+  JB=$(jid "$("$R" start --class check --slots 2 -- true)")       # answers when the job runs or has said why it waits
   eq "drain: with that fault it closes the queue for the long job, so the check sees it" "$(st "$JB") $(st "$JH")" "queued running"
+  : > "$W/go"
   for j in $JM $JB $JH; do gone $j; done
   # standing aside has an end: a queue that always has a new long job
   seed longrefill 1800
@@ -1307,6 +1324,8 @@ if want build; then
   out=$(MPK_LABFARM_REMOTE_RUNKIT=$F/oldrunkit "$R" build --hosts alpha --max-queue 9 -- true 2>/dev/null); rc=$?
   eq "build: non-JSON job listing -> host skipped, 75" $rc 75
   echo "$out" | grep -q 'HOST alpha skipped: unreadable job listing'; ok "build: says the listing was unreadable" $?
+  printf '#!/bin/sh\necho "Traceback: broken" >&2\nexit 1\n' > "$F/deadrunkit"; chmod +x "$F/deadrunkit"
+  MPK_LABFARM_REMOTE_RUNKIT=$F/deadrunkit "$R" build --hosts alpha --max-queue 9 -- true >/dev/null 2>&1; eq "build: a remote runkit that crashes is no empty queue, 75" $? 75
   # verified artefacts
   python3 -I "$F/killall.py" "$F"/hosts/alpha/jobs/2*[0-9a-f].json "$F"/hosts/beta/jobs/2*[0-9a-f].json 2>/dev/null
   mkdir -p "$F/work" "$F/dest"
@@ -1316,6 +1335,9 @@ if want build; then
   [ -x "$F/dest/out.bin" ] && [ -f "$F/dest/lib/x.so" ] && [ -f "$F/dest/labfarm.manifest.json" ]; ok "build artefacts: files and manifest in --dest, exec bit kept" $?
   "$LF" verify "$F/dest/labfarm.manifest.json" >/dev/null; eq "verify: the local copy matches" $? 0
   echo tampered >> "$F/dest/out.bin"; "$LF" verify "$F/dest/labfarm.manifest.json" >/dev/null 2>&1; eq "verify: a changed file is refused (78)" $? 78
+  mkdir -p "$F/dest3" "$F/work/void"
+  "$R" build --hosts alpha --max-queue 9 --cwd "$F/work" --artefact out.bin --artefact shut.bin --dest "$F/dest3" -- bash -c 'echo x > shut.bin; chmod 000 shut.bin' >/dev/null 2>&1; eq "build artefacts: one that cannot be read -> exit 1" $? 1
+  "$R" build --hosts alpha --max-queue 9 --cwd "$F/work" --artefact out.bin --artefact void --dest "$F/dest3" -- true >/dev/null 2>&1; eq "build artefacts: an empty directory -> exit 1" $? 1
   "$LF" verify "$F/nosuch.json" >/dev/null 2>&1; eq "verify: a missing manifest is exit 3" $? 3
   # seeded: the copy is corrupted in transit -> mismatch, nothing moved into dest
   printf '#!/bin/bash\nh=$1; shift\nunset MPK_RUNKIT_HEAVY_LOCK\nexport MPK_RUNKIT_HOME=%s/hosts/${h#user@}\ncase "$1" in *" && cat "*) bash -c "$1"; echo X; exit 0;; esac\nexec bash -c "$1"\n' "$F" > "$F/badssh"; chmod +x "$F/badssh"

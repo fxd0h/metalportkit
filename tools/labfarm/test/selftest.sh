@@ -113,6 +113,18 @@ if want run; then
   # a dead holder's lock is taken over
   mkdir -p "$T/a/.labfarm/locks/slot0"; echo 999999 > "$T/a/.labfarm/locks/slot0/pid"
   eq "stale slot lock (dead pid) is reclaimed" "$($L run a --wait 5 -- echo ok 2>/dev/null)" ok
+  # the wrapper killed with SIGKILL: its job still runs, so the slot is not free, neither for the next job nor in the report
+  ( $L run a -- sh -c 'echo $$ > '"$T"'/kj; exec sleep 6' >/dev/null 2>&1 & ); for _ in $(seq 50); do [ -s "$T/kj" ] && break; sleep 0.1; done
+  kill -9 "$(cat "$T/a/.labfarm/locks/slot0/pid")"; sleep 0.3
+  kill -0 "$(cat "$T/kj")" 2>/dev/null; ok "killed wrapper: its job goes on (the case is a real one)" $?
+  eq "killed wrapper: the slot stays taken while the job runs" "$(rc $L run a --wait 1 --poll 1 -- true)" 75
+  case "$($L status 2>/dev/null | grep '^a ')" in *slots_busy=1/1*) r=0;; *) r=1;; esac; ok "killed wrapper: the report counts the slot" $r
+  eq "killed wrapper: the slot is free when the job has ended" "$($L run a --wait 15 --poll 1 -- echo ok 2>/dev/null)" ok
+  # a wrapper told to end, with a job that does not listen
+  rm -f "$T/kj"; ( $L run a -- sh -c 'trap "" TERM; echo $$ > '"$T"'/kj; sleep 3; sleep 3' >/dev/null 2>&1 & ); for _ in $(seq 50); do [ -s "$T/kj" ] && break; sleep 0.1; done
+  kill -TERM "$(cat "$T/a/.labfarm/locks/slot0/pid")"; sleep 0.5
+  eq "ended wrapper: the slot stays taken while its job runs" "$(rc $L run a --wait 1 --poll 1 -- true)" 75
+  eq "ended wrapper: the slot comes back" "$($L run a --wait 15 --poll 1 -- echo ok 2>/dev/null)" ok
   eq "wait limit -> 75 when the slot is held" "$( ( $L run a -- sleep 3 >/dev/null 2>&1 & sleep 0.8; $L run a --wait 1 --poll 1 -- true >/dev/null 2>&1; echo $?; wait ) | tail -1)" 75
 fi
 
@@ -210,6 +222,13 @@ EOF
   touch -t 202001010000 "$T/discard/key-old1"; $L ci rotate >/dev/null; [ ! -e "$T/discard/key-old1" ]; ok "discard older than discard_days is deleted" $?
   ( cd "$T/work" && git checkout -q main && echo 3 > f && git commit -q -am three && git push -q origin main )
   MPK_LABFARM_TEST_DISK_GB=0.5 $L ci once >/dev/null 2>&1; $L ci status | tail -1 | grep -q skipped-disk; ok "below the fail floor a build is skipped and logged" $?
+  # a changed work tree: git refuses the checkout, and the old commit must not be built under the new name
+  echo mine > "$T/ci-src/f"; $L ci once > "$T/ci5.out" 2>&1; sha_m=$(git -C "$T/work" rev-parse main); ( cd "$T/work" && echo 4 > f && git commit -q -am four && git push -q origin main ); sha_n=$(git -C "$T/work" rev-parse main)
+  $L ci once > "$T/ci6.out" 2>&1; row=$($L ci status | grep "$sha_n"); echo "$row" | grep -q '	fail	.*checkout'; ok "ci: a refused checkout is logged as fail ($row)" $?
+  ! grep -rqs "$sha_n" "$T"/artefacts/key-*/sha; ok "ci: nothing is built after a refused checkout" $?
+  git -C "$T/ci-src" checkout -q -f HEAD
+  cp "$T/protect.tsv" "$T/protect.full"; : > "$T/protect.tsv"; mkdir -p "$T/artefacts/key-old2"; touch -t 202001010000 "$T/artefacts/key-old2"; before=$(ls "$T/artefacts" | wc -l)
+  $L ci rotate >/dev/null; eq "empty protect file: nothing moves" "$(ls "$T/artefacts" | wc -l)" "$before"; cp "$T/protect.full" "$T/protect.tsv"
   mv "$T/protect.tsv" "$T/protect.gone"; before=$(ls "$T/artefacts" | wc -l); $L ci rotate >/dev/null; eq "unreadable protect file: nothing moves" "$(ls "$T/artefacts" | wc -l)" "$before"
 fi
 
@@ -293,7 +312,7 @@ if want incremental; then
   eq "list-present failing fails closed" "$(rc $L incremental --state $I/st --list-needed "cat $I/need" --list-present false --compile true)" 1
 fi
 
-DECLARED=90   # a full run executes exactly this many checks
+DECLARED=99   # a full run executes exactly this many checks
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then echo "FAIL declared count: ran $((pass + fail)), declared $DECLARED"; fail=$((fail + 1)); fi
 echo "labfarm selftest: $pass passed, $fail failed (work dir $T)"
 [ $fail = 0 ]

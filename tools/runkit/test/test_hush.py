@@ -15,7 +15,7 @@ class Hush(unittest.TestCase):
                                    "p=[subprocess.Popen(b) for _ in range(2)]\nprint(*[x.pid for x in p],flush=True)\ntime.sleep(60)\n"], stdout=subprocess.PIPE, universal_newlines=True)
         self.busy, self.run_ = map(int, self.s.stdout.readline().split())
         self.stranger = subprocess.Popen(BUSY)
-        time.sleep(1.5)
+        time.sleep(3)           # a process younger than 2 s is not held
 
     def tearDown(self):
         for p in (self.busy, self.run_, self.s.pid, self.stranger.pid):

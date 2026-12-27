@@ -55,7 +55,12 @@ def answer(client, what, why):
 
 
 def pre_tool(client, d):
-    guards, cmd = on(), command_of(client, d)
+    cmd, why = command_of(client, d), h.load()[1]
+    if why and isinstance(cmd, str) and cmd:
+        if not cmd.startswith("MPK_ASKED=1 "):
+            answer(client, "deny", h.BROKEN % why)
+        return
+    guards = on()
     if not guards or not isinstance(cmd, str) or not cmd:
         return
     sys.path.append(os.path.join(ROOT, "tools", "lib"))
@@ -81,20 +86,20 @@ def session_start(client, d):
         s = json.loads(p.stdout)
     except ValueError:
         s = {"connected": False, "why": "its state cannot be read (%s)" % p.stderr.strip()[-200:], "fix": "metalportkit doctor --client " + client}
+    broken = h.load()[1]
     text = NOTICE % "Its MCP server `metalportkit` has one tool for each question:" if s["connected"] else OFF % (s["why"], s["fix"])
+    if broken:
+        text = "metalportkit: %s: every shell command is refused until it is mended.\n%s" % (broken, text)
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}) if client == "agy" else text)
 
 
 def main():
     if sys.argv[1:] == ["--guards"]:
-        p = h.config_path()
-        if os.path.exists(p):
-            try:
-                json.load(open(p))
-            except ValueError as e:
-                sys.stderr.write("%s is not JSON (%s): no guard is on\n" % (p, e))
-                sys.exit(1)
-        print(" ".join(on()) or "none (none is set in %s)" % p)
+        why = h.load()[1]
+        if why:
+            sys.stderr.write("%s: every shell command is refused until it is mended\n" % why)
+            sys.exit(1)
+        print(" ".join(on()) or "none (none is set in %s)" % h.config_path())
         return
     client, event = sys.argv[1:3]
     try:

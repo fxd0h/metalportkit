@@ -22,6 +22,7 @@ test = 3600
 idle_min = 20                 # report a job with ~0% CPU (tree) and no output growth for this many minutes (0 = off)
 idle_poll = 10                # seconds between idle samples
 heartbeat = 5                 # seconds between heartbeats written to the job record
+yield_to = ["my-editor"]      # jobs stand still while this program runs (NAME or 'NAME ARGS_REGEX'); --yield-to and --no-yield for one job
 drain_max_s = 120             # a waiting measured or timing job closes the queue at most this long, then stands aside (0 = no limit); --drain-max wins
 drain_patience_s = 1200       # after standing aside this long it holds the queue until the running jobs end (0 = never)
 hold_min = 6                  # queue report: a job that held its place this long (0 = off) ...
