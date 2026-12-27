@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import warnings
 
@@ -257,10 +258,10 @@ class YieldTo(Base):
         self.file("tick.py", self.TICK)
 
     def open_app(self, seconds=60):
-        p = subprocess.Popen([self.app, str(seconds)])
-        self.left.append(p.pid)
-        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
-        return p
+        """As a person opens it: below nobody of ours, also when this suite itself runs as a job."""
+        out = subprocess.run(["sh", "-c", '"$0" "$1" > /dev/null 2>&1 & echo $!', self.app, str(seconds)], capture_output=True, text=True).stdout
+        self.left.append(int(out))
+        return types.SimpleNamespace(pid=int(out), kill=lambda: os.kill(int(out), signal.SIGKILL), wait=lambda: self.until("it is gone", lambda: not alive(int(out))))
 
     def size(self):
         return tuple(os.path.getsize(self.d + "/n" + x) if os.path.exists(self.d + "/n" + x) else 0 for x in "23")
