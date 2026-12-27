@@ -252,7 +252,8 @@ for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lo
 process names, `pid_files`: the experiment refuses to start a run beside a running copy; `lock.busy_regex` is retired
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
-run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
+run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `turns` (`files`: a glob, `mine`: a name; a file that matches under another name says that
+somebody else has the machine: no start, exit 75, and a series ends before its next run; `MPK_RUNKIT_TURN` names yours too), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `ci`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`). An in-run run finds for itself how long each arm took after a
 change to stay inside the noise of its block's end (bins of 1 s, median over the arm's blocks; a block under 4 s is too short to tell), says it
 (`SETTLING`, `settling`) and is VOID when `settle_s` is below it. The noise is at least `inrun.settle_tol_pct` (left out: `decision.equiv_pct`).

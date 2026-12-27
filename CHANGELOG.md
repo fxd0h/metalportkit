@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A verdict on speed says what the series can see: `CANNOT TELL (sees 3.00 %, measured 1.20 %; 9 more pairs would see it in 8 of 10 series)`. The new rule
+  (Student's t and all exchanges of the runs must agree) calls two equal programs faster or slower in at most 5 % of 10,000 made-up series for each of ten forms of
+  noise; the bootstrap before it did so in 9 % with 3 runs a side and 35 % with 2. Two runs a side are no verdict any more, one gives figures only.
+  `INCONCLUSIVE` is now `CANNOT TELL`; `decision.resamples` and `seed` change nothing. The same rule in `runkit-compare fields` (`by_luck` is gone, `told` and
+  `sees` are new), `runkit-ab-read` and `runkit-speed-gate` (new exit 3).
+- A log with `disturbs=order,cost:4%` (a timer that changes what it measures) is not ranked by `runkit-passtimes` (exit 4), and `runkit-experiment`,
+  `runkit-compare fields`, `runkit-speed-gate` and `runkit-passtimes compare` do not compare it with one that was measured in another way.
+- `runkit-gpucap`: a capture that lost a texture file, or half of it, was drawn as if it were whole. `capture` writes the list of files, `inspect` and `profile`
+  refuse (78) what does not fit it.
+- `runkit-experiment`, adapter key `turns`: no series starts, or goes on, while a turn file of somebody else stands there.
 - `tools/guard-check`: a list of every guard with what it promises and the test that has seen it stop the real fault; CI is red for a guard without a row, a proof that is gone
   or skipped, a test file that CI never starts (nine stood so, one was red), and one more guard that is proven on made-up figures only.
 - Mended, each with an attack that was red before: `runkit-remote-guard` (a folder that holds a share, sshfs, `--opt=PATH`, other letters, `sh -c`), `runkit-timing` (two took a dead

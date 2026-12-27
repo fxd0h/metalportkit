@@ -609,6 +609,22 @@ class EndToEnd(unittest.TestCase):
         r, _ = experiment(d)
         self.assertEqual(r.returncode, 78, r.stderr)
 
+    def test_the_turn_of_another_owner(self):
+        """Seen: turns were files with an owner's name, and a series started while another one's file stood there."""
+        d = os.path.join(TEST, "e2e-turns")
+        adapter(d, turns={"files": "turn-*", "mine": "turn-me"})
+        arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
+        write(os.path.join(d, "turn-me"), "mine\n")
+        spec, turn = {"files": "turn-*", "mine": "turn-me"}, lambda: E.not_my_turn(spec, d)
+        self.assertEqual(turn(), "")
+        write(os.path.join(d, "turn-ana"), "until 23:00, menus\n")
+        r, _ = experiment(d)
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertRegex(r.stdout + r.stderr, r"turn-ana \(until 23:00, menus\)")
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs", "00-base", "launcher.out")))
+        spec = {"file": "x"}
+        self.assertRaises(E.EngineError, turn)
+
     def test_quiet_gate(self):
         d = os.path.join(TEST, "e2e-quiet")
         probe = write(os.path.join(d, "probe.sh"), "#!/bin/sh\necho gpu=50 cpu=10\n")
@@ -1673,7 +1689,7 @@ class Criteria(unittest.TestCase):
         adapter(d, decision={"min_n": 1})
         arms(d, [("base", "-"), ("fast", "APP_FAST=1")])
         p = crit(d, set={"equiv_pct": {"value": 0.5, "why": "half a percent matters here"}})
-        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "1", "--criteria", p])
+        r, v = experiment(d, extra=["--mode", "abab", "--repeats", "3", "--criteria", p])
         self.assertEqual(v["verdict"], "PASS", r.stdout + r.stderr)
         self.assertIn("equiv_pct: 1.0 -> 0.5", v["criteria"]["changes"][0])
         with open(os.path.join(d, "out", "plan.json")) as f:
@@ -2089,7 +2105,7 @@ class Clock(unittest.TestCase):
     def runs(self, name, a, base=(20.0, 1600), cand=(23.0, 1200), clock=True):
         """The candidate needs 27.6 Mcycles for the base's 32, and yet 23 ms for 20."""
         out = []
-        for i, (arm, (ms, mhz)) in enumerate((("base", base), ("cand", cand), ("cand", cand), ("base", base))):
+        for i, (arm, (ms, mhz)) in enumerate((("base", base), ("cand", cand), ("cand", cand), ("base", base), ("base", base), ("cand", cand))):
             log = write(os.path.join(TEST, "clock-" + name, "%d.log" % i), "".join("stats t=%d gpu_ms=%.2f\n%s" % (t, ms + i * 0.01, "sensors gpu %d MHz\n" % mhz if clock and t % 2 else "") for t in range(9)))
             t = E.parse_log_file(log, a)
             r = {"idx": i, "arm": arm, "mode": "abab", "verdict": "PASS", "reasons": [], "label": "one", "log": log, "world_t": 0.0, "metric_field": E.CK.name(a["metric"]), "env_hash": "e", "binary_sha": "s",

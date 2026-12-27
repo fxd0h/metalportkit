@@ -286,9 +286,9 @@ class T(unittest.TestCase):
         b, a = [self.p("times", "before")], [self.p("times", "after")]
         r = self.says(self.idle.call("did_speed_change", before=b, after=a), "Yes, slower: shadows 4.02 to 5.42")
         self.assertNotIn("sky", r["answer"])
-        self.says(self.idle.call("did_speed_change", before=b, after=b), "No stage got slower")
-        self.says(self.idle.call("did_speed_change", before=a, after=b), "No stage got slower", "Faster: ", "shadows")
-        self.says(self.idle.call("did_speed_change", before=[self.p("times", "before", "r0.tsv")], after=[self.p("times", "after", "r0.tsv")]), "Cannot tell: 1 repeats against 1", "3 a side are the least")
+        self.says(self.idle.call("did_speed_change", before=b, after=b), "Cannot tell: total: these repeats see no change under 0.743 ms (6.0 %)")     # one stage is that noisy
+        self.says(self.idle.call("did_speed_change", before=a, after=b), "Faster: ", "shadows")
+        self.says(self.idle.call("did_speed_change", before=[self.p("times", "before", "run0.tsv")], after=[self.p("times", "after", "run0.tsv")]), "Cannot tell: 1 repeats against 1 show no noise", "3 a side are the least")
 
     def test_cancel_takes_only_this_sessions_jobs(self):
         s = Server(dict(self.env, MPK_ALLOW_QUEUE="1", MPK_RUNKIT_HOME=self.p("cancel-home"), MPK_RUNKIT_HEAVY_LOCK=self.p("cancel.lock")))

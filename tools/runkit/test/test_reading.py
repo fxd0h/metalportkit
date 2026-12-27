@@ -112,6 +112,17 @@ class Fields(unittest.TestCase):
         r = go("runkit-speed-gate", "compare", "--ref", *ref, "--cand", *cand)[0]
         self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
 
+    def test_a_capture_that_is_not_whole_is_refused(self):
+        t = os.path.dirname(write("index", "cap", "x.gputrace", "index"))
+        write("p" * 1000, "cap", "x.gputrace", "MTLTexture-1")
+        write(json.dumps({"files": {"index": 5, "MTLTexture-1": 1000}}), "cap", "x.gputrace.capture.json")
+        for what, how in (("500 bytes of 1000", lambda p: os.truncate(p, 500)), ("MTLTexture-1: gone", os.remove)):
+            how(os.path.join(t, "MTLTexture-1"))
+            for cmd in ("inspect", "profile"):
+                r = go("runkit-gpucap", cmd, t, "--out", os.path.join(TEST, "cap", "out"))[0]
+                self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+                self.assertIn(what, r.stdout + r.stderr)
+
     def test_wrong_use(self):
         p = write(log(20), "use", "x.log")
         for a in (["--field", "a b", p], ["--field", "x", "--where", "x~1", p], ["--field", "x"], ["--field", "x", "--line", "(", p], ["--field", "frame_ms", "--base", "nope", p]):

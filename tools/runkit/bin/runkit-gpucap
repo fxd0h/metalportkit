@@ -185,7 +185,7 @@ def capture(a):
         say(f"capture took over {a.capture_max}s: stopped")
         res, p = "", None
     meta = {"pid": pid, "boundary": b, "count": a.count, "out": out, "seconds": round(time.time() - t1, 1),
-            "frame_at_start": log_frame(a.wait_log, rx) if a.wait_log else None, "gpucapture": res[-4000:]}
+            "frame_at_start": log_frame(a.wait_log, rx) if a.wait_log else None, "gpucapture": res[-4000:], "files": files_of(out)}
     with open(out + ".capture.json", "w") as f:
         json.dump(meta, f, indent=1)
     tail = "\n".join(res.strip().splitlines()[-6:])
@@ -493,8 +493,33 @@ def pick_targets(encoders, specs, auto, pool=None, lastdraw=None):
     return out
 
 
+def files_of(trace):
+    """{name: bytes} of the files of a capture."""
+    return {os.path.relpath(os.path.join(d, f), trace): os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(trace) for f in fs if not os.path.islink(os.path.join(d, f))}
+
+
+def cut(trace):
+    """Why the capture is not the one that was made, or "". The replay itself says nothing: a texture whose file is gone or cut in half was drawn and
+    exported as if it were whole (seen on a real capture)."""
+    try:
+        with open(trace + ".capture.json") as f:
+            want = json.load(f).get("files")
+    except (OSError, ValueError):
+        want = None
+    if not want:
+        say(f"no list of files beside {trace} (runkit-gpucap capture writes one): not checked whether the capture is whole")
+        return ""
+    have = files_of(trace)
+    bad = ["%s: %s" % (n, "gone" if n not in have else "%d bytes of %d" % (have[n], b)) for n, b in sorted(want.items()) if have.get(n) != b]
+    return "; ".join(bad[:6]) + (" and %d more" % (len(bad) - 6) if len(bad) > 6 else "")
+
+
 def inspect(a, trace=None):
     trace = os.path.abspath(trace or a.trace)
+    bad = cut(trace)
+    if bad:
+        say(f"REFUSED: the capture is not whole: {bad}. Capture again")
+        return 78
     out = os.path.abspath(a.out)
     os.makedirs(os.path.join(out, "targets"), exist_ok=True)
     t0 = time.time()
@@ -696,6 +721,10 @@ def counter_series(sess, out):
 
 def profile(a):
     trace, out = os.path.abspath(a.trace), os.path.abspath(a.out)
+    bad = cut(trace)
+    if bad:
+        say(f"REFUSED: the capture is not whole: {bad}. Capture again")
+        return 78
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
     sess = Session(trace, a.timeout, outdir=out)

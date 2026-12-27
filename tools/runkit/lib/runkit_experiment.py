@@ -13,6 +13,7 @@ label only, written as verdict.json. Formats: docs in tools/runkit/README.md ("r
 """
 import calendar
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -70,6 +71,7 @@ DEFAULTS = {
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
     "screen": None,                     # "on": a lit, unlocked screen from start to end, else no start and VOID; "any" or left out: it runs and the verdict warns
     "held_back": None,                  # {"gpu_busy_pct" (60), "power_under_pct" (70), "clock_under_pct" (95), "usual": {"system_w","gpu_mhz"}, "min_earlier" (3)}: a run of a busy GPU in the fast mode far under the usual power and clock is VOID; on with `machine`, false = off
+    "turns": None,                      # {"files": GLOB, "mine": NAME}: a file of that kind with another name = somebody else has the machine, no start
     "disk": {"min_free_gb": 0.0, "max_total_gb": 0.0, "paths": []},
     "decision": {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
@@ -1796,6 +1798,9 @@ class Engine:
 
     def run(self):
         self.need_proofs()
+        turn = not_my_turn(self.a.get("turns"), os.path.dirname(self.a["_path"]))
+        if turn:
+            raise EngineError("nothing was started: " + turn, 75)
         if self.a.get("screen") == "on":
             now = runkit_screen.read()
             if not runkit_screen.lit(now):
@@ -1849,6 +1854,11 @@ class Engine:
             for arm, mode, cands in todo:
                 if arm["label"] in out:
                     continue
+                turn = not_my_turn(self.a.get("turns"), os.path.dirname(self.a["_path"]))
+                if turn:
+                    ended = "after run %d of %d: %s" % (len(runs), len(todo), turn)
+                    self.log("SERIES ENDED " + ended)
+                    break
                 runs.append(self.run_one(len(runs), arm, mode, cands=cands))
                 ended = self._go_on(runs, out, len(todo))
                 if ended:
@@ -1929,6 +1939,20 @@ def last_before(samples, field, t):
 
 def sh(x):
     return "'" + str(x).replace("'", "'\\''") + "'"
+
+
+def not_my_turn(spec, base):
+    """People and agents take turns by files (one each, the owner in its name). -> whose turn it is instead of mine, or ""."""
+    if not spec:
+        return ""
+    if not isinstance(spec, dict) or not isinstance(spec.get("files"), str) or set(spec) - {"files", "mine"}:
+        raise EngineError("adapter turns: wants {\"files\": GLOB, \"mine\": NAME}, got %r" % (spec,))
+    mine = os.environ.get("MPK_RUNKIT_TURN") or spec.get("mine")
+    other = []
+    for p in sorted(glob.glob(os.path.join(base, os.path.expanduser(spec["files"])))):
+        if os.path.basename(p) != mine:
+            other.append("%s (%s)" % (p, last_line(p)))
+    return "it is somebody else's turn: %s; wait until the file is gone, or say which one is yours with turns.mine or MPK_RUNKIT_TURN" % "; ".join(other) if other else ""
 
 
 # ---------------------------------------------------------------------------------------------- the verdict
@@ -2043,7 +2067,7 @@ def judge(plan, runs, a):
                     comp["beside_base"] = {"n": len(pct), "median_pct": round(D.median(pct), 3), "low_pct": round(pct[0], 3), "high_pct": round(pct[-1], 3)}
             comp["clock"], other_clock = CK.beside(a["metric"], [b for r in good for b in near_base(r.get("blocks", []), c["label"] if many else None)],
                                                    [b for r in good for b in r.get("blocks", []) if b["arm"] == "cand" and b["value"] is not None and (not many or b["label"] == c["label"])])
-            if other_clock and d["verdict"] != "VOID":
+            if other_clock and d["decision"] != "VOID":
                 for k in D.FIGURES:
                     comp.pop(k, None)
                 comp.update(decision="VOID", verdict="VOID", why=other_clock)
@@ -2077,7 +2101,7 @@ def judge(plan, runs, a):
                 "base": _prov(base, [r for r in br if r["label"] == lab], lab, len(bu), min(covb) if covb else None, unit, src),
                 "cand": _prov(c, [r for r in cr if r["label"] == lab], lab, len(cu), min(covc) if covc else None, unit, src)})
             d["clock"], other_clock = CK.beside(a["metric"], [r["metric"] for r in br if r["label"] == lab], [r["metric"] for r in cr if r["label"] == lab])
-            if other_clock and d["verdict"] != "VOID":
+            if other_clock and d["decision"] != "VOID":
                 d.update(decision="VOID", verdict="VOID", why=other_clock, refused="clock")
                 guards.append("refused, two clocks: %s: %s" % (c["label"], other_clock))
             if work and bu and cu:
@@ -2098,6 +2122,8 @@ def judge(plan, runs, a):
             if not br or not cr:
                 why = "no valid runs on %s" % ("both arms" if not br and not cr else ("the base" if not br else "the candidate"))
             comp.update(decision="VOID", verdict="VOID", why=why + dropped, per_label=per, runs_per_label=counts)
+            if len(per) == 1 and per[0].get("delta") is not None:      # the figures are shown, and they are no verdict
+                comp.update({k: per[0].get(k) for k in D.FIGURES + ("n_base", "n_cand", "provenance", "clock")}, why=per[0]["why"] + dropped)
         else:
             words = [d["verdict"] for d in judged]
             decs = sorted({d["decision"] for d in judged})
