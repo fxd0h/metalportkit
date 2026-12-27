@@ -99,6 +99,6 @@ heavy_wired_pct = 50          # runkit doctor warns about a missing watcher from
 # margin_pct = 10
 # rt_gb = 2            # runtime: stop when unwired headroom < max(rt_gb, rt_pct % of RAM)
 # rt_pct = 4
-# rt_avail_mb = 256    # ... or available memory (free+inactive+speculative+purgeable) below this
+# rt_avail_mb = 256    # ... or memory macOS can give back without writing or compressing (free, purgeable, clean file cache) below this
 # poll_ms = 250
 # gpu_pct = 95         # GPU in-use may reach this % of the GPU limit

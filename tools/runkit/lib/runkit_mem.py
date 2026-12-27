@@ -8,11 +8,11 @@ Two decisions, both pure functions of a snapshot (so they are tested with fake n
   fits(snap, need)      before the job: will `need` more wired bytes leave the system its floor?
   runtime_low(snap)     while it runs: is the system closer to the edge than the runtime floor?
 Floors: pre-flight keeps max(margin_gb, margin_pct of RAM) unwired; runtime aborts below max(rt_gb, rt_pct of RAM)
-unwired, or when available memory (free + inactive + speculative + purgeable) is below rt_avail_mb.
+unwired, or when ready memory (what macOS gives back without writing or compressing: ready_pages()) is below rt_avail_mb.
 Settings (env MPK_RUNKIT_MEMGUARD_<KEY>, or [memguard] in runkit.toml): margin_gb 3, margin_pct 10, rt_gb 2, rt_pct 4,
 rt_avail_mb 256, poll_ms 250, gpu_pct 95 (GPU in-use above this share of the GPU limit counts as not fitting).
-Test hook: MPK_RUNKIT_MEM_FAKE=memsize_mb=..,wired_mb=..,avail_mb=..,gpu_limit_mb=..,gpu_inuse_mb=.. (fields not given
-come from the machine), or MPK_RUNKIT_MEM_FAKE_FILE=F with the same pairs, re-read at every sample."""
+Test hook: MPK_RUNKIT_MEM_FAKE=memsize_mb=..,wired_mb=..,avail_mb=..,gpu_limit_mb=..,gpu_inuse_mb=.. (ready_mb: as
+avail_mb when not given; the other fields not given come from the machine), or MPK_RUNKIT_MEM_FAKE_FILE=F with the same pairs, re-read at every sample."""
 import ctypes, os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import runkit_config as cfg
@@ -32,6 +32,15 @@ def clean_pages(file_backed, inactive, speculative):
     so at least file_backed - inactive - speculative file-backed pages are active. The system does not say which of
     them are dirty (they must be written first) or are the code running programs need, so only CLEAN_SHARE counts."""
     return int(max(0, file_backed - inactive - speculative) * CLEAN_SHARE)
+
+
+def ready_pages(free, purgeable, file_backed, speculative):
+    """macOS: pages a program can have at once: free (speculative ones are in it), purgeable, and clean file cache.
+
+    Not the inactive pages: most of them can be anonymous, and those must be compressed or swapped out first. Counted
+    as available, they kept a 3 GB floor silent over 22 GB of dirty memory on a 24 GB Mac. The system does not say
+    which file-backed pages are dirty or hold running code, so only CLEAN_SHARE of them counts."""
+    return int(free + purgeable + max(0, file_backed - speculative) * CLEAN_SHARE)
 
 
 def _run(cmd):
@@ -70,7 +79,7 @@ _host = []
 
 
 def _vm_native():
-    """-> (wired, avail, clean) bytes from host_statistics64, the call behind vm_stat (some microseconds), or None."""
+    """-> (wired, avail, clean, ready) bytes from host_statistics64, the call behind vm_stat (some microseconds), or None."""
     if sys.platform != "darwin":
         return None
     try:
@@ -87,12 +96,13 @@ def _vm_native():
     # free (with speculative) 0, active 1, inactive 2, wired 3, nine 64-bit counters (4..21), purgeable 22, speculative 23
     pg = os.sysconf("SC_PAGE_SIZE")
     # external (file-backed) 34
-    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg, clean_pages(buf[34], buf[2], buf[23]) * pg
+    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg, clean_pages(buf[34], buf[2], buf[23]) * pg, ready_pages(buf[0], buf[22], buf[34], buf[23]) * pg
 
 
 def snapshot(gpu=True):
     """-> dict of bytes: memsize, wired, avail (free+inactive+speculative+purgeable; Linux: MemAvailable), clean (file
-    cache beyond avail that admission may count, clean_pages(); the guards do not), gpu_limit, gpu_inuse.
+    cache beyond avail that admission may count, clean_pages(); the guards do not), ready (ready_pages(): what the runtime floor looks at; Linux: avail), gpu_limit,
+    gpu_inuse.
     gpu=False leaves the two GPU figures out: no process is started, so a guard can look several times a second."""
     fk = _fake()
     s = {}
@@ -104,12 +114,14 @@ def snapshot(gpu=True):
         except (OSError, ValueError):
             s["memsize"] = 0
     s["clean"] = 0
+    native = None if "wired_mb" in fk and "avail_mb" in fk else _vm_native()
     if "wired_mb" in fk and "avail_mb" in fk:
-        s["wired"], s["avail"] = fk["wired_mb"] * MIB, fk["avail_mb"] * MIB
-    elif _vm_native():
-        s["wired"], s["avail"], s["clean"] = _vm_native()
+        s["wired"] = fk["wired_mb"] * MIB
+        s["avail"] = s["ready"] = fk["avail_mb"] * MIB
+    elif native:
+        s["wired"], s["avail"], s["clean"], s["ready"] = native
         if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
-        if "avail_mb" in fk: s["avail"], s["clean"] = fk["avail_mb"] * MIB, 0
+        if "avail_mb" in fk: s["avail"], s["clean"], s["ready"] = fk["avail_mb"] * MIB, 0, fk["avail_mb"] * MIB
     else:
         out = _run(["vm_stat"])
         ps = re.search(r"page size of (\d+) bytes", out)
@@ -118,15 +130,19 @@ def snapshot(gpu=True):
         s["wired"] = pg("wired down") * ps
         s["avail"] = (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps
         backed = re.search(r"File-backed pages:\s+(\d+)", out)
-        s["clean"] = clean_pages(int(backed.group(1)) if backed else 0, pg("inactive"), pg("speculative")) * ps
+        backed = int(backed.group(1)) if backed else 0
+        s["clean"] = clean_pages(backed, pg("inactive"), pg("speculative")) * ps
+        s["ready"] = ready_pages(pg("free") + pg("speculative"), pg("purgeable"), backed, pg("speculative")) * ps   # vm_stat's free is without them
         if not out:                                 # no vm_stat: Linux, whose own figure already counts its file cache
             try:
                 with open(MEMINFO) as f:
                     s["avail"] = int(re.search(r"^MemAvailable:\s+(\d+)", f.read(), re.M).group(1)) * 1024
             except (OSError, AttributeError):
                 pass
+            s["ready"] = s["avail"]
         if "wired_mb" in fk: s["wired"] = fk["wired_mb"] * MIB
-        if "avail_mb" in fk: s["avail"], s["clean"] = fk["avail_mb"] * MIB, 0
+        if "avail_mb" in fk: s["avail"], s["clean"], s["ready"] = fk["avail_mb"] * MIB, 0, fk["avail_mb"] * MIB
+    if "ready_mb" in fk: s["ready"] = fk["ready_mb"] * MIB
     if not gpu:
         return s
     if "gpu_limit_mb" in fk:
@@ -171,8 +187,9 @@ def runtime_low(snap, st=None):
     head = snap["memsize"] - snap["wired"]
     if head < fl:
         return "unwired headroom %d MB < runtime floor %d MB (wired %d MB of %d MB)" % (head // MIB, fl // MIB, snap["wired"] // MIB, snap["memsize"] // MIB)
-    if snap["avail"] < st["rt_avail_mb"] * MIB:
-        return "available memory %d MB < %d MB" % (snap["avail"] // MIB, st["rt_avail_mb"])
+    ready = snap.get("ready", snap["avail"])
+    if ready < st["rt_avail_mb"] * MIB:
+        return "available memory %d MB < %d MB (free, purgeable and clean file cache)" % (ready // MIB, st["rt_avail_mb"])
     return ""
 
 
@@ -180,11 +197,12 @@ _mach = {}
 
 
 def snapshot_fast():
-    """memsize, wired and avail as snapshot() counts them, without starting a program: for a watcher that samples four
+    """memsize, wired, avail and ready as snapshot() counts them, without starting a program: for a watcher that samples four
     times a second. Same test hook. macOS only (host_statistics64)."""
     fk = _fake()
     if "memsize_mb" in fk and "wired_mb" in fk and "avail_mb" in fk:
-        return dict(memsize=fk["memsize_mb"] * MIB, wired=fk["wired_mb"] * MIB, avail=fk["avail_mb"] * MIB)
+        return dict(memsize=fk["memsize_mb"] * MIB, wired=fk["wired_mb"] * MIB, avail=fk["avail_mb"] * MIB,
+                    ready=fk.get("ready_mb", fk["avail_mb"]) * MIB)
     import ctypes
     if not _mach:
         L = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
@@ -201,8 +219,11 @@ def snapshot_fast():
         raise OSError("host_statistics64 failed")
     free, inactive, wired, purgeable = v[0], v[2], v[3], v[22]
     page = _mach["page"]
-    s = dict(memsize=_mach["memsize"], wired=wired * page, avail=(free + inactive + purgeable) * page)
-    for k in ("memsize", "wired", "avail"):
+    s = dict(memsize=_mach["memsize"], wired=wired * page, avail=(free + inactive + purgeable) * page,
+             ready=ready_pages(free, purgeable, v[34], v[23]) * page)
+    if "avail_mb" in fk:
+        s["ready"] = fk["avail_mb"] * MIB
+    for k in ("memsize", "wired", "avail", "ready"):
         if k + "_mb" in fk:
             s[k] = fk[k + "_mb"] * MIB
     return s
