@@ -41,8 +41,8 @@ if [ -z "$only$PART" ]; then
   if python3 "$ROOT/test/sweep_jobs.py" "$B/runkit" "$T"; then pass=$((pass + 1)); echo "ok   sweep: no job of the run is left queued or running"
   else fail=$((fail + 1)); echo "FAIL sweep: no job of the run is left queued or running"; fi
   # Declared count: a full run must execute exactly this many checks (a silently skipped block fails the suite).
-  DECLARED=711
-  [ "$(uname)" = Darwin ] || DECLARED=669
+  DECLARED=720
+  [ "$(uname)" = Darwin ] || DECLARED=678
   if [ $((pass + fail)) -ne $DECLARED ]; then
     echo "FAIL declared count: ran $((pass + fail)) checks, the suite declares $DECLARED (update DECLARED with the change that adds or removes checks)"; fail=$((fail + 1))
   fi
@@ -1499,17 +1499,33 @@ if want quiet; then
   eq "quiet: the older lowpowermode key is read" "$(qpy 'print(A.parse_power("", " lowpowermode 1\n")["mode"])')" "low"
   eq "quiet: no pmset output is unknown, never charger" "$(qpy 'p = A.parse_power("", ""); print(p["source"], p["mode"])')" "unknown unknown"
   eq "quiet: only state ?E counts as stuck exiting" "$(qpy 'print(A.parse_stuck("  11 ?E   (app)\n  12 ?Es  /x/other\n  13 SE   sh\n  14 R    ps\n  15 ?    k\n"))')" "[(11, '(app)'), (12, 'other')]"
-  # the CLI, with pmset and ps replaced by scripts on PATH
+  # the applied mode: notifyutil answers "NAME 0|1"; anything else is unknown, never a mode
+  eq "quiet: a notify state is read" "$(qpy 'print(A.parse_notify("a.b 1\n", "a.b"), A.parse_notify("a.b 0\n", "a.b"))')" "1 0"
+  eq "quiet: another answer is no state" "$(qpy 'print(A.parse_notify("", "a.b"), A.parse_notify("a.c 1\n", "a.b"), A.parse_notify("a.b 7\n", "a.b"))')" "None None None"
+  notify() { printf '#!/bin/sh\ncase "$2" in *highpowermode) echo "$2 %s";; *) echo "$2 %s";; esac\n' "$1" "$2" > "$Q/bin/notifyutil"; chmod +x "$Q/bin/notifyutil"; }
+  applied() { PATH="$Q/bin:$PATH" qpy 'print(A.read_applied())'; }
+  notify 1 0; eq "quiet: applied high" "$(applied)" high
+  notify 0 1; eq "quiet: applied low" "$(applied)" low
+  notify 0 0; eq "quiet: applied automatic" "$(applied)" automatic
+  notify 1 1; eq "quiet: both on is unknown" "$(applied)" unknown
+  printf '#!/bin/sh\nexit 1\n' > "$Q/bin/notifyutil"; eq "quiet: a name that cannot be read is unknown" "$(applied)" unknown
+  notify 0 1
+  # the CLI, with pmset, notifyutil and ps replaced by scripts on PATH
   printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sBattery Power%s"; else echo " powermode 1"; fi\n' "'" "'" > "$Q/bin/pmset"
   printf '#!/bin/sh\ncase "$*" in *state=*) echo "4242 ?E /opt/x/stuckapp";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
   chmod +x "$Q/bin/pmset" "$Q/bin/ps"
   qrun() { PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.3 --quiet-interval 0.1 --probe 'echo gpu=0 cpu=0' -- true 2>&1; }
   out=$(qrun); rc=$?
   eq "quiet: battery and a stuck process do not refuse the run" $rc 0
-  echo "$out" | grep -q 'MACHINE WARN power source=battery mode=low stuck_exiting=1 (4242 stuckapp)'; ok "quiet: the MACHINE line reports battery, low power and the stuck process" $?
+  echo "$out" | grep -q 'MACHINE WARN power source=battery mode=low applied=low stuck_exiting=1 (4242 stuckapp)'; ok "quiet: the MACHINE line reports battery, low power and the stuck process" $?
   printf '#!/bin/sh\nif [ "$2" = batt ]; then echo "Now drawing from %sAC Power%s"; else echo " powermode 0"; fi\n' "'" "'" > "$Q/bin/pmset"
   printf '#!/bin/sh\ncase "$*" in *state=*) echo "1 Ss /sbin/init";; *) exec /bin/ps "$@";; esac\n' > "$Q/bin/ps"
-  qrun | grep -q 'MACHINE power source=ac mode=automatic stuck_exiting=0'; ok "quiet: on the charger with nothing stuck there is no WARN" $?
+  notify 0 0
+  qrun | grep -q 'MACHINE power source=ac mode=automatic applied=automatic stuck_exiting=0'; ok "quiet: on the charger with nothing stuck there is no WARN" $?
+  notify 1 0
+  qrun | grep -q 'MACHINE WARN power source=ac mode=automatic applied=high'; ok "quiet: an applied mode unlike the set one is a WARN" $?
+  printf '#!/bin/sh\nexit 1\n' > "$Q/bin/notifyutil"
+  qrun | grep -q 'MACHINE WARN power source=ac mode=automatic applied=unknown'; ok "quiet: an applied mode that cannot be read is a WARN" $?
   # a loaded machine: the two pmset calls alone outlast the window. The window must still be sampled, and refuse.
   printf '#!/bin/sh\nsleep 0.5\n' > "$Q/bin/pmset"
   PATH="$Q/bin:$PATH" "$B/runkit-app" lock --exe nosuchapp-quiet --lock "$Q/lock" --quiet-window 0.2 --quiet-interval 0.05 --quiet-max-wait 0.3 --gpu-max 2 --probe 'echo gpu=50 cpu=0' -- true >/dev/null 2>&1

@@ -169,6 +169,8 @@ pub struct Machine {
     temps: Vec<(Vec<Key>, usize)>,
     pressure: Option<c_int>,
     power_prefs: Option<PowerPrefs>,
+    /// The notify states of the applied power mode: high, low.
+    applied: [Option<c_int>; 2],
     state_cols: usize,
     space_cols: usize,
     out_dir: std::ffi::CString,
@@ -474,6 +476,7 @@ impl Machine {
             temps: Vec::new(),
             pressure: None,
             power_prefs: unsafe { sym(libc::RTLD_DEFAULT, c"IOPMCopyActivePMPreferences") },
+            applied: [None; 2],
             state_cols: 0,
             space_cols: 0,
             out_dir: std::ffi::CString::new(out_dir).unwrap_or_default(),
@@ -665,6 +668,15 @@ impl Machine {
         let i = c.add(Group::State, "power.mode", "", 0, "automatic, low or high: the setting for the power source in use");
         if self.power_prefs.is_none() {
             c.missing(i, "this system has no IOPMCopyActivePMPreferences");
+        }
+        // the mode in force, which powerd publishes; the columns above hold what is set
+        let applied = c.add(Group::State, "power.applied", "", 0, "automatic, low or high: the mode macOS applies (notify states of powerd, documented for no program)");
+        for (tok, name) in self.applied.iter_mut().zip([c"com.apple.system.highpowermode", c"com.apple.system.lowpowermode"]) {
+            let mut t = 0;
+            *tok = (unsafe { notify_register_check(name.as_ptr(), &mut t) } == 0).then_some(t);
+        }
+        if self.applied.contains(&None) {
+            c.missing(applied, "the notify states of the power mode cannot be read");
         }
         self.keys.low_mode = Some(cfstr("LowPowerMode"));
         self.keys.high_mode = Some(cfstr("HighPowerMode"));
@@ -992,6 +1004,11 @@ impl Machine {
     }
 
     fn read_state(&mut self, v: &mut [Val]) {
+        let [high, low] = self.applied.map(|tok| {
+            let mut s = 0;
+            tok.filter(|&t| unsafe { notify_get_state(t, &mut s) } == 0).map(|_| s)
+        });
+        v[self.state_cols + 3] = applied_mode(high, low);
         let info = Own::some(unsafe { IOPSCopyPowerSourcesInfo() });
         let src = info.as_ref().map(|i| unsafe { IOPSGetProvidingPowerSourceType(i.0) });
         let mut b = [0u8; 64];
@@ -1012,6 +1029,16 @@ impl Machine {
                 _ => Val::No,
             };
         }
+    }
+}
+
+/// The mode in force from the two notify states. One that was not read, another value, or both on: no value.
+fn applied_mode(high: Option<u64>, low: Option<u64>) -> Val {
+    match (high, low) {
+        (Some(1), Some(0)) => Val::Word("high"),
+        (Some(0), Some(1)) => Val::Word("low"),
+        (Some(0), Some(0)) => Val::Word("automatic"),
+        _ => Val::No,
     }
 }
 
@@ -1082,6 +1109,16 @@ mod tests {
         assert_eq!(kind_name('M', &['M', 'P'], &l(&["super", "performance"])), "performance");
         assert_eq!(kind_name('E', &['E', 'P'], &l(&["performance", "efficiency"])), "efficiency");
         assert_eq!(kind_name('E', &['E', 'P'], &l(&["one"])), "ecores");
+    }
+
+    #[test]
+    fn the_applied_power_mode_is_never_guessed() {
+        assert!(applied_mode(Some(1), Some(0)) == Val::Word("high"));
+        assert!(applied_mode(Some(0), Some(1)) == Val::Word("low"));
+        assert!(applied_mode(Some(0), Some(0)) == Val::Word("automatic"));
+        for (h, l) in [(None, Some(0)), (Some(0), None), (Some(1), Some(1)), (Some(2), Some(0))] {
+            assert!(applied_mode(h, l) == Val::No, "{h:?} {l:?}");
+        }
     }
 
     #[test]

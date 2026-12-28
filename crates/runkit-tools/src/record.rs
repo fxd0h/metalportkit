@@ -473,7 +473,7 @@ pub fn sample(a: &Args) -> i32 {
     let c: Vec<String> = uses.iter().filter(|u| u.cpu >= MIN_CPU_PCT).take(3).map(|u| format!("{} {:.0}%", called(&u.who), u.cpu)).collect();
     let busy = |k: &str| if get(k).is_some_and(|v| v != Val::No) { show(k, "%") } else { show("gpu.device_pct", "%") };
     println!(
-        "gpu {} {} {} [{}] | cpu {} {} [{}] | system {} | thermal {} | power {} {} | free {}",
+        "gpu {} {} {} [{}] | cpu {} {} [{}] | system {} | thermal {} | power {} {} applied {} | free {}",
         busy("gpu.active_pct"),
         show("gpu.mhz", "MHz"),
         show("power.gpu_w", "W"),
@@ -485,6 +485,7 @@ pub fn sample(a: &Args) -> i32 {
         show("thermal.pressure", ""),
         show("power.source", ""),
         show("power.mode", ""),
+        show("power.applied", ""),
         show("mem.free_mb", "MB"),
     );
     exit::OK

@@ -6,6 +6,7 @@
   runkit-critpath waste DIR --frames N|--fps F [--config FILE] [...]    exact partition of the wall time (waste -h)
   runkit-critpath wakes DIR --frames N|--fps F [--config FILE] [...]    who wakes whom, per frame (wakes -h)
   runkit-critpath stretches INPUT --workers SPEC [...]                  when few of a pool's threads run, and why not more (stretches -h)
+  runkit-critpath game PID SECONDS OUT.trace                            Apple's Game Performance template on a running program, and the size of the trace
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
   runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
@@ -1660,9 +1661,9 @@ def main(argv):
         return 0
     cmd = {"waste": (cmd_waste, WASTE_USAGE), "stretches": (cmd_stretches, STRETCHES_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
            "threads": (cmd_threads, __doc__), "profwin": (cmd_profwin, __doc__)}.get(argv[0])
-    if argv[0] == "record":
+    if argv[0] in ("record", "game"):
         import runkit_dumps
-        return runkit_dumps.record(argv[1:])
+        return (runkit_dumps.record if argv[0] == "record" else runkit_dumps.game)(argv[1:])
     if cmd and ("-h" in argv or "--help" in argv):
         print(cmd[1])
         return 0

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The power mode as macOS applies it, beside the one that is set: `applied=` on the `MACHINE` line (`WARN` when they differ), column `power.applied` of
+  `runkit-machine`, and `runkit-experiment`, adapter key `power_mode`: another or an unknown mode starts no series (78), a change during a run drops it (VOID).
+  The names are those powerd publishes; Apple documents them for no program.
+- `runkit-thermal`: Super and Performance clusters are two means (`s_mhz`, last column; `p_mhz` holds P only). `compare` also judges S, and says CONFOUNDED or
+  UNKNOWN where a cluster's clock is in one arm only, no cluster clock is there, or an older row (one mean of both) stands beside an S cluster.
+- `runkit-critpath game PID SECONDS OUT.trace`: Apple's Game Performance template on a running program. `record` and `game` say the size of the trace.
 - `runkit-experiment`: a run with an error of the GPU driver in its log is dropped (VOID) without a `gpu_errors` key, also when its command buffer was only the victim
   of a GPU restart.
 - `runkit`: short timing jobs no longer close the queue while a long job runs. At most one quiet slot in `[jobs] slot_every_s` (1200); it closes the queue when all that
