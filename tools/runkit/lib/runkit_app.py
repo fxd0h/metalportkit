@@ -11,14 +11,17 @@ AppLock                   one application at a time on a machine: tickets in <lo
                           started without the lock) before the holder starts. Dead waiters' tickets are removed.
 quiet(q, ...)             the machine is quiet for q.window_s: the application not running and GPU / CPU below the
                           limits (macOS: ioreg GPU 'Device Utilization %', ps %cpu of everything else).
-machine_state()           what a measurement ran on, reported by quiet() and never judged: the power source and power
-                          mode (macOS `pmset`; unknown elsewhere) and the processes stuck exiting (ps state ?E...).
+machine_state()           what a measurement ran on, reported by quiet() and never judged: the power source, the power
+                          mode that is set (macOS `pmset`), the one powerd applies (`notifyutil -g`; both unknown
+                          elsewhere) and the processes stuck exiting (ps state ?E...).
+PowerWatch                the applied mode during one run, for a caller that asks for a mode (runkit-experiment).
 """
 import fcntl
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -148,16 +151,119 @@ def parse_stuck(ps_text):
     return out
 
 
+# The mode in force, as powerd publishes it in notify states (macOS; Apple documents them for no program). `pmset` says what is SET.
+# A name that nobody has published reads 0 as well: "automatic" from two zeros cannot be told from that.
+APPLIED_NAMES = (("high", "com.apple.system.highpowermode"), ("low", "com.apple.system.lowpowermode"))
+POWER_RECORD = 'process == "powerd" AND category == "lowPowerMode"'
+POWER_ASKED = "power_mode: "          # every reason that drops a run for its power mode begins so
+
+
+def parse_notify(text, name):
+    """The state in the answer of `notifyutil -g NAME` ("NAME 1"): 0 or 1, else None."""
+    m = re.match(r"%s[ \t]+([01])\s*$" % re.escape(name), text)
+    return int(m.group(1)) if m else None
+
+
+def read_applied():
+    """high | low | automatic | unknown: unknown when a name cannot be read, or both say on."""
+    v = {mode: parse_notify(_out(["notifyutil", "-g", name]), name) for mode, name in APPLIED_NAMES}
+    if None in v.values() or all(v.values()):
+        return "unknown"
+    return next((mode for mode, on in v.items() if on), "automatic")
+
+
+def parse_power_record(text, want, t0, t1):
+    """The lines of powerd's record (`log show --style compact`) between t0 and t1 that say another mode than `want`."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(\.\d+)? .*?(com\.apple\.system\.(high|low)powermode) = (\d+)\s*$", line)
+        if not m:
+            continue
+        t = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) + float(m.group(2) or 0)
+        if t0 <= t <= t1 and int(m.group(5)) != int(want == m.group(4)):
+            out.append("%s %s = %s" % (m.group(1), m.group(3), m.group(5)))
+    return out
+
+
+def read_power_record(want, t0, t1):
+    """parse_power_record of `log show` for that stretch; None when the record cannot be read."""
+    at = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    try:
+        r = subprocess.run(["log", "show", "--start", at(t0), "--end", at(t1 + 1), "--style", "compact", "--predicate", POWER_RECORD],
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode or not r.stdout.startswith("Timestamp"):
+        return None
+    return parse_power_record(r.stdout, want, t0, t1)
+
+
+class PowerWatch:
+    """The applied mode during one run: asked at the start, every every_s while it lasts and at the end; powerd's record of
+    the stretch is read after it, for a change and back between two asks."""
+
+    def __init__(self, want, every_s=2.0, log=None):
+        self.want, self.log, self.t0, self.done = want, log or (lambda s: None), time.time(), threading.Event()
+        start = read_applied()
+        self.rec, self.last = {"start": start, "changes": []}, start
+        self.thread = threading.Thread(target=self._loop, args=(every_s,), daemon=True)
+        self.thread.start()
+
+    def _note(self, mode):
+        if mode != self.last:
+            t = round(time.time() - self.t0, 1)
+            self.rec["changes"].append({"t": t, "mode": mode})
+            self.log("POWER MODE %s %.0f s after the launch" % (mode, t))
+            self.last = mode
+
+    def _loop(self, every_s):
+        while not self.done.wait(every_s):
+            mode = read_applied()
+            if not self.done.is_set():
+                self._note(mode)
+
+    def stop(self):
+        if not self.done.is_set():
+            self.done.set()
+            self.thread.join(60)
+            self.rec["end"] = read_applied()
+            self._note(self.rec["end"])
+            self.rec["record"] = read_power_record(self.want, self.t0, time.time())
+        return self.rec
+
+
+def power_judged(rec, want):
+    """(reason that drops the run, warning) for a run that asked for the mode `want`."""
+    if not want:
+        return "", ""
+    if not rec:
+        return POWER_ASKED + "%s was asked for and the applied mode was not recorded" % want, ""
+    seen = [rec.get("start", "unknown")] + [c["mode"] for c in rec.get("changes") or []] + [rec.get("end", "unknown")]
+    if any(m != want for m in seen):
+        said = [m for i, m in enumerate(seen) if not i or m != seen[i - 1]]
+        return POWER_ASKED + "%s was asked for, applied: %s" % (want, " -> ".join(said)), ""
+    if rec.get("record"):
+        return POWER_ASKED + "%s was asked for and powerd's record has another during the run: %s" % (want, "; ".join(rec["record"][:3])), ""
+    if rec.get("record") is None:
+        return "", POWER_ASKED + "powerd's record was not read; a change and back between two asks is not seen"
+    return "", ""
+
+
 def machine_state():
-    return {"power": parse_power(_out(["pmset", "-g", "batt"]), _out(["pmset", "-g"])),
+    power = parse_power(_out(["pmset", "-g", "batt"]), _out(["pmset", "-g"]))
+    power["applied"] = read_applied()
+    return {"power": power,
             "stuck": parse_stuck(_out(["ps", "-A", "-o", "pid=,state=,comm="]))}
 
 
 def state_line(s):
     stuck = ", ".join("%d %s" % x for x in s["stuck"][:5]) + (" ..." if len(s["stuck"]) > 5 else "")
-    warn = s["power"]["source"] == "battery" or s["power"]["mode"] == "low" or s["stuck"]
-    return "MACHINE %spower source=%s mode=%s stuck_exiting=%d%s" % (
-        "WARN " if warn else "", s["power"]["source"], s["power"]["mode"], len(s["stuck"]),
+    p = s["power"]
+    applied = p.get("applied", "unknown")
+    # set and applied differ, or the applied one is not known on a machine that says the rest
+    warn = p["source"] == "battery" or "low" in (p["mode"], applied) or applied != p["mode"] or (applied == "unknown" and p["source"] != "unknown") or s["stuck"]
+    return "MACHINE %spower source=%s mode=%s applied=%s stuck_exiting=%d%s" % (
+        "WARN " if warn else "", p["source"], p["mode"], applied, len(s["stuck"]),
         " (%s)" % stuck if stuck else "")
 
 

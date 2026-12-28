@@ -42,7 +42,7 @@ measuring the result. Component `runkit`, layer L4: a process, never linked into
 | mem | free, file cache, compressed, swap and its traffic, pressure | `host_statistics64`, `sysctl` | each sample |
 | fans | rpm, lowest, highest, mode; power of the whole machine | SMC | 10 s |
 | temps | hottest of 8 keys `Tp..` and of 8 keys `Tg..` | SMC | 30 s |
-| state, space | power source and mode; free space | IOKit, `statvfs` | 60 s |
+| state, space | power source, the mode that is set (`power.mode`) and the one macOS applies (`power.applied`); free space | IOKit, `notify`, `statvfs` | 60 s |
 
 All but the momentary values are differences of counters that never stop, so a longer interval loses no work, only when in the
 interval it was done. The start and the end of a recording read everything: the mean over a run is right for short runs too.
@@ -54,6 +54,8 @@ zones and `gpu_busy_percent` where the kernel has them. Power and GPU time by pr
 
 - It does not judge. Whether a machine is quiet, or a run void, is the business of `runkit quiet`, `runkit-contention`, `runkit-thermal` and
   `runkit-experiment`; the first two ask this recorder for names.
+- `power.applied` comes from the notify states `com.apple.system.highpowermode` and `lowpowermode`, which Apple documents for no program. A name that
+  nobody publishes reads 0, so `automatic` from two zeros cannot be told from that.
 - It sets nothing: there is no code that writes a fan, a clock or a power mode.
 - A value that cannot be read is not available, with the reason. It is never 0.
 
