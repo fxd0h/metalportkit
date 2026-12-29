@@ -54,7 +54,9 @@ runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/se
 runkit-ab-read	A difference between two arms that the segments cannot tell from noise is no verdict	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	
 runkit-cost-drift	-	-		shows how a cost moved over runs
 runkit-critpath	-	-		explains a recorded frame
+runkit-critpath.bottlenecks	Nothing is recorded without the process, and a mode it did not live for is said to be missing	live	tools/runkit/test/test_bottlenecks.py::test_refuses_without_the_process_and_records_nothing + tools/runkit/test/test_bottlenecks.py::test_a_process_that_goes_away_ends_the_recording	real processes, gone and killed; xctrace is a stand-in there, the real one is run by hand (MPK_RUNKIT_LIVE_XCTRACE=1)
 runkit-gpubusy	-	-		reads a recording of the GPU
+runkit-gpubusy.counters	Nothing is recorded without the process	live	tools/runkit/test/test_gpucounters.py::test_refuses_without_the_process	the three GPU programs with a known brake run by hand (MPK_RUNKIT_LIVE_XCTRACE=1)
 runkit-liftgaps	-	-		lists gaps of a translation
 runkit-machine	-	-		records the machine, judges nothing
 runkit.disturbs	A recording whose timer changed the order or the cost of the work is not ranked, and not compared with one of play	live	tools/runkit/test/test_reading.py::test_a_timer_that_changes_the_order_gives_no_ranking + tools/runkit/test/test_reading.py::test_the_speed_gate_refuses_unlike_timers + tools/runkit/test/test_reading.py::test_a_measuring_that_disturbs_is_not_compared_with_a_plain_run + tools/runkit/test/test_experiment.py::test_a_timer_in_one_arm_only_is_no_comparison	the timer must say it (disturbs=... in its log); one that says nothing is taken, and told

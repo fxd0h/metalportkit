@@ -136,7 +136,7 @@ def game(argv):
     return record([argv[2], "--template", "Game Performance", "--attach", argv[0], "--time-limit", argv[1] + "s"])
 
 
-def record(argv):
+def record(argv, run=subprocess.call):
     if not argv or argv[0].startswith("-"):
         sys.stdout.write(RECORD_USAGE)
         return 0 if argv and argv[0] in ("-h", "--help") else 2
@@ -153,7 +153,7 @@ def record(argv):
     before = snapshot(temp)
     own = tempfile.mkdtemp(prefix=".xctrace-", dir=os.path.dirname(out))
     try:
-        rc = subprocess.call(cmd + ["record", "--output", out] + rest, env=dict(os.environ, TMPDIR=own + "/"), stdin=subprocess.DEVNULL)
+        rc = run(cmd + ["record", "--output", out] + rest, env=dict(os.environ, TMPDIR=own + "/"), stdin=subprocess.DEVNULL)
     finally:
         freed, kept = size(own), []
         drop(own)

@@ -54,6 +54,19 @@ fn run_wave(code: &[u32], threads: u32) -> crate::wave::Wave {
     w
 }
 
+/// An inline float constant takes the type of its operand: with op_sel_hi a source of `v_fma_mix_f32` is an f16, and 1.0 there is
+/// 0x3C00, not the low half of 0x3F80_0000 (0). v2 = f16(c) * 1.0 + 0, once with op_sel_hi on the constant and once without: both c.
+#[test]
+fn mix_reads_an_inline_constant_in_the_type_of_its_source() {
+    let expected = [0.5f32, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
+    for (code, value) in (240u32..=247).zip(expected) {
+        for half in [1u32, 0] {
+            let w = run_wave(&[0xCC20_0002, code | 242 << 9 | 128 << 18 | half << 27, 0xBF81_0000], 1);
+            assert_eq!(f32::from_bits(w.v[2][0]), value, "constant {code}, op_sel_hi {half}");
+        }
+    }
+}
+
 /// `v1 = 100 + lane; ds_swizzle_b32 v2, v1 offset:0x041F` (bit masks: xor 1); lanes 0 and 33 of
 /// the result read out. The swizzle's source is its ADDR operand (`ds_swizzle_b32 vdst, vaddr`):
 /// reading another register (v0, the lane id) gave a 2x2 minimum of 0 where every texel is 1.0.

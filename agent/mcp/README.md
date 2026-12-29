@@ -31,6 +31,8 @@ threshold, format or logic of its own.
 | did the output change, beyond its own noise | `did_output_change` | `framediff judge`, `runkit-compare` |
 | did a stage get slower | `did_speed_change` | `runkit-speed-gate compare` |
 | is this fix worth keeping, by counted work | `is_fix_worth_it` | `runkit-verdict work` |
+| what does a running program's CPU wait for, by thread and function | `what_holds_it_back` `side=cpu` | `runkit-critpath bottlenecks` |
+| what holds its GPU | `what_holds_it_back` `side=gpu` | `runkit-gpubusy counters` |
 | what does a frame spend its time on | `where_frame_time_goes` | `runkit-critpath waste` |
 | what ran at once on the GPU, idle time; cost, executed instructions and limits of each pass; two profiles | `where_gpu_time_goes` | `runkit-gpubusy`, `runkit-gpucap profile`, `compare` |
 | does the GPU read before a write lands | `find_gpu_hazards` | `runkit-hazards` |

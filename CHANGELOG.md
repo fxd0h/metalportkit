@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
+- `runkit-gpubusy counters PID|NAME`: what holds the GPU of a running program, from Apple's GPU counters: the busiest unit by share of time, how long the
+  shader cores stand nearly empty, and both for each labelled step. A counter template is shipped (`tools/runkit/templates/`): `xctrace` has no option for the set.
+- MCP `what_holds_it_back` (`side` cpu or gpu): the two live questions; it starts the recording as a job and reads its report.
+- MCP `find_command`: a match of half the asked words or less is no answer; it says that nothing fits and lists the commands as near ones. Punctuation and
+  words that say nothing (of, a, running, program) no longer count.
+- `runkit-critpath bottlenecks PID|NAME`: why the cycles of a running program go (waits for data or for code, wrong branches, plain work), by thread, binary and
+  function, from Apple's CPU Counters instrument in its guided modes, as text and JSON. All modes are recorded first and exported afterwards; it refuses
+  without the process, ends when it goes away, and says which part of the asked time the rows cover.
 - The power mode as macOS applies it, beside the one that is set: `applied=` on the `MACHINE` line (`WARN` when they differ), column `power.applied` of
   `runkit-machine`, and `runkit-experiment`, adapter key `power_mode`: another or an unknown mode starts no series (78), a change during a run drops it (VOID).
   The names are those powerd publishes; Apple documents them for no program.
