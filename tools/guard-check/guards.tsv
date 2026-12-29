@@ -54,6 +54,7 @@ runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/se
 runkit-ab-read	A difference between two arms that the segments cannot tell from noise is no verdict	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	
 runkit-cost-drift	-	-		shows how a cost moved over runs
 runkit-critpath	-	-		explains a recorded frame
+runkit-critpath.bottlenecks	Nothing is recorded without the process, and a mode it did not live for is said to be missing	live	tools/runkit/test/test_bottlenecks.py::test_refuses_without_the_process_and_records_nothing + tools/runkit/test/test_bottlenecks.py::test_a_process_that_goes_away_ends_the_recording	real processes, gone and killed; xctrace is a stand-in there, the real one is run by hand (MPK_RUNKIT_LIVE_XCTRACE=1)
 runkit-gpubusy	-	-		reads a recording of the GPU
 runkit-liftgaps	-	-		lists gaps of a translation
 runkit-machine	-	-		records the machine, judges nothing

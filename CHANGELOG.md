@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-critpath bottlenecks PID|NAME`: why the cycles of a running program go (waits for data or for code, wrong branches, plain work), by thread, binary and
+  function, from Apple's CPU Counters instrument in its guided modes, as text and JSON. All modes are recorded first and exported afterwards; it refuses
+  without the process, ends when it goes away, and says which part of the asked time the rows cover.
 - The power mode as macOS applies it, beside the one that is set: `applied=` on the `MACHINE` line (`WARN` when they differ), column `power.applied` of
   `runkit-machine`, and `runkit-experiment`, adapter key `power_mode`: another or an unknown mode starts no series (78), a change during a run drops it (VOID).
   The names are those powerd publishes; Apple documents them for no program.

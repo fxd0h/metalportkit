@@ -9,6 +9,7 @@
   runkit-critpath game PID SECONDS OUT.trace                            Apple's Game Performance template on a running program, and the size of the trace
   runkit-critpath export X.trace DIR [--tables A,B]                     the tables `waste` reads, exported side by side
   runkit-critpath options MODE FILE.json                                recording options for one CPU Counters mode
+  runkit-critpath bottlenecks PID|NAME [--seconds S] [--modes ..]       why its cycles go: data, code, branches, work; by thread and function (bottlenecks -h)
   runkit-critpath threads PID SECONDS                                   instructions, cycles, IPC, GHz, W per thread, no trace (exit 4: no counters)
   runkit-critpath threads PID SECONDS [--config FILE] [--every S] [--split S] [--out DIR] [--frame-log LOG] [--frame-re RE]
                   the same per thread role and per frame (the number RE finds last in LOG; else per second): CPU ms, instructions,
@@ -1102,9 +1103,8 @@ def cmd_export(argv):
     return mpk_exit.INPUT if bad else mpk_exit.OK
 
 
-def cmd_options(argv):
-    """One counter mode per recording is a limit of the instrument; the names come from the installed definitions."""
-    pos, _ = options(argv, ())
+def counting_modes():
+    """{mode: (analysis mode, display name)} of the installed counter definitions."""
     d, modes = os.environ.get("MPK_RUNKIT_RECOUNT_DIR", RECOUNT), {}
     for n in ("bottleneck", "characteristics", "metrics"):
         try:
@@ -1113,18 +1113,29 @@ def cmd_options(argv):
             modes.update({m["name"]: (t["name"], m["display_name"]) for m in t["modes"]})
         except (OSError, ValueError, KeyError):
             pass
+    return modes
+
+
+def counter_options(modes, mode):
+    """The recording options of one guided CPU Counters mode, as `xctrace record --recording-options` takes them."""
+    return {"CPU Counters": {"allEventsAndFormulas": [], "configurationType": {"guided": {}}, "countingLevel": "EL0", "pmiEventAliasOrMnemonic": "",
+                             "pmiThreshold": 1000000, "processBucketSize": 10, "sampleByTime": True,
+                             "selectedCountingMode": {"analysisMode": modes[mode][0], "countingMode": mode},
+                             "selectedCountingModeDisplayName": modes[mode][1], "useDebuggingInformation": False,
+                             "useHighFrequencyForGuidedMode": False, "useHighFrequencyForManualMode": False}}
+
+
+def cmd_options(argv):
+    """One counter mode per recording is a limit of the instrument; the names come from the installed definitions."""
+    pos, _ = options(argv, ())
+    modes = counting_modes()
     if not modes:
-        sys.stderr.write("runkit-critpath: no counting modes under %s\n" % d)
+        sys.stderr.write("runkit-critpath: no counting modes under %s\n" % os.environ.get("MPK_RUNKIT_RECOUNT_DIR", RECOUNT))
         return mpk_exit.ENVIRONMENT
     if len(pos) != 2 or pos[0] not in modes:
         raise ValueError("needs MODE and FILE.json; modes: %s" % " ".join(sorted(modes)))
-    c = {"allEventsAndFormulas": [], "configurationType": {"guided": {}}, "countingLevel": "EL0", "pmiEventAliasOrMnemonic": "",
-         "pmiThreshold": 1000000, "processBucketSize": 10, "sampleByTime": True,
-         "selectedCountingMode": {"analysisMode": modes[pos[0]][0], "countingMode": pos[0]},
-         "selectedCountingModeDisplayName": modes[pos[0]][1], "useDebuggingInformation": False,
-         "useHighFrequencyForGuidedMode": False, "useHighFrequencyForManualMode": False}
     with open(pos[1], "w") as f:
-        json.dump({"CPU Counters": c}, f, indent=1)
+        json.dump(counter_options(modes, pos[0]), f, indent=1)
     return mpk_exit.OK
 
 
@@ -1661,6 +1672,9 @@ def main(argv):
         return 0
     cmd = {"waste": (cmd_waste, WASTE_USAGE), "stretches": (cmd_stretches, STRETCHES_USAGE), "wakes": (cmd_wakes, WAKES_USAGE), "export": (cmd_export, __doc__), "options": (cmd_options, __doc__),
            "threads": (cmd_threads, __doc__), "profwin": (cmd_profwin, __doc__)}.get(argv[0])
+    if argv[0] == "bottlenecks":
+        import runkit_bottlenecks
+        cmd = (runkit_bottlenecks.main, runkit_bottlenecks.USAGE)
     if argv[0] in ("record", "game"):
         import runkit_dumps
         return (runkit_dumps.record if argv[0] == "record" else runkit_dumps.game)(argv[1:])
