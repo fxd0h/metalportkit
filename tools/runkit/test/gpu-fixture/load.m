@@ -42,8 +42,6 @@ int main(int argc, char **argv) {
         id<MTLSharedEvent> done = [dev newSharedEvent];
         uint64_t turn = 0;
         if (!pipe || !queue || !set || !table || !memory || !cb || !done) { fprintf(stderr, "no Metal 4: %s\n", err.description.UTF8String); return 3; }
-        puts("ready");
-        fflush(stdout);
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
         while (end.timeIntervalSinceNow > 0) {
             @autoreleasepool {
@@ -62,6 +60,7 @@ int main(int argc, char **argv) {
                 [queue commit:&cb count:1];
                 [queue signalEvent:done value:++turn];
                 if (![done waitUntilSignaledValue:turn timeoutMS:10000]) { fprintf(stderr, "the GPU did not answer in 10 s\n"); return 4; }
+                if (turn == 20) { puts("ready"); fflush(stdout); } // the load runs: the GPU has done twenty turns of it
             }
         }
     }

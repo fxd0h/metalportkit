@@ -1,6 +1,6 @@
 """runkit-gpubusy counters: what it refuses, how it reads a counter table and what it sums, on tables written by hand; and, with
 MPK_RUNKIT_LIVE_XCTRACE=1 on a Mac with Instruments and a GPU, against three GPU programs whose brake is known."""
-import json, os, subprocess, sys, tempfile, time, unittest
+import json, os, subprocess, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -81,7 +81,6 @@ class Live(unittest.TestCase):
         p = subprocess.Popen([self.exe, kind, "900"], stdout=subprocess.PIPE, text=True)
         try:
             self.assertEqual(p.stdout.readline().strip(), "ready")
-            time.sleep(2)
             r = subprocess.run([sys.executable, TOOL, "counters", str(p.pid), "--out", os.path.join(self.d, kind)], capture_output=True, text=True, timeout=1200)
             self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
             with open(os.path.join(self.d, kind, "report.json")) as f:
