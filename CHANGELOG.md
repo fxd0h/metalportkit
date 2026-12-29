@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
 - `runkit-gpubusy counters PID|NAME`: what holds the GPU of a running program, from Apple's GPU counters: the busiest unit by share of time, how long the
   shader cores stand nearly empty, and both for each labelled step. A counter template is shipped (`tools/runkit/templates/`): `xctrace` has no option for the set.
 - MCP `what_holds_it_back` (`side` cpu or gpu): the two live questions; it starts the recording as a job and reads its report.

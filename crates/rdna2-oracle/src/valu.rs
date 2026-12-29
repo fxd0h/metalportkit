@@ -970,8 +970,11 @@ fn packed(w: &mut Wave, d: &Decoded, v: &Valu, _cx: &mut Ctx) -> Result<Event, S
             // `isInlinableLiteralV216`: a pattern is inline only when its halves agree).
             raw[k] = match op {
                 Operand::Const(c @ 240..=248) => {
-                    let h = crate::wave::inline(c, if name.starts_with("v_fma_mix") { Ty::F32 } else { Ty::F16 }).unwrap() as u32;
-                    if name.starts_with("v_fma_mix") { h } else { h | h << 16 }
+                    // v_fma_mix*: a source that op_sel_hi makes an f16 takes the f16 constant ([LLVM] VOP3PInstructions.td:
+                    // "The inline immediate values are really f16 converted to f32"), the others the f32 one.
+                    let mix = name.starts_with("v_fma_mix");
+                    let h = crate::wave::inline(c, if mix && v.opsel_hi >> k & 1 == 0 { Ty::F32 } else { Ty::F16 }).unwrap() as u32;
+                    if mix { h } else { h | h << 16 }
                 }
                 Operand::Const(c @ 128..=208) if !name.starts_with("v_fma_mix") => {
                     let h = x as u32 & 0xFFFF;
