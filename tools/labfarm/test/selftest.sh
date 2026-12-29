@@ -136,7 +136,8 @@ if want timing; then
   ( $L run a -- sh -c 'sleep 20; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
   ( $L run b -- sh -c 'sleep 20; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
   # an unregistered matching process that is NOT a group leader: only that process may be stopped, never the test's group
-  "$T/lf_sleeper" 40 & loose=$!
+  # (ended by the test below, not by its time: with 40 s it was gone before a slow Mac came to look)
+  "$T/lf_sleeper" 900 & loose=$!
   sleep 1.5
   # held until the checks are done, not for a fixed time: on a slow machine they take longer
   ( $TA $RK hold --label measured -- sh -c 'while [ ! -e '"$T"'/release ]; do sleep 0.2; done' ) & holder=$!
