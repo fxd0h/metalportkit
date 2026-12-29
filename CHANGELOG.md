@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-gpubusy counters PID|NAME`: what holds the GPU of a running program, from Apple's GPU counters: the busiest unit by share of time, how long the
+  shader cores stand nearly empty, and both for each labelled step. A counter template is shipped (`tools/runkit/templates/`): `xctrace` has no option for the set.
+- MCP `what_holds_it_back` (`side` cpu or gpu): the two live questions; it starts the recording as a job and reads its report.
 - MCP `find_command`: a match of half the asked words or less is no answer; it says that nothing fits and lists the commands as near ones. Punctuation and
   words that say nothing (of, a, running, program) no longer count.
 - `runkit-critpath bottlenecks PID|NAME`: why the cycles of a running program go (waits for data or for code, wrong branches, plain work), by thread, binary and

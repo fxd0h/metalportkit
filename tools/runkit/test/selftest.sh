@@ -421,7 +421,7 @@ if want realmem; then suite "attacks: RealMemory" env MPK_RUNKIT_TEST_DIR="$T" p
 
 # ---------------------------------------------------------------- suites that stood in the tree and that nobody ran
 if want hushes; then
-  for t in test_hush.py test_recordings.py test_hazards.py test_probejack_hazards.py test_bottlenecks.py; do suite "$t" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/$t"; done
+  for t in test_hush.py test_recordings.py test_hazards.py test_probejack_hazards.py test_bottlenecks.py test_gpucounters.py; do suite "$t" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/$t"; done
   mkdir -p "$T/dt" "$T/gc"; suite "test_difftrace.sh" env MPK_RUNKIT_TEST_DIR="$T/dt" bash "$ROOT/test/test_difftrace.sh"
   suite "test_gpucap.sh" env MPK_RUNKIT_TEST_DIR="$T/gc" bash "$ROOT/test/test_gpucap.sh"
 fi

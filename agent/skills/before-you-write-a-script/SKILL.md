@@ -14,6 +14,8 @@ hand many times. Ask the tool of the MCP server; the command behind it is the sa
 | see why one start died and another lived | `find_command` "logs" | `runkit-compare logs` |
 | start a series of runs | `check_experiment`, first with `tried_on` a log you have | `runkit-experiment rehearse`, then `run` |
 | look whether screenshots are black, magenta or unlike the base | `is_picture_sound` | `framediff sanity --base A --base B` |
+| know what a running program's CPU cycles wait for (cache misses, stalls, branches), by thread and function | `what_holds_it_back` `side=cpu` | `runkit-critpath bottlenecks` |
+| know what holds its GPU: busiest unit, empty cores, by labelled step | `what_holds_it_back` `side=gpu` | `runkit-gpubusy counters` |
 | read an Instruments recording of the GPU | `where_gpu_time_goes` | `runkit-gpubusy` |
 | find what a GPU pass costs, how many instructions it ran, what limits it | `where_gpu_time_goes` with `profile` | `runkit-gpucap capture`, `profile`, `compare` |
 | look for finished work that is in no build | `what_is_not_merged` | `runkit-loose` |

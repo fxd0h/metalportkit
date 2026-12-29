@@ -1,5 +1,6 @@
 """runkit-gpubusy: what a recording says of the GPU's time: what ran at once, how long nothing ran, what ran longest and what it waited behind.
 
+  runkit-gpubusy counters PID|NAME [--seconds S]   what holds the GPU of a running program: busiest unit, empty cores, steps (counters -h)
   runkit-gpubusy X.trace --process NAME [--out DIR] [--json] [--top N] [--from S] [--to S]
       X.trace is an Instruments recording with a Metal System Trace. Two of its tables are exported to DIR (default: X-gpubusy beside
       it) with `xcrun xctrace export`, once; a second call reads them again.
@@ -162,6 +163,9 @@ def analyse(path, process, top=15, lo=None, hi=None, frames=None):
 
 
 def main(a):
+    if a and a[0] == "counters":            # live: what holds the GPU (lib/runkit_gpucounters.py)
+        import runkit_gpucounters
+        return runkit_gpucounters.main(a[1:])
     if not a or a[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if a else 2

@@ -104,15 +104,15 @@ class T(unittest.TestCase):
         self.assertLess(len(t), 2000)                       # clients cut at about 2 KB
         tools = self.idle.rpc("tools/list")["result"]["tools"]
         names = {x["name"] for x in tools}
-        self.assertTrue(18 <= len(names) <= 34, len(names))         # and what the list costs a client that loads it whole:
-        self.assertLess(len(json.dumps(tools)), 33500)
+        self.assertTrue(18 <= len(names) <= 35, len(names))         # and what the list costs a client that loads it whole:
+        self.assertLess(len(json.dumps(tools)), 35000)
         for n in M.TOOLS:                                   # every tool that is there is in the instructions, none that is not
             if n not in ("list_machines", "is_memory_guarded"):
                 self.assertEqual(n in t, n in names, n)
         for x in tools:
             self.assertLess(len(x["description"]), 500)
             an = x["annotations"]
-            self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact", "cancel_job"), x["name"])
+            self.assertEqual(an["readOnlyHint"], x["name"] not in ("run_job", "add_fact", "cancel_job", "what_holds_it_back"), x["name"])
             self.assertEqual(an["destructiveHint"], x["name"] in ("run_job", "cancel_job"))
 
     @unittest.skipUnless(sys.platform == "darwin", "the memory watcher needs macOS")
@@ -509,6 +509,15 @@ class T(unittest.TestCase):
         r = self.idle.rpc("tools/call", {"name": "find_fact", "arguments": {"text": "count"}})["result"]
         self.assertTrue(r["_meta"]["provenance"]["untrusted_content"])
         self.assertEqual(json.loads(r["content"][0]["text"]), r["structuredContent"])
+
+    def test_what_holds_it_back(self):
+        d = self.p("cpu-report")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "report.json"), "w") as f:
+            json.dump({"pid": 7, "brake": {"data not there (cache misses)": .6, "wrong branches": .1, "plain work and its own chains of results": None}, "missing": {"delivery": "gone"}}, f)
+        self.says(self.idle.call("what_holds_it_back", side="cpu", report=d), "data not there 60 %", "Missing: delivery")
+        self.fails(self.idle.call("what_holds_it_back", side="disk", report=d), "cpu, gpu")
+        self.fails(self.idle.call("what_holds_it_back", side="gpu"), "`program` or `report` is missing")
 
     def test_find_command(self):
         self.says(self.idle.call("find_command", words="thermal state"), "runkit-thermal")

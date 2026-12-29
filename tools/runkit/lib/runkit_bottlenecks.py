@@ -1,8 +1,8 @@
 """runkit-critpath bottlenecks: why the cycles of a running program go, from Apple's CPU Counters instrument (lib of the critpath command)."""
 import bisect, collections, json, os, re, signal, subprocess, sys, time
 
+import runkit_critpath as cp    # first: it puts the shared modules (tools/lib) on the path
 import mpk_exit
-import runkit_critpath as cp
 import runkit_dumps
 
 USAGE = """runkit-critpath bottlenecks PID|NAME [--seconds 1] [--modes processing,bottlenecks,delivery] [--out DIR] [--top 40] [--json FILE]
