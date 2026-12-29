@@ -864,7 +864,8 @@ def red_recorded(box):
 
 def idle(box):
     """No CPU, but the GPU works for it, or it runs one child after another: not idle. A loop that only sleeps: idle.
-    No job ends by itself and nothing is judged by how long it took: the test waits until the hung one is judged."""
+    No job ends by itself and nothing is judged by how long it took: the test waits until the hung one is judged. Its loop starts a
+    `sleep` every 30 s and needs 12 quiet ones: with one a second a slow Mac's own cost of starting it may pass for work (CI, macOS 15)."""
     b = box(MPK_RUNKIT_JOBS_IDLE_POLL="0.5")
     g = os.path.join(b.dir, "gpu.txt")
     open(g, "w").close()
@@ -886,7 +887,7 @@ def idle(box):
     w.start()
     try:
         c = b.start(*(opt + ("--kind", "children", "--", "bash", "-c", "while :; do perl -e 'select(undef,undef,undef,0.9)'; done")))
-        d = b.start(*(opt + ("--kind", "hung", "--", "bash", "-c", "while :; do sleep 1; done")))
+        d = b.start(*(opt + ("--kind", "hung", "--", "bash", "-c", "while :; do sleep 30; done")))
         judged = b.until(lambda: b.state(d) == "finished")
         b.looked(a, c)          # the other two, started before it, are looked at again
         s = [b.state(x) for x in (a, c, d)]
