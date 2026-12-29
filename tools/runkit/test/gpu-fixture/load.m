@@ -22,28 +22,46 @@ int main(int argc, char **argv) {
         id<MTLFunction> fn = [lib newFunctionWithName:kind];
         if (!fn) { fprintf(stderr, "%s\n", err.description.UTF8String); return 3; }
         id<MTLComputePipelineState> pipe = [dev newComputePipelineStateWithFunction:fn error:&err];
-        id<MTLCommandQueue> queue = [dev newCommandQueue];
+        id<MTL4CommandQueue> queue = [dev newMTL4CommandQueue];
         id<MTLBuffer> in = [dev newBufferWithLength:512u << 20 options:MTLResourceStorageModeShared];
         id<MTLBuffer> out = [dev newBufferWithLength:4u << 20 options:MTLResourceStorageModeShared];
         memset(in.contents, 1, in.length);
+        MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
+        id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:rd error:&err];
+        [set addAllocation:in];
+        [set addAllocation:out];
+        [set commit];
+        [queue addResidencySet:set];
+        MTL4ArgumentTableDescriptor *td = [MTL4ArgumentTableDescriptor new];
+        td.maxBufferBindCount = 2;
+        id<MTL4ArgumentTable> table = [dev newArgumentTableWithDescriptor:td error:&err];
+        [table setAddress:in.gpuAddress atIndex:0];
+        [table setAddress:out.gpuAddress atIndex:1];
+        id<MTL4CommandAllocator> memory = [dev newCommandAllocator];
+        id<MTL4CommandBuffer> cb = [dev newCommandBuffer];
+        id<MTLSharedEvent> done = [dev newSharedEvent];
+        uint64_t turn = 0;
+        if (!pipe || !queue || !set || !table || !memory || !cb || !done) { fprintf(stderr, "no Metal 4: %s\n", err.description.UTF8String); return 3; }
         puts("ready");
         fflush(stdout);
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
         while (end.timeIntervalSinceNow > 0) {
             @autoreleasepool {
-                id<MTLCommandBuffer> cb = [queue commandBuffer];
-                id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                [memory reset];
+                [cb beginCommandBufferWithAllocator:memory];
+                id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
                 e.label = [@"step-" stringByAppendingString:kind];
                 [e setComputePipelineState:pipe];
-                [e setBuffer:in offset:0 atIndex:0];
-                [e setBuffer:out offset:0 atIndex:1];
+                [e setArgumentTable:table];
                 if ([kind isEqual:@"launch"])
                     [e dispatchThreadgroups:MTLSizeMake(1 << 22, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
                 else
                     [e dispatchThreads:MTLSizeMake(1 << 18, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
                 [e endEncoding];
-                [cb commit];
-                [cb waitUntilCompleted];
+                [cb endCommandBuffer];
+                [queue commit:&cb count:1];
+                [queue signalEvent:done value:++turn];
+                if (![done waitUntilSignaledValue:turn timeoutMS:10000]) { fprintf(stderr, "the GPU did not answer in 10 s\n"); return 4; }
             }
         }
     }
