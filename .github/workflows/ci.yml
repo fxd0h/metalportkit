@@ -34,7 +34,7 @@ jobs:
         run: cargo +1.85 build --workspace --release --target-dir target/msrv
   scripts:
     # The script suites need no Rust build, so they run beside `test`. The runkit selftest runs its parts side by side.
-    runs-on: macos-latest
+    runs-on: macos-15   # not the image of the other jobs: a second queue when Macs are short, and a second macOS tested
     steps:
       - uses: actions/checkout@v7
       - name: python dependencies (a failed install fails the job)
