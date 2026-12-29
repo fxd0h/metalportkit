@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP `find_command`: a match of half the asked words or less is no answer; it says that nothing fits and lists the commands as near ones. Punctuation and
+  words that say nothing (of, a, running, program) no longer count.
 - `runkit-critpath bottlenecks PID|NAME`: why the cycles of a running program go (waits for data or for code, wrong branches, plain work), by thread, binary and
   function, from Apple's CPU Counters instrument in its guided modes, as text and JSON. All modes are recorded first and exported afterwards; it refuses
   without the process, ends when it goes away, and says which part of the asked time the rows cover.

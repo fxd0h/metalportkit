@@ -1013,14 +1013,31 @@ def kernel_status(a):
                   clean(r), limits="it reads the state files and the reports they name; it runs nothing and moves no stage")
 
 
+# words that say nothing about what a command does; they neither count for a match nor against it
+FILLER = frozenset("a an and or of on in to for by with from at is it its be do does that this these them the what which why how when two one "
+                   "program programs process running run runs go goes".split())
+
+
 def find_command(a):
     w = a.get("words") or ""
-    w = w.split() if isinstance(w, str) else [str(x) for x in w]
-    r = run_json("metalportkit", ["commands", "--json"] + w)
-    c = r["commands"]
-    best = [x for x in c if x["matched_words"] == c[0]["matched_words"]] if c and w else c
-    ans = "%d command(s)%s: %s." % (len(best), " for " + " ".join(w) if w else "", "; ".join("%s (%s)" % (x["name"], x["about"][:110]) for x in best[:4])) if c else "No command mentions %s." % " ".join(w)
-    return result(ans, [{k: x[k] for k in ("name", "about", "path")} for x in (best if w else c)[:60]], next="read its help first (PATH -h), then start it with run_job" if c else "try other words, or no words for the whole list")
+    w = re.findall(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", w if isinstance(w, str) else " ".join(str(x) for x in w))
+    w = list(dict.fromkeys(x.lower().rstrip(".-") for x in w))
+    asked = [x for x in w if x not in FILLER] or w
+    c = run_json("metalportkit", ["commands", "--json"] + asked)["commands"]
+    named = lambda xs: "; ".join("%s (%s)" % (x["name"], x["about"][:110]) for x in xs)
+    pick = lambda xs: [{k: x[k] for k in ("name", "about", "path")} for x in xs]
+    if not asked:
+        return result("%d command(s): %s." % (len(c), named(c[:4])), pick(c[:60]), next="read its help first (PATH -h), then start it with run_job")
+    if not c:
+        return result("No command mentions %s." % " ".join(asked), [], next="try other words, or no words for the whole list")
+    top = c[0]["matched_words"]
+    best = [x for x in c if x["matched_words"] == top]
+    named_in = len(asked) <= 2 and any(x in c[0]["name"] for x in asked)     # "thermal state": the command is called so
+    if 2 * top <= len(asked) and not named_in:       # half of what was asked or less: words in common are not an answer
+        near = best[:4]
+        return result("Nothing fits %s. Near ones only, not an answer (%d of %d words in their help): %s." % (" ".join(asked), top, len(asked), named(near)),
+                      pick(near), next="do not take a near one for the tool: read its help (PATH -h), or try other words")
+    return result("%d command(s) for %s: %s." % (len(best), " ".join(asked), named(best[:4])), pick(best[:60]), next="read its help first (PATH -h), then start it with run_job")
 
 
 # ---- the tool table ------------------------------------------------------------------------------------------------

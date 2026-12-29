@@ -513,6 +513,9 @@ class T(unittest.TestCase):
     def test_find_command(self):
         self.says(self.idle.call("find_command", words="thermal state"), "runkit-thermal")
         self.says(self.idle.call("find_command", words="zzqq"), "No command mentions")
+        self.says(self.idle.call("find_command", words="CPU cycles of a running program: cache misses, stalls, branch, by thread and function"), "command(s) for", "runkit-critpath")
+        # words in common with some command are not an answer: it says so, and lists what it has as near ones
+        self.says(self.idle.call("find_command", words="record consecutive pictures of a running program and compare two filters on them"), "Nothing fits", "Near ones only")
 
     def test_long_result_is_cut_and_saved(self):
         os.environ["MPK_AGENT_HOME"] = self.p("cut-home")
