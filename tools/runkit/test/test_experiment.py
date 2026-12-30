@@ -1276,6 +1276,83 @@ def screen_file(path, locked=False, asleep=0, displays=None):
     return write(path, json.dumps({"users": [u], "displays": [[asleep, 3840, 2160, 60.0]] if displays is None else displays}))
 
 
+# Stand-ins for notifyutil and log. MODES: one word (high|low|automatic|broken) per read of the applied mode, the last one for
+# all further reads. RECORD: a mode line of powerd at the middle of the asked stretch, or a log that cannot run.
+NOTIFY = """#!%s
+import os, sys
+d = os.path.dirname(sys.argv[0])
+name, n = sys.argv[2], os.path.join(d, "n")
+modes = open(os.path.join(d, "modes")).read().split()
+calls = int(open(n).read()) if os.path.exists(n) else 0
+open(n, "w").write(str(calls + 1))
+mode = modes[min(calls // 2, len(modes) - 1)]
+if mode == "broken":
+    sys.exit(1)
+print(name, int(name.endswith(mode + "powermode")))
+"""
+LOG = """#!%s
+import os, sys, time
+d = os.path.dirname(sys.argv[0])
+what = open(os.path.join(d, "record")).read()
+if what == "fail":
+    sys.exit(1)
+print("Timestamp               Ty Process[PID:TID]")
+if what:
+    t = lambda o: time.mktime(time.strptime(sys.argv[sys.argv.index(o) + 1], "%%Y-%%m-%%d %%H:%%M:%%S"))
+    at = time.strftime("%%Y-%%m-%%d %%H:%%M:%%S", time.localtime((t("--start") + t("--end")) / 2))
+    print(at + ".000 Df powerd[1:2] [com.apple.powerd:lowPowerMode] PMH: " + what)
+"""
+
+
+class PowerMode(unittest.TestCase):
+    def series(self, name, modes, record="", want="high"):
+        d = os.path.join(TEST, "power-" + name)
+        adapter(d, power_mode=want)
+        arms(d, [("base", "APP_QUEUE=1"), ("cand", "APP_QUEUE=1 APP_TURBO=1")])
+        for f, text in (("notifyutil", NOTIFY % sys.executable), ("log", LOG % sys.executable), ("modes", modes), ("record", record)):
+            write(os.path.join(d, "bin", f), text)
+        for f in ("notifyutil", "log"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        r, v = experiment(d, env={"PATH": os.path.join(d, "bin") + os.pathsep + os.environ["PATH"]})
+        return r, v
+
+    def test_the_asked_mode_runs_and_counts(self):
+        r, v = self.series("good", "high", "com.apple.system.highpowermode = 1")
+        self.assertTrue(v, r.stdout + r.stderr)
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS"] * len(v["runs"]), r.stdout)
+        self.assertEqual(v["runs"][0]["power_applied"]["record"], [])
+
+    def test_another_applied_mode_starts_nothing(self):
+        r, v = self.series("other", "automatic")
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        self.assertIn("the applied one is automatic", r.stdout + r.stderr)
+        self.assertIsNone(v)
+
+    def test_an_unknown_applied_mode_starts_nothing(self):
+        r, v = self.series("unknown", "broken")
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        self.assertIn("the applied one is unknown", r.stdout + r.stderr)
+
+    def test_a_mode_that_changes_during_a_run_voids_it(self):
+        r, v = self.series("changes", "high high high automatic")     # series, launch, start of the watch, then another
+        self.assertTrue(v, r.stdout + r.stderr)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout)
+        self.assertIn("applied: high -> automatic", " ".join(v["runs"][0]["reasons"]))
+        self.assertIn("not launched", " ".join(v["runs"][1]["reasons"]))
+
+    def test_a_change_that_only_powerd_recorded_voids_it(self):
+        r, v = self.series("record", "high", "com.apple.system.highpowermode = 0")
+        self.assertTrue(v, r.stdout + r.stderr)
+        self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout)
+        self.assertIn("powerd's record has another", " ".join(v["runs"][0]["reasons"]))
+
+    def test_a_record_that_cannot_be_read_is_told(self):
+        r, v = self.series("norecord", "high", "fail")
+        self.assertTrue(v, r.stdout + r.stderr)
+        self.assertEqual(v["runs"][0]["verdict"], "PASS", r.stdout)
+        self.assertIn("powerd's record was not read", " ".join(v["runs"][0]["warnings"]))
+
+
 class Screen(unittest.TestCase):
     LIT = {"locked": False, "display": "on", "displays": [[3840, 2160, 60.0]]}
     DARK = {"locked": True, "display": "off", "displays": [[3840, 2160, 60.0]]}

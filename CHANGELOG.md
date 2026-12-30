@@ -4,6 +4,21 @@
 
 - `runkit`: `[memguard] clean_share` (0 to 1, default 0.5 as before): how much of the file cache counts as memory to be had, in one place for the queue, the guards and
   `memwatch`. A value that is no share is said and the default stands.
+- rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
+- `runkit-gpubusy counters PID|NAME`: what holds the GPU of a running program, from Apple's GPU counters: the busiest unit by share of time, how long the
+  shader cores stand nearly empty, and both for each labelled step. A counter template is shipped (`tools/runkit/templates/`): `xctrace` has no option for the set.
+- MCP `what_holds_it_back` (`side` cpu or gpu): the two live questions; it starts the recording as a job and reads its report.
+- MCP `find_command`: a match of half the asked words or less is no answer; it says that nothing fits and lists the commands as near ones. Punctuation and
+  words that say nothing (of, a, running, program) no longer count.
+- `runkit-critpath bottlenecks PID|NAME`: why the cycles of a running program go (waits for data or for code, wrong branches, plain work), by thread, binary and
+  function, from Apple's CPU Counters instrument in its guided modes, as text and JSON. All modes are recorded first and exported afterwards; it refuses
+  without the process, ends when it goes away, and says which part of the asked time the rows cover.
+- The power mode as macOS applies it, beside the one that is set: `applied=` on the `MACHINE` line (`WARN` when they differ), column `power.applied` of
+  `runkit-machine`, and `runkit-experiment`, adapter key `power_mode`: another or an unknown mode starts no series (78), a change during a run drops it (VOID).
+  The names are those powerd publishes; Apple documents them for no program.
+- `runkit-thermal`: Super and Performance clusters are two means (`s_mhz`, last column; `p_mhz` holds P only). `compare` also judges S, and says CONFOUNDED or
+  UNKNOWN where a cluster's clock is in one arm only, no cluster clock is there, or an older row (one mean of both) stands beside an S cluster.
+- `runkit-critpath game PID SECONDS OUT.trace`: Apple's Game Performance template on a running program. `record` and `game` say the size of the trace.
 - `runkit-experiment`: a run with an error of the GPU driver in its log is dropped (VOID) without a `gpu_errors` key, also when its command buffer was only the victim
   of a GPU restart.
 - `runkit`: short timing jobs no longer close the queue while a long job runs. At most one quiet slot in `[jobs] slot_every_s` (1200); it closes the queue when all that

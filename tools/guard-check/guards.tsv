@@ -1,4 +1,4 @@
-# mpk.guards 1 owed 7
+# mpk.guards 1 owed 8
 guard	promise	kind	proof	note
 runkit-guard.time	A command that runs too long is ended, with everything below it	live	tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_that_ignores_sigterm + tools/runkit/test/test_attacks.py::test_time_limit_ends_a_child_in_a_session_of_its_own + tools/runkit/test/test_attacks.py::test_time_limit_holds_when_the_clock_goes_back	a daemon that left the tree before the limit is not found
 runkit-guard.idle	A command that hangs is ended	live	tools/runkit/test/selftest.sh::guard aborts an idle job with 97	by default the GPU's use by other programs counts as activity (--gpu-busy 0 turns that off)
@@ -55,7 +55,9 @@ runkit-passtimes	Rows without a clock are not compared	unit	tools/runkit/test/se
 runkit-ab-read	A difference between two arms that the segments cannot tell from noise is no verdict	live	tools/runkit/test/selftest.sh::runkit-$t --selftest	
 runkit-cost-drift	-	-		shows how a cost moved over runs
 runkit-critpath	-	-		explains a recorded frame
+runkit-critpath.bottlenecks	Nothing is recorded without the process, and a mode it did not live for is said to be missing	live	tools/runkit/test/test_bottlenecks.py::test_refuses_without_the_process_and_records_nothing + tools/runkit/test/test_bottlenecks.py::test_a_process_that_goes_away_ends_the_recording	real processes, gone and killed; xctrace is a stand-in there, the real one is run by hand (MPK_RUNKIT_LIVE_XCTRACE=1)
 runkit-gpubusy	-	-		reads a recording of the GPU
+runkit-gpubusy.counters	Nothing is recorded without the process	live	tools/runkit/test/test_gpucounters.py::test_refuses_without_the_process	the three GPU programs with a known brake run by hand (MPK_RUNKIT_LIVE_XCTRACE=1)
 runkit-liftgaps	-	-		lists gaps of a translation
 runkit-machine	-	-		records the machine, judges nothing
 runkit.disturbs	A recording whose timer changed the order or the cost of the work is not ranked, and not compared with one of play	live	tools/runkit/test/test_reading.py::test_a_timer_that_changes_the_order_gives_no_ranking + tools/runkit/test/test_reading.py::test_the_speed_gate_refuses_unlike_timers + tools/runkit/test/test_reading.py::test_a_measuring_that_disturbs_is_not_compared_with_a_plain_run + tools/runkit/test/test_experiment.py::test_a_timer_in_one_arm_only_is_no_comparison	the timer must say it (disturbs=... in its log); one that says nothing is taken, and told
@@ -72,6 +74,7 @@ runkit-experiment:lock	Two series never run at once	live	tools/runkit/test/test_
 runkit-experiment:orders	A run whose orders were not all answered ends there and does not count	live	tools/runkit/test/test_experiment.py::test_the_first_missing_answer_ends_the_run + tools/runkit/test/test_experiment.py::test_a_sender_that_read_another_list + tools/runkit/test/test_experiment.py::test_orders_for_an_arm_that_does_not_exist + tools/runkit/test/test_experiment.py::test_a_sender_that_prints_its_usage_gave_nothing	
 runkit-experiment:picture	A run with a broken picture does not count	live	tools/runkit/test/test_experiment.py::test_a_run_with_a_broken_picture_does_not_count	
 runkit-experiment:prebake	A cache that could not be prepared starts no run	live	tools/runkit/test/test_experiment.py::test_prebake_failure_is_void	
+runkit-experiment:power_mode	No series starts in another applied power mode than the asked one, and a run during which it changed does not count	unit	tools/runkit/test/test_experiment.py::test_another_applied_mode_starts_nothing + tools/runkit/test/test_experiment.py::test_an_unknown_applied_mode_starts_nothing + tools/runkit/test/test_experiment.py::test_a_mode_that_changes_during_a_run_voids_it + tools/runkit/test/test_experiment.py::test_a_change_that_only_powerd_recorded_voids_it	notifyutil and log are stand-ins: no test may set a mode. Owed: a change of the mode by hand during a real series
 runkit-experiment:preflight	An arm that a check refuses is not started	live	tools/runkit/test/test_experiment.py::test_one_bad_arm_is_left_out_and_the_others_go_on	
 runkit-experiment:proofs	A condition without its good and bad log judges nothing	live	tools/runkit/test/test_experiment.py::test_without_proof_nothing_starts	
 runkit-experiment:put_back	Settings that were not put back end the series	live	tools/runkit/test/test_experiment.py::test_settings_not_put_back_end_it	

@@ -147,7 +147,7 @@ def summary(path, start=None, end=None, own=(), cores=None):
             "others_cpu_pct": cpu, "gpu_others": others,
             **({} if cpu is not None else {"cpu_unknown": "the rows name more cores than the machine's %d, and its busy share was not recorded" % n}),
             "run": r.get("run"), "mean": {k: r["values"][k]["mean"] for k in KEEP if k in r["values"]}, "thermal_pressure": r["words"].get("thermal.pressure"),
-            "power_mode": r["words"].get("power.mode"),
+            "power_mode": r["words"].get("power.mode"), "power_applied": r["words"].get("power.applied"),
             "lines": false_count(r, n) + [l for l in r["lines"] if not l.startswith("the run itself")]}
 
 

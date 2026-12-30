@@ -482,6 +482,18 @@ class Dumps(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("OVER", out)
         self.assertEqual(sh(["bash", B("runkit-critpath"), "record", path("b.trace")], dict(env, STUB_RC="7"))[0], 7)
+        # `game`: Apple's template on a running pid for N seconds, and the size of what it wrote
+        said = write("xctrace-args.sh", 'out=$3\nmkdir -p "$out"\nprintf "%s|" "$@" > "' + path("args") + '"\nhead -c 2000000 /dev/zero > "$out/data"\n')
+        game = ["bash", B("runkit-critpath"), "game"]
+        rc, out, err = sh(game + [str(os.getpid()), "5", path("g.trace")], dict(env, MPK_RUNKIT_XCTRACE_CMD="sh " + said))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("size=2.0MB", out)
+        self.assertIn("|--template|Game Performance|--attach|%d|--time-limit|5s|" % os.getpid(), text(path("args")))
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        for bad in ([str(gone.pid), "5"], ["name", "5"], [str(os.getpid()), "0"]):
+            self.assertEqual(sh(game + bad + [path("bad.trace")], dict(env, MPK_RUNKIT_XCTRACE_CMD="sh " + said))[0], 2, bad)
+        self.assertFalse(os.path.exists(path("bad.trace")))
 
 
 class Pipes(unittest.TestCase):

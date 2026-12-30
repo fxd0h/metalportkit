@@ -109,11 +109,34 @@ def drop(path):
 RECORD_USAGE = """runkit-critpath record OUT.trace [xctrace record options: --template T --attach PID --time-limit 10s ...]
   xctrace record, and then the raw files it left are taken away. xctrace writes into a folder of its own beside OUT (TMPDIR), which
   goes at the end; raw files that appeared in the user's temp folder meanwhile go only when no other recording runs and nobody has them open.
-  What stays is named. Exit: xctrace's own code; 3 when it wrote no trace; 2 usage.
+  What stays is named, and the size of the trace. Exit: xctrace's own code; 3 when it wrote no trace; 2 usage.
 """
 
 
-def record(argv):
+GAME_USAGE = """runkit-critpath game PID SECONDS OUT.trace
+  `record` with Apple's template Game Performance, attached to the running program PID, for SECONDS. The last line says the size
+  of the trace (size=): tens of MB a second and more, also for a program that does little.
+"""
+
+
+def game(argv):
+    if "-h" in argv or "--help" in argv:
+        sys.stdout.write(GAME_USAGE)
+        return 0
+    if len(argv) != 3 or not argv[0].isdigit() or not argv[1].isdigit() or int(argv[0]) <= 1 or int(argv[1]) < 1:
+        sys.stderr.write(GAME_USAGE)
+        return 2
+    try:
+        os.kill(int(argv[0]), 0)
+    except ProcessLookupError:
+        sys.stderr.write("runkit-critpath game: no process %s\n" % argv[0])
+        return 2
+    except PermissionError:
+        pass
+    return record([argv[2], "--template", "Game Performance", "--attach", argv[0], "--time-limit", argv[1] + "s"])
+
+
+def record(argv, run=subprocess.call):
     if not argv or argv[0].startswith("-"):
         sys.stdout.write(RECORD_USAGE)
         return 0 if argv and argv[0] in ("-h", "--help") else 2
@@ -130,7 +153,7 @@ def record(argv):
     before = snapshot(temp)
     own = tempfile.mkdtemp(prefix=".xctrace-", dir=os.path.dirname(out))
     try:
-        rc = subprocess.call(cmd + ["record", "--output", out] + rest, env=dict(os.environ, TMPDIR=own + "/"), stdin=subprocess.DEVNULL)
+        rc = run(cmd + ["record", "--output", out] + rest, env=dict(os.environ, TMPDIR=own + "/"), stdin=subprocess.DEVNULL)
     finally:
         freed, kept = size(own), []
         drop(own)
@@ -151,5 +174,5 @@ def record(argv):
                 kept.append(p)
         for p in kept:
             print("KEPT %s (%.2f GB): another recording ran, or it is open" % (p, size(p) / 1e9))
-        print("RECORD out=%s rc=%s raw_files_freed=%.3fGB kept=%d" % (out, locals().get("rc", "?"), freed / 1e9, len(kept)), flush=True)
+        print("RECORD out=%s rc=%s size=%s raw_files_freed=%.3fGB kept=%d" % (out, locals().get("rc", "?"), "%.1fMB" % (size(out) / 1e6) if os.path.exists(out) else "none", freed / 1e9, len(kept)), flush=True)
     return rc if rc else 0 if os.path.exists(out) else 3

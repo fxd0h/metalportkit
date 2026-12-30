@@ -130,14 +130,19 @@ fi
 
 # ---------------------------------------------------------------- timing run (runkit-timing) and pause/resume across machines
 if want timing; then
-  cp /bin/sleep "$T/lf_sleeper"; command -v codesign >/dev/null 2>&1 && codesign --force -s - "$T/lf_sleeper" >/dev/null 2>&1
+  # a program with a name of its own. A copy of /bin/sleep, signed again, is killed by macOS 15 as it starts (it is arm64e): so a small one is
+  # compiled, and the copy serves only where there is no compiler
+  printf '#include <stdlib.h>\n#include <unistd.h>\nint main(int n, char **a) { sleep(n > 1 ? atoi(a[1]) : 1); return 0; }\n' > "$T/lf_sleeper.c"
+  cc -o "$T/lf_sleeper" "$T/lf_sleeper.c" >/dev/null 2>&1 || { cp /bin/sleep "$T/lf_sleeper"; command -v codesign >/dev/null 2>&1 && codesign --force -s - "$T/lf_sleeper" >/dev/null 2>&1; }
   TA="env MPK_RUNKIT_TIMING_DIR=$T/tm/a"; TB="env MPK_RUNKIT_TIMING_DIR=$T/tm/b"
   # a registered job (own process group) on a and on b, started before the timing run
   ( $L run a -- sh -c 'sleep 20; echo a-done > '"$T"'/a-job.out' >/dev/null 2>&1 ) &
   ( $L run b -- sh -c 'sleep 20; echo b-done > '"$T"'/b-job.out' >/dev/null 2>&1 ) &
   # an unregistered matching process that is NOT a group leader: only that process may be stopped, never the test's group
-  "$T/lf_sleeper" 40 & loose=$!
+  # (ended by the test below, not by its time)
+  "$T/lf_sleeper" 900 & loose=$!
   sleep 1.5
+  kill -0 $loose 2>/dev/null; ok "the loose process of this test runs" $?
   # held until the checks are done, not for a fixed time: on a slow machine they take longer
   ( $TA $RK hold --label measured -- sh -c 'while [ ! -e '"$T"'/release ]; do sleep 0.2; done' ) & holder=$!
   sleep 1
@@ -312,7 +317,7 @@ if want incremental; then
   eq "list-present failing fails closed" "$(rc $L incremental --state $I/st --list-needed "cat $I/need" --list-present false --compile true)" 1
 fi
 
-DECLARED=99   # a full run executes exactly this many checks
+DECLARED=100   # a full run executes exactly this many checks
 if [ -z "$only" ] && [ $((pass + fail)) -ne $DECLARED ]; then echo "FAIL declared count: ran $((pass + fail)), declared $DECLARED"; fail=$((fail + 1)); fi
 echo "labfarm selftest: $pass passed, $fail failed (work dir $T)"
 [ $fail = 0 ]

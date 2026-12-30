@@ -213,6 +213,7 @@ impl Machine {
             k.missing(m.state_col, "no mains adapter in /sys/class/power_supply");
         }
         k.none(Group::State, "power.mode", "", "not read on Linux");
+        k.none(Group::State, "power.applied", "", "not read on Linux");
         m.space_col = space_cols(k);
         m
     }
