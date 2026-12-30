@@ -718,6 +718,22 @@ class ReadyMemory(unittest.TestCase):
             self.assertIn("available memory", low(file_backed=4.0))
             self.assertIn("unwired headroom", low(free=9.0, wired=23.0))
 
+    def test_share_of_the_file_cache(self):
+        """The default is the old count; another share is taken by all who count; what is no share leaves the default and is said."""
+        ask = "import runkit_mem as m; print(m.ready_pages(10, 5, 1000, 200), m.clean_pages(1000, 300, 200))"
+        def run(**env):
+            p = subprocess.run([PY, "-c", ask], capture_output=True, text=True, env=dict(BASE, PYTHONPATH=os.path.join(ROOT, "lib"), MPK_RUNKIT_HOME=path("share-home"), **env))
+            return p.stdout.split(), p.stderr
+        self.assertEqual(run()[0], ["415", "250"])
+        self.assertEqual(run(MPK_RUNKIT_MEMGUARD_CLEAN_SHARE="1.0")[0], ["815", "500"])
+        self.assertEqual(run(MPK_RUNKIT_MEMGUARD_CLEAN_SHARE="0")[0], ["15", "0"])
+        for bad in ("1.5", "-1", "all", "nan"):
+            out, err = run(MPK_RUNKIT_MEMGUARD_CLEAN_SHARE=bad)
+            self.assertEqual(out, ["415", "250"], bad)
+            self.assertIn("clean_share", err, bad)
+        conf = write("share.toml", "[memguard]\nclean_share = 1.0\n")
+        self.assertEqual(run(MPK_RUNKIT_CONFIG=conf)[0], ["815", "500"], "from the file, as the queue and memwatch read it")
+
     def test_ready_memory_on_this_mac(self):
         if sys.platform != "darwin":
             self.skipTest("macOS only")
