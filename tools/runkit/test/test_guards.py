@@ -733,6 +733,13 @@ class ReadyMemory(unittest.TestCase):
             self.assertIn("clean_share", err, bad)
         conf = write("share.toml", "[memguard]\nclean_share = 1.0\n")
         self.assertEqual(run(MPK_RUNKIT_CONFIG=conf)[0], ["815", "500"], "from the file, as the queue and memwatch read it")
+        # The queue's own share: the guards' count (first figure) stays, the queue's (second) follows it; one job may ask for more.
+        both = write("both.toml", "[memguard]\nclean_share = 1.0\nadmit_clean_share = 0.5\n")
+        self.assertEqual(run(MPK_RUNKIT_CONFIG=both)[0], ["815", "250"])
+        self.assertEqual(run(MPK_RUNKIT_CONFIG=both, MPK_RUNKIT_MEMGUARD_ADMIT_CLEAN_SHARE="1.0")[0], ["815", "500"])
+        out, err = run(MPK_RUNKIT_CONFIG=conf, MPK_RUNKIT_MEMGUARD_ADMIT_CLEAN_SHARE="2")
+        self.assertEqual(out, ["815", "500"], "no share: the guards' own")
+        self.assertIn("admit_clean_share", err)
 
     def test_ready_memory_on_this_mac(self):
         if sys.platform != "darwin":

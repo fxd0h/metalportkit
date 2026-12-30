@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `runkit`: `[memguard] admit_clean_share`: how much of the file cache the queue counts when it lets a job in, apart from what the guards count (`clean_share`, still its default).
 - `runkit`: `[memguard] clean_share` (0 to 1, default 0.5 as before): how much of the file cache counts as memory to be had, in one place for the queue, the guards and
   `memwatch`. A value that is no share is said and the default stands.
 - rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
