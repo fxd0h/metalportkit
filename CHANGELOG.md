@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runkit`: `[memguard] clean_share` (0 to 1, default 0.5 as before): how much of the file cache counts as memory to be had, in one place for the queue, the guards and
+  `memwatch`. A value that is no share is said and the default stands.
 - `runkit-experiment`: a run with an error of the GPU driver in its log is dropped (VOID) without a `gpu_errors` key, also when its command buffer was only the victim
   of a GPU restart.
 - `runkit`: short timing jobs no longer close the queue while a long job runs. At most one quiet slot in `[jobs] slot_every_s` (1200); it closes the queue when all that
