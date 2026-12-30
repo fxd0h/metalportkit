@@ -23,6 +23,24 @@ EXIT_REFUSE = 75   # pre-flight: does not fit
 EXIT_ABORT = 76    # runtime: below the floor, stopped
 MEMINFO = "/proc/meminfo"
 CLEAN_SHARE = 0.5  # share taken of the file-backed pages that are certainly active (see clean_pages)
+_share = []
+
+
+def clean_share():
+    """[memguard] clean_share, 0 to 1: how much of the file cache counts as memory to be had, for the queue, the guards and
+    memwatch alike. More than the default is a guess about THIS machine and its programs (how much of the cache is dirty or
+    running code): prove it with an eater that must be stopped and watch swap. A value that is none leaves the default."""
+    if not _share:
+        v = cfg.get("memguard", "clean_share", CLEAN_SHARE)
+        try:
+            f = float(v)
+            if not 0 <= f <= 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            print("runkit: [memguard] clean_share = %r is no share from 0 to 1: %s is used" % (v, CLEAN_SHARE), file=sys.stderr)
+            f = CLEAN_SHARE
+        _share.append(f)
+    return _share[0]
 
 
 def clean_pages(file_backed, inactive, speculative):
@@ -30,8 +48,8 @@ def clean_pages(file_backed, inactive, speculative):
 
     File-backed and anonymous pages together are the active, inactive and speculative ones (no wired page is in them),
     so at least file_backed - inactive - speculative file-backed pages are active. The system does not say which of
-    them are dirty (they must be written first) or are the code running programs need, so only CLEAN_SHARE counts."""
-    return int(max(0, file_backed - inactive - speculative) * CLEAN_SHARE)
+    them are dirty (they must be written first) or are the code running programs need, so only clean_share() counts."""
+    return int(max(0, file_backed - inactive - speculative) * clean_share())
 
 
 def ready_pages(free, purgeable, file_backed, speculative):
@@ -39,8 +57,8 @@ def ready_pages(free, purgeable, file_backed, speculative):
 
     Not the inactive pages: most of them can be anonymous, and those must be compressed or swapped out first. Counted
     as available, they kept a 3 GB floor silent over 22 GB of dirty memory on a 24 GB Mac. The system does not say
-    which file-backed pages are dirty or hold running code, so only CLEAN_SHARE of them counts."""
-    return int(free + purgeable + max(0, file_backed - speculative) * CLEAN_SHARE)
+    which file-backed pages are dirty or hold running code, so only clean_share() of them counts."""
+    return int(free + purgeable + max(0, file_backed - speculative) * clean_share())
 
 
 def _run(cmd):
@@ -189,7 +207,7 @@ def runtime_low(snap, st=None):
         return "unwired headroom %d MB < runtime floor %d MB (wired %d MB of %d MB)" % (head // MIB, fl // MIB, snap["wired"] // MIB, snap["memsize"] // MIB)
     ready = snap.get("ready", snap["avail"])
     if ready < st["rt_avail_mb"] * MIB:
-        return "available memory %d MB < %d MB (free, purgeable and clean file cache)" % (ready // MIB, st["rt_avail_mb"])
+        return "available memory %d MB < %d MB (free, purgeable and clean file cache%s)" % (ready // MIB, st["rt_avail_mb"], "" if clean_share() == CLEAN_SHARE else ", of which %g counted" % clean_share())
     return ""
 
 

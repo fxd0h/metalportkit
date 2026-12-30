@@ -112,5 +112,7 @@ heavy_wired_pct = 50          # runkit doctor warns about a missing watcher from
 # rt_gb = 2            # runtime: stop when unwired headroom < max(rt_gb, rt_pct % of RAM)
 # rt_pct = 4
 # rt_avail_mb = 256    # ... or memory macOS can give back without writing or compressing (free, purgeable, clean file cache) below this
+# clean_share = 0.5    # 0 to 1: how much of the file cache counts as memory to be had, for the queue, the guards and memwatch alike.
+#                      # macOS does not say how much of it is dirty or running code; more than 0.5 only with an eater seen stopped on that machine
 # poll_ms = 250
 # gpu_pct = 95         # GPU in-use may reach this % of the GPU limit
