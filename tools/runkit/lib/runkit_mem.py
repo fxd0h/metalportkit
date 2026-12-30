@@ -23,24 +23,34 @@ EXIT_REFUSE = 75   # pre-flight: does not fit
 EXIT_ABORT = 76    # runtime: below the floor, stopped
 MEMINFO = "/proc/meminfo"
 CLEAN_SHARE = 0.5  # share taken of the file-backed pages that are certainly active (see clean_pages)
-_share = []
+_share = {}
 
 
 def clean_share():
-    """[memguard] clean_share, 0 to 1: how much of the file cache counts as memory to be had, for the queue, the guards and
-    memwatch alike. More than the default is a guess about THIS machine and its programs (how much of the cache is dirty or
+    """[memguard] clean_share, 0 to 1: how much of the file cache counts as memory to be had, for the guards and memwatch, and for
+    the queue unless admit_share() says otherwise. More than the default is a guess about THIS machine and its programs (how much of the cache is dirty or
     running code): prove it with an eater that must be stopped and watch swap. A value that is none leaves the default."""
-    if not _share:
-        v = cfg.get("memguard", "clean_share", CLEAN_SHARE)
+    return _share_of("clean_share", CLEAN_SHARE)
+
+
+def admit_share():
+    """[memguard] admit_clean_share: the same for the queue alone, when it lets a job in beside others; unset, clean_share().
+    A machine whose guards may count the whole cache for one large program need not let several jobs in by the same count."""
+    return _share_of("admit_clean_share", clean_share())
+
+
+def _share_of(key, default):
+    if key not in _share:
+        v = cfg.get("memguard", key, default)
         try:
             f = float(v)
             if not 0 <= f <= 1:
                 raise ValueError
         except (TypeError, ValueError):
-            print("runkit: [memguard] clean_share = %r is no share from 0 to 1: %s is used" % (v, CLEAN_SHARE), file=sys.stderr)
-            f = CLEAN_SHARE
-        _share.append(f)
-    return _share[0]
+            print("runkit: [memguard] %s = %r is no share from 0 to 1: %s is used" % (key, v, default), file=sys.stderr)
+            f = default
+        _share[key] = f
+    return _share[key]
 
 
 def clean_pages(file_backed, inactive, speculative):
@@ -48,8 +58,9 @@ def clean_pages(file_backed, inactive, speculative):
 
     File-backed and anonymous pages together are the active, inactive and speculative ones (no wired page is in them),
     so at least file_backed - inactive - speculative file-backed pages are active. The system does not say which of
-    them are dirty (they must be written first) or are the code running programs need, so only clean_share() counts."""
-    return int(max(0, file_backed - inactive - speculative) * clean_share())
+    them are dirty (they must be written first) or are the code running programs need, so only admit_share() counts: this is what
+    the queue adds when it lets a job in."""
+    return int(max(0, file_backed - inactive - speculative) * admit_share())
 
 
 def ready_pages(free, purgeable, file_backed, speculative):
