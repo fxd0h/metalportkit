@@ -121,7 +121,8 @@ def false_count(r, cores):
 
 
 def energy_rows(path):
-    """[(start, end, joules)] of the watched program from a recording, times in seconds since 1970; a row without energy is left out."""
+    """[(start, end, joules, instructions)] of the watched program from a recording, times in seconds since 1970. A row is one interval of the whole run,
+    all its processes together (its third field is their number); a row without energy is left out."""
     out, shift = [], None
     try:
         with open(path, errors="replace") as f:
@@ -132,7 +133,7 @@ def energy_rows(path):
                         shift = float(w[2]) - float(w[1])      # UTC less the clock of time awake, at this sample
                     elif w[0] == "r" and len(w) == 11 and w[9] and shift is not None:
                         end = float(w[1]) + shift
-                        out.append(((end - float(w[2])) / 1e3, end / 1e3, float(w[9]) / 1e9))
+                        out.append(((end - float(w[2])) / 1e3, end / 1e3, float(w[9]) / 1e9, float(w[5] or 0)))
                 except (ValueError, IndexError):
                     continue                                  # a row that was cut
     except OSError:
@@ -140,10 +141,11 @@ def energy_rows(path):
     return out
 
 
-def power_between(rows, start, end):
+def power_between(rows, start, end, what=2):
     """(watts, seconds) of the program over the rows that lie whole between two times, None without one. A row that reaches over an edge holds
     work of the other side, so it is left out and not divided."""
-    got = [(b - a, j) for a, b, j in rows if a >= start - 0.01 and b <= end + 0.01]
+    # what=3: instructions a second instead of watts
+    got = [(r[1] - r[0], r[what]) for r in rows if r[0] >= start - 0.01 and r[1] <= end + 0.01]
     s = sum(x for x, _ in got)
     return (sum(j for _, j in got) / s, s) if s > 0 else None
 

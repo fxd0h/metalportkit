@@ -97,6 +97,13 @@ class Energy(unittest.TestCase):
         # the row from 2 to 3 lies over both edges and belongs to neither
         self.assertEqual(runkit_machine.power_between(rows, 1000, 1002.5), (2.0, 2.0))
 
+    def test_the_processes_of_one_interval_are_one_row_and_one_stretch_of_time(self):
+        os.makedirs(DIR, exist_ok=True)
+        f = os.path.join(DIR, "two-processes.tsv")
+        with open(f, "w") as h:                # a launcher and its child: the recorder writes their sum, and their number in the third field
+            h.write("# runkit.machine 1\n# rows\ns\t1000\t1001000\t0\nr\t1000\t1000\t2\t500.0\t9\t9\t9\t9\t5000000000\t0\n")
+        self.assertEqual(runkit_machine.power_between(runkit_machine.energy_rows(f), 1000, 1001), (5.0, 1.0))
+
     def test_energy_that_was_not_billed_is_no_value_and_never_0(self):
         rows = self.recording([(1, None), (2, None)])
         self.assertEqual(rows, [])
@@ -113,6 +120,14 @@ class Energy(unittest.TestCase):
         got = E.energy_told(res, rows, Tail, "inrun", a, lambda t: t + 1000)
         self.assertEqual(got["energy_w"], [["base", 2.0], ["new", 3.0]])
         self.assertEqual(got["energy_mj_frame"], [["base", 40.0], ["new", 60.0]])
+        self.assertEqual(got["energy_minstr_frame"][0][0], "base")
+        runs = [{"arm": "base", "verdict": "PASS", "report": {"energy_w": [["base", 2.0], ["new", 3.0]] * 4},
+                 "blocks": [{"arm": "base", "label": "", "value": 0}, {"arm": "cand", "label": "new", "value": 0}] * 4}]
+        plan = {"mode": "inrun", "arms": [{"label": "base"}, {"label": "new"}]}
+        dec = {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95}
+        self.assertEqual(E.energy_judged(plan, runs, dec)["energy_w"]["new"]["decision"], "SLOWER")
+        runs[0]["report"]["energy_w"] = [["base", 2.0], ["new", 2.0]] * 4
+        self.assertNotIn(E.energy_judged(plan, runs, dec)["energy_w"]["new"]["decision"], ("SLOWER", "FASTER"))
         a["machine"] = {}
         self.assertNotIn("energy_mj_frame", E.energy_told(res, rows, Tail, "inrun", a, lambda t: t + 1000))
 

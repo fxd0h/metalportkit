@@ -694,15 +694,14 @@ def reported(a, tail, res, mode):
 
 
 def energy_told(res, rows, tail, mode, a, at):
-    """{"energy_w": [[side, watts]...], "energy_mj_frame": [...]} of the watched program, a block of an in-run series at a time or the window of the
-    run. `rows`: runkit_machine.energy_rows; `at`: a time of the run's clock -> seconds since 1970. A frame: the adapter's `machine.frames`, the field
+    """{"energy_w": [[side, watts]...], "energy_mj_frame": [...], "energy_minstr_frame": [...]} (millions of instructions a frame) of the watched program, a block of an in-run series at a time or the window of the
+    run; a block's window starts after its settling. `rows`: runkit_machine.energy_rows; `at`: a time of the run's clock -> seconds since 1970. A frame: the adapter's `machine.frames`, the field
     of a sample that counts the frames so far."""
     if mode == "inrun":
-        settle = float(a["inrun"]["settle_s"])
         sides = [(b["label"] if b["arm"] != "base" else "base", b["window"]) for b in res.get("blocks") or []]
     else:
         sides = [(res["arm"], (res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])))]
-    watts, frame, field = [], [], a["machine"].get("frames")
+    watts, frame, instr, field = [], [], [], a["machine"].get("frames")
     for side, (t0, t1) in sides:
         got = runkit_machine.power_between(rows, at(t0), at(t1))
         watts.append([side, got[0] if got else None])
@@ -710,9 +709,35 @@ def energy_told(res, rows, tail, mode, a, at):
         pts = [p for p in pts if p[1] is not None]
         rate = (pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0]) if len(pts) > 1 and pts[-1][0] > pts[0][0] else 0
         frame.append([side, 1000.0 * got[0] / rate if got and rate > 0 else None])
+        ran = runkit_machine.power_between(rows, at(t0), at(t1), what=3)
+        instr.append([side, ran[0] / rate / 1e6 if ran and ran[0] > 0 and rate > 0 else None])
     out = {"energy_w": watts} if any(v is not None for _, v in watts) else {}
     if any(v is not None for _, v in frame):
         out["energy_mj_frame"] = frame
+    if any(v is not None for _, v in instr):
+        out["energy_minstr_frame"] = instr
+    return out
+
+
+def energy_judged(plan, runs, dec):
+    """{name: {cand: decision}} for the energy figures, by the rule of the times: the candidate's blocks against the base blocks beside them
+    (ABAB: the runs of each arm)."""
+    base, many, out = plan["arms"][0]["label"], len(plan["arms"]) > 2, {}
+    good = [r for r in runs if r["verdict"] == "PASS" and r.get("report")]
+    for name in sorted({n for r in good for n in r["report"] if n.startswith("energy_")}):
+        for c in plan["arms"][1:]:
+            bu, cu = [], []
+            for r in good:
+                got = [v for _, v in r["report"].get(name) or []]
+                if plan["mode"] == "inrun":
+                    blocks = [dict(b, value=v) for b, v in zip(r.get("blocks") or [], got)]
+                    who = c["label"] if many else None
+                    bu += [b["value"] for b in near_base(blocks, who)]
+                    cu += [p[1] for p in block_pairs(blocks, who)]
+                elif r["arm"] in (base, c["label"]):
+                    (bu if r["arm"] == base else cu).extend(v for v in got if v is not None)
+            if bu and cu:
+                out.setdefault(name, {})[c["label"]] = D.decide(bu, cu, min_n=dec["min_n"], equiv_pct=dec["equiv_pct"], ci=dec["ci"])
     return out
 
 
@@ -2252,6 +2277,9 @@ def judge(plan, runs, a):
                     seen.setdefault(name, {}).setdefault(arm, []).append(v)
     if seen:
         out["report"] = {name: {arm: round(D.median(v), 3) for arm, v in per.items()} for name, per in seen.items()}
+    energy = energy_judged(plan, runs, dec)
+    if energy:
+        out["energy"] = energy
     if plan.get("criteria"):
         out["criteria"] = plan["criteria"]
     if guards:

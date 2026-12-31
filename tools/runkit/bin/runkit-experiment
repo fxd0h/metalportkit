@@ -117,6 +117,10 @@ def summary(v):
         print("FINDING run %s: %s" % (x["run"], x["text"]))
     for name, per in (v.get("report") or {}).items():
         print("REPORT %s: %s" % (name, ", ".join("%s %g" % kv for kv in per.items())))
+    for name, per in (v.get("energy") or {}).items():
+        for cand, d in per.items():
+            figures = ": %+.3f %% [%+.3f %%, %+.3f %%]" % tuple(100.0 * d[k] / d["median_base"] for k in ("delta", "ci_lo", "ci_hi")) if d.get("ci_lo") is not None and d.get("median_base") else ""
+            print("ENERGY %s %s%s: %s" % (cand, name, figures, D.say(d)))
     if v.get("criteria"):
         print("CRITERIA %s: %s" % (v["criteria"]["sha256"][:12], "; ".join(v["criteria"]["changes"]) or "nothing changed"))
     if v["verdict"] == "LEAD":                     # not a word of the shared line: something to measure again, never a pass

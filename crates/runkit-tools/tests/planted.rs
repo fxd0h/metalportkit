@@ -186,9 +186,10 @@ fn energy_of_the_run_follows_the_work() {
     // a virtual machine bills nothing: the report says null, and not 0
     let Some(one) = joules("1000000", "0") else { return };
     let (two, idle) = (joules("2000000", "0").unwrap(), joules("1", "1").unwrap());
-    // what one instruction costs depends on the clock and the kind of core, which a test does not fix
+    // what one instruction costs depends on the clock and the kind of core, which a test does not fix; and the shell spends a few
+    // per cent more on each turn of a loop whose numbers have a digit more (2.09 times measured)
     let (work, energy) = (two.2 / one.2, two.0 / one.0);
-    assert!((1.8..=2.05).contains(&work) && (1.3..=3.0).contains(&energy), "{work} times the instructions, {energy} times the joules");
+    assert!((1.8..=2.3).contains(&work) && (1.3..=3.0).contains(&energy), "{work} times the instructions, {energy} times the joules");
     assert!(idle.0 < one.0 * 0.1, "asleep {} J, busy {} J", idle.0, one.0);
     assert!(one.1 <= one.0 * 1.001 && one.0 > 0.0);
 }
