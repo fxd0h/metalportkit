@@ -252,7 +252,7 @@ seconds, or a clock time like `2026-01-31T12:00:05.25Z`; group 2 = `key=value` f
 for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lock of `runkit-app`), `registry_source` (the hand-edited file the WARN lines point to when the registry is generated), `app` (`exe`
 process names, `pid_files`: the experiment refuses to start a run beside a running copy; `lock.busy_regex` is retired
 and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
-`probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`: `runkit-machine` records beside each run into `machine.tsv` of the
+`probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`, `frames`: the sample field that counts frames; `runkit-machine` records beside each run into `machine.tsv` of the
 run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `turns` (`files`: a glob, `mine`: a name; a file that matches under another name says that
 somebody else has the machine: no start, exit 75, and a series ends before its next run; `MPK_RUNKIT_TURN` names yours too), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
 `equiv_pct`, `ci`), `inrun` (`warm_s`, `block_s`, `settle_s`, `pairs`). An in-run run finds for itself how long each arm took after a

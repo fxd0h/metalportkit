@@ -58,7 +58,7 @@ struct Use {
     cpu: f64,
     read: f64,
     written: f64,
-    n: [u64; 4],
+    n: [u64; 6],
     /// Where it is in the table: a process, or a family.
     at: usize,
     who: Who,
@@ -161,7 +161,7 @@ fn head(b: &mut String, s: &Sampler, every: f64, run_pid: i32, start: &Stamp) {
     m("start_utc_ms", &(start.utc_ns / 1_000_000).to_string());
     m("start_up_ms", &(start.up_ns / 1_000_000).to_string());
     m("least", &format!("a program has a row from {MIN_GPU_PCT} % of the GPU, {MIN_CPU_PCT} % of a core or {MIN_DISK_MBS} MB/s"));
-    m("rows", "s: up_ms utc_ms slept_ms then the columns f in order, empty = not read in this sample; g: up_ms dt_ms pid gpu_pct role name owner; c: up_ms dt_ms pid cpu_pct read_mbs write_mbs kind role name owner COUNTS; r: up_ms dt_ms processes cpu_ms COUNTS; t: up_ms dt_ms pid tid cpu_ms name COUNTS; COUNTS: instructions cycles fast_instructions fast_cycles, the last two on the fastest kind of core");
+    m("rows", "s: up_ms utc_ms slept_ms then the columns f in order, empty = not read in this sample; g: up_ms dt_ms pid gpu_pct role name owner; c: up_ms dt_ms pid cpu_pct read_mbs write_mbs kind role name owner COUNTS; r: up_ms dt_ms processes cpu_ms COUNTS; t: up_ms dt_ms pid tid cpu_ms name COUNTS; COUNTS: instructions cycles fast_instructions fast_cycles energy_nj fast_energy_nj, the fast ones on the fastest kind of core");
     for (i, c) in s.cols.cols.iter().enumerate() {
         let _ = writeln!(b, "f\t{i}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", c.key, c.unit, c.group.name(), s.ticks[c.group as usize] as f64 * every, if c.low_is_bad { "low" } else { "high" }, c.note, c.why.as_deref().unwrap_or(""));
     }
@@ -212,11 +212,12 @@ impl Out {
     }
 }
 
-/// Instructions, cycles, and the part of both on the fastest kind of core: empty where nothing was counted, because a program
-/// that ran has never executed 0 instructions.
-fn counted(b: &mut Buf, n: [u64; 4]) {
-    for x in n {
-        let _ = if n[0] > 0 { write!(b, "\t{x}") } else { b.write_str("\t") };
+/// Instructions, cycles, and the part of both on the fastest kind of core, then nJ and the nJ of that part: empty where nothing
+/// was counted, because a program that ran has never executed 0 instructions or used 0 energy.
+fn counted(b: &mut Buf, n: [u64; 6]) {
+    for (i, x) in n.into_iter().enumerate() {
+        let there = if i < 4 { n[0] > 0 } else { n[4] > 0 };
+        let _ = if there { write!(b, "\t{x}") } else { b.write_str("\t") };
     }
 }
 

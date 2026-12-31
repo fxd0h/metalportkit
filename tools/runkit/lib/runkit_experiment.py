@@ -67,7 +67,7 @@ DEFAULTS = {
     "app": {"exe": [], "pid_files": []},  # how to tell the application runs: process names (pgrep -x), pid files
     "quiet": {"window_s": 0.0, "interval_s": 5.0, "gpu_max": None, "cpu_max": None, "max_wait_s": 600.0,
               "probe_argv": None},
-    "machine": None,                    # {"every_s", "own": [NAMES]}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
+    "machine": None,                    # {"every_s", "own": [NAMES], "frames": FIELD that counts frames, for the energy of one}: runkit-machine records beside each run; "max_others_cpu_pct" (100 = one core), "max_others_gpu_pct": more load of other programs in the window drops the run
     "gpu_alone": None,                  # {"max_pct" (5), "ok": [NAMES], "tools": [NAMES]}: no launch and no run beside another program on the GPU; on with `machine`, false = off
     "criteria_may": None,               # {KEY: {"max"|"min": N}}: how much wider than this adapter a --criteria file may set a limit (runkit_criteria)
     "judges": None,                     # "time" | "picture" | "memory": what may run beside it (runkit_judges); None: the busy pattern decides
@@ -690,6 +690,29 @@ def reported(a, tail, res, mode):
             t0, t1 = res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])
             v = alike_values([c], tail, t0, t1)[c["name"]]
             out[c["name"]] = [[res["arm"], v["median"] if v else None]]
+    return out
+
+
+def energy_told(res, rows, tail, mode, a, at):
+    """{"energy_w": [[side, watts]...], "energy_mj_frame": [...]} of the watched program, a block of an in-run series at a time or the window of the
+    run. `rows`: runkit_machine.energy_rows; `at`: a time of the run's clock -> seconds since 1970. A frame: the adapter's `machine.frames`, the field
+    of a sample that counts the frames so far."""
+    if mode == "inrun":
+        settle = float(a["inrun"]["settle_s"])
+        sides = [(b["label"] if b["arm"] != "base" else "base", b["window"]) for b in res.get("blocks") or []]
+    else:
+        sides = [(res["arm"], (res["world_t"] + float(a["window"]["start_s"]), res["world_t"] + float(a["window"]["end_s"])))]
+    watts, frame, field = [], [], a["machine"].get("frames")
+    for side, (t0, t1) in sides:
+        got = runkit_machine.power_between(rows, at(t0), at(t1))
+        watts.append([side, got[0] if got else None])
+        pts = [(s["t"], R.num(s.get(field))) for s in cut(tail.samples, t0, t1)] if field else []
+        pts = [p for p in pts if p[1] is not None]
+        rate = (pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0]) if len(pts) > 1 and pts[-1][0] > pts[0][0] else 0
+        frame.append([side, 1000.0 * got[0] / rate if got and rate > 0 else None])
+    out = {"energy_w": watts} if any(v is not None for _, v in watts) else {}
+    if any(v is not None for _, v in frame):
+        out["energy_mj_frame"] = frame
     return out
 
 
@@ -1390,7 +1413,8 @@ class Engine:
         tail, world, t_wall0 = None, None, time.time()
         rec, rec_why, t_world = None, "", None
         if a.get("machine") is not None:
-            rec, rec_why = runkit_machine.record(os.path.join(run_dir, "machine.tsv"), p.pid, a["machine"].get("every_s"))
+            # turns of some seconds need rows of one second, or a side holds few rows that lie whole inside it
+            rec, rec_why = runkit_machine.record(os.path.join(run_dir, "machine.tsv"), p.pid, a["machine"].get("every_s") or (1 if mode == "inrun" else None))
         win = a["window"]
         touched = [n for n in arm["env"]]
         schedule, flips, effects_done, own = [], [], False, []
@@ -1596,6 +1620,11 @@ class Engine:
             self._void(res, why)
         if a.get("_report") and tail is not None and res.get("world_t") is not None:
             res["report"] = reported(a, tail, res, mode)
+        if rec and not rec_why and tail is not None and t_world and res.get("world_t") is not None:
+            got = energy_told(res, runkit_machine.energy_rows(os.path.join(run_dir, "machine.tsv")), tail, mode, a, lambda t: t_world + (t - world))
+            if got:
+                res.setdefault("report", {}).update(got)
+                self.log("ENERGY run %d: %s" % (idx, "; ".join("%s %s" % (k, " ".join("%s=%.4g" % (s, v) for s, v in rows if v is not None)) for k, rows in got.items())))
         if a.get("machine") is not None and res.get("world_t") is not None:
             self._void(res, crowded(a["machine"], res["machine"].get("window") or res["machine"]))
         if a.get("machine") is not None and res.get("world_t") is not None:
@@ -2310,7 +2339,7 @@ def judge_again(out, adapter):
                 new["settling"], late = settled(adapter, t, new["blocks"])
                 reasons = [x for x in reasons if not x.startswith("not settled: ")] + late
             if adapter.get("_report"):
-                new["report"] = reported(adapter, t, new, old["mode"])
+                new["report"] = dict({k: v for k, v in (old.get("report") or {}).items() if k.startswith("energy_")}, **reported(adapter, t, new, old["mode"]))
             if adapter.get("machine") is not None:
                 m = old.get("machine") or {"unknown": "no recording"}
                 reasons += crowded(adapter["machine"], m.get("window") or m)

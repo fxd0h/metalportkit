@@ -84,7 +84,7 @@ def stop(p):
     return "" if p.returncode == 0 else (err or "").strip()[:200] or "the recorder ended with code %d" % p.returncode
 
 
-KEEP = ("run.instructions_g_s", "run.cycles_g_s", "run.ipc", "gpu.active_cycles_g_s", "gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
+KEEP = ("run.energy_w", "run.instructions_g_s", "run.cycles_g_s", "run.ipc", "gpu.active_cycles_g_s", "gpu.active_pct", "gpu.mhz", "power.gpu_w", "cpu.busy_pct", "power.cpu_w", "power.system_w")
 
 
 SLACK_PCT = 100.0   # one core: how far the programs' rows may pass what the busy share leaves before they are not believed
@@ -118,6 +118,34 @@ def false_count(r, cores):
         return []
     return ["the rows of other programs add up to %.0f %% of a core but the machine was busy with only %.0f %% besides the run: a row below "
             "counts what was not done in this window" % (named, got)]
+
+
+def energy_rows(path):
+    """[(start, end, joules)] of the watched program from a recording, times in seconds since 1970; a row without energy is left out."""
+    out, shift = [], None
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                w = line.rstrip("\n").split("\t")
+                try:
+                    if w[0] == "s":
+                        shift = float(w[2]) - float(w[1])      # UTC less the clock of time awake, at this sample
+                    elif w[0] == "r" and len(w) == 11 and w[9] and shift is not None:
+                        end = float(w[1]) + shift
+                        out.append(((end - float(w[2])) / 1e3, end / 1e3, float(w[9]) / 1e9))
+                except (ValueError, IndexError):
+                    continue                                  # a row that was cut
+    except OSError:
+        pass
+    return out
+
+
+def power_between(rows, start, end):
+    """(watts, seconds) of the program over the rows that lie whole between two times, None without one. A row that reaches over an edge holds
+    work of the other side, so it is left out and not divided."""
+    got = [(b - a, j) for a, b, j in rows if a >= start - 0.01 and b <= end + 0.01]
+    s = sum(x for x, _ in got)
+    return (sum(j for _, j in got) / s, s) if s > 0 else None
 
 
 def machine_cores():

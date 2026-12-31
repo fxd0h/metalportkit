@@ -36,7 +36,7 @@ measuring the result. Component `runkit`, layer L4: a process, never linked into
 | gpu-power | power, clock, active % | IOReport, GPU driver | 10 s |
 | power | CPU, neural engine and memory power; clock and active % of each cluster | IOReport, power manager | 30 s |
 | procs | CPU time, instructions, cycles and disk bytes by process | `proc_pid_rusage`, resource coalitions | 30 s |
-| run | instructions, cycles, IPC, CPU time of the watched program and all it starts | `proc_pid_rusage` | each sample |
+| run | instructions, cycles, IPC, CPU time, energy on the processor of the watched program and all it starts | `proc_pid_rusage` | each sample |
 | threads | the same for each of its threads, with the thread's name | `proc_pidinfo` | 30 s |
 | disk | MB/s, operations, time of operations, for each physical disk | IOKit registry | each sample |
 | mem | free, file cache, compressed, swap and its traffic, pressure | `host_statistics64`, `sysctl` | each sample |
@@ -58,6 +58,19 @@ zones and `gpu_busy_percent` where the kernel has them. Power and GPU time by pr
   nobody publishes reads 0, so `automatic` from two zeros cannot be told from that.
 - It sets nothing: there is no code that writes a fan, a clock or a power mode.
 - A value that cannot be read is not available, with the reason. It is never 0.
+
+## Energy
+
+macOS keeps the energy of every process and thread on the processor (`ri_energy_nj`), in the same call that gives the instructions. `report` gives the
+joules of the run, the mean watts, the share on the fastest kind of core, mJ a frame with a frame count, and joules in the table of threads.
+
+- **Not in it:** the GPU, memory, the neural engine, and **work that another process does for the program**: it is billed to that process. A
+  `say` writing a file was billed 2.5 J itself while the speech service `MauiAUSP` used 8 to 10 J for it: about a quarter of the work in the run. Look at the rows of the services.
+- The GPU is not billed by program. `power.gpu_w` is the whole GPU: it stands for one program only while no other uses the GPU.
+- A child whose whole life lies between two readings of the run is not counted, neither its instructions nor its energy.
+- What one instruction costs depends on the clock and the kind of core. Under load on an M5 Max, twice the work of a fixed loop took 2.1 to 2.2 times the joules.
+  Compare two sides by turns, not two runs.
+- `power.cpu_w` (the power manager) stands still on some systems (M5 Max, macOS 27.3: every CPU counter). It is then not available, never 0.
 
 ## Instructions
 
@@ -135,7 +148,8 @@ by the first field:
 | `t` | a thread of the run: ms awake, length, pid, thread id, CPU ms, name, counts |
 | `e` | the end: ms awake, UTC ms, reason, and what the recorder cost |
 
-Counts are four fields: instructions, cycles, and the part of both on the fastest kind of core. The role is `run` for the recorded command (or `--pid`) and what it started, `recorder`, or `other`. A file without `e` was cut short, and the report
+Counts are six fields: instructions, cycles, the part of both on the fastest kind of core, then nJ and the nJ of that part (empty where
+not billed; recordings made before have four). The role is `run` for the recorded command (or `--pid`) and what it started, `recorder`, or `other`. A file without `e` was cut short, and the report
 says so. JSON: `runkit.machine-sample 1`, `runkit.machine-report 1`, `runkit.machine-field 1`, `runkit.machine-cost 1`.
 
 ## Exit codes

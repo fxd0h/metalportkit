@@ -76,5 +76,46 @@ class Machine(unittest.TestCase):
         self.assertEqual(runkit_machine.said(rows, "cpu_pct"), "App (b) 8 %, a 5 %")
 
 
+class Energy(unittest.TestCase):
+    """Joules of the watched program by side: a row that reaches over a turn holds work of the other side."""
+
+    def recording(self, rows):
+        os.makedirs(DIR, exist_ok=True)
+        f = os.path.join(DIR, self.id().split(".")[-1] + ".tsv")
+        with open(f, "w") as h:
+            h.write("# runkit.machine 1\n# rows\n")
+            for up, joules in rows:           # up in seconds; UTC is 1000 s ahead of it
+                e = "" if joules is None else "%d\t%d" % (joules * 1e9, joules * 1e9)
+                h.write("s\t%d\t%d\t0\n" % (up * 1000, (up + 1000) * 1000))
+                h.write("r\t%d\t1000\t1\t500.0\t9\t9\t9\t9%s\n" % (up * 1000, "\t" + e if e else "\t\t"))
+        return runkit_machine.energy_rows(f)
+
+    def test_each_side_gets_only_its_own_rows(self):
+        rows = self.recording([(1, 2.0), (2, 2.0), (3, 9.0), (4, 3.0), (5, 3.0)])
+        self.assertEqual(runkit_machine.power_between(rows, 1000, 1002), (2.0, 2.0))
+        self.assertEqual(runkit_machine.power_between(rows, 1003, 1005), (3.0, 2.0))
+        # the row from 2 to 3 lies over both edges and belongs to neither
+        self.assertEqual(runkit_machine.power_between(rows, 1000, 1002.5), (2.0, 2.0))
+
+    def test_energy_that_was_not_billed_is_no_value_and_never_0(self):
+        rows = self.recording([(1, None), (2, None)])
+        self.assertEqual(rows, [])
+        self.assertIsNone(runkit_machine.power_between(rows, 1000, 1002))
+
+    def test_a_side_gets_watts_and_joules_a_frame(self):
+        import runkit_experiment as E
+
+        class Tail:
+            samples = [{"t": t, "frames": 50 * t} for t in range(0, 7)]
+        rows = self.recording([(1, 2.0), (2, 2.0), (3, 9.0), (4, 3.0), (5, 3.0), (6, 3.0)])
+        res = {"blocks": [{"arm": "base", "label": "", "window": [0, 2]}, {"arm": "cand", "label": "new", "window": [3, 6]}]}
+        a = {"inrun": {"settle_s": 0}, "machine": {"frames": "frames"}}
+        got = E.energy_told(res, rows, Tail, "inrun", a, lambda t: t + 1000)
+        self.assertEqual(got["energy_w"], [["base", 2.0], ["new", 3.0]])
+        self.assertEqual(got["energy_mj_frame"], [["base", 40.0], ["new", 60.0]])
+        a["machine"] = {}
+        self.assertNotIn("energy_mj_frame", E.energy_told(res, rows, Tail, "inrun", a, lambda t: t + 1000))
+
+
 if __name__ == "__main__":
     unittest.main()
