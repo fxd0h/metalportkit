@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runkit-machine`: the energy macOS bills to the watched program on the processor, as a whole and by thread, with the share on the fastest kind of
+  core: columns `run.energy_w` and `run.fast_energy_pct`, joules (and mJ a frame) in the report. `runkit-experiment` with `machine` tells the watts of
+  each side of turns inside a run, and the joules a frame with `machine.frames`. A CPU counter of the power manager that stands still is no longer told as 0 W.
 - `runkit`: `[memguard] admit_clean_share`: how much of the file cache the queue counts when it lets a job in, apart from what the guards count (`clean_share`, still its default).
 - `runkit`: `[memguard] clean_share` (0 to 1, default 0.5 as before): how much of the file cache counts as memory to be had, in one place for the queue, the guards and
   `memwatch`. A value that is no share is said and the default stands.

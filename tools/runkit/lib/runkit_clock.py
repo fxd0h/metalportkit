@@ -115,6 +115,7 @@ def state(res):
     m = (res.get("machine") or {}).get("window") or res.get("machine") or {}
     v = m.get("mean") or {}
     out = ["%s %s" % (("%.0f" % v[k]), t) for k, t in (("gpu.mhz", "MHz GPU"), ("power.system_w", "W system"), ("power.gpu_w", "W GPU"), ("power.cpu_w", "W CPU")) if v.get(k) is not None]
+    out += ["%.2f W on the processor by the program" % v["run.energy_w"]] if v.get("run.energy_w") is not None else []
     p = m.get("thermal_pressure")
     if p:
         out.append("pressure " + (", ".join("%s %s" % kv for kv in sorted(p.items())) if isinstance(p, dict) else str(p)))

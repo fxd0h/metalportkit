@@ -51,19 +51,23 @@ impl Run {
         c.add(g, "run.ipc", "", 3, "instructions for each cycle");
         c.add(g, "run.fast_instructions_pct", "%", 1, "share of the instructions on the fastest kind of core");
         c.add(g, "run.cpu_pct", "% of a core", 1, "");
+        c.add(g, "run.energy_w", "W", 3, "energy on the processor that macOS bills to the watched program and what it started (rusage ri_energy_nj); not the GPU, memory, or work that a service of the system does for it");
+        c.add(g, "run.fast_energy_pct", "%", 1, "share of that energy on the fastest kind of core");
         let why = match (&counts, pid) {
             (_, p) if p <= 0 => Some("no program is watched: give record a command or --pid".to_string()),
             (Err(w), _) => Some(w.clone()),
             _ => None,
         };
-        for i in 0..5 {
+        for i in 0..7 {
             match &why {
-                Some(w) if i < 4 || pid <= 0 => c.missing(cols + i, w.clone()),
+                Some(w) if i != 4 || pid <= 0 => c.missing(cols + i, w.clone()),
                 _ => {}
             }
         }
         if counts == Ok(false) {
             c.missing(cols + 3, "this system does not count by kind of core");
+            c.missing(cols + 5, "this system does not bill energy by program");
+            c.missing(cols + 6, "this system does not bill energy by program");
         }
         Run {
             pid,
@@ -82,11 +86,13 @@ impl Run {
 
     pub fn started(&mut self, pid: i32, c: &mut Cols, counts: &Result<bool, String>) {
         (self.pid, self.ours) = (pid, true);
-        for i in 0..5 {
-            c.cols[self.cols + i].why = counts.as_ref().err().filter(|_| i < 4).cloned();
+        for i in 0..7 {
+            c.cols[self.cols + i].why = counts.as_ref().err().filter(|_| i != 4).cloned();
         }
         if *counts == Ok(false) {
             c.missing(self.cols + 3, "this system does not count by kind of core");
+            c.missing(self.cols + 5, "this system does not bill energy by program");
+            c.missing(self.cols + 6, "this system does not bill energy by program");
         }
     }
 
@@ -149,6 +155,9 @@ impl Run {
             v[self.cols + 3] = Val::from((d.n[0] > 0 && *counts == Ok(true)).then(|| 100.0 * d.n[2] as f64 / d.n[0] as f64));
         }
         v[self.cols + 4] = Val::Num(d.cpu_ns as f64 / dt / 1e7);
+        // no energy beside counted instructions is not 0 W: nothing is billed here
+        v[self.cols + 5] = Val::from((d.n[4] > 0).then(|| d.n[4] as f64 / dt / 1e9));
+        v[self.cols + 6] = Val::from((d.n[4] > 0).then(|| 100.0 * d.n[5] as f64 / d.n[4] as f64));
     }
 
     /// The threads of the members, the busiest first.
@@ -191,8 +200,9 @@ fn thread_usage(b: &[u64], bytes: usize, tick_ns: f64) -> Option<Usage> {
     for (k, c) in b[1..].chunks_exact(5).take(kinds).enumerate() {
         u.n[0] += c[0];
         u.n[1] += c[1];
+        u.n[4] += c[4];
         if k == 0 {
-            (u.n[2], u.n[3]) = (c[0], c[1]);
+            (u.n[2], u.n[3], u.n[5]) = (c[0], c[1], c[4]);
         }
         u.cpu_ns += ((c[2] + c[3]) as f64 * tick_ns) as u64;
     }
@@ -218,7 +228,7 @@ mod tests {
         let mut b = [0u64; 64];
         b[..11].copy_from_slice(&[2, 100, 50, 6, 3, 999, 40, 40, 1, 2, 999]);
         let u = thread_usage(&b, 88, 2.0).unwrap();
-        assert_eq!((u.n, u.cpu_ns), ([140, 90, 100, 50], 24));
+        assert_eq!((u.n, u.cpu_ns), ([140, 90, 100, 50, 1998, 999], 24));
         assert!(thread_usage(&b, 40, 2.0).is_none(), "an answer that is too short");
         b[0] = 0;
         assert!(thread_usage(&b, 88, 2.0).is_none());

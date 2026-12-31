@@ -49,8 +49,8 @@ struct Use {
     dt: i64,
     pid: i64,
     n: [f64; 3],
-    /// Instructions, cycles, and both on the fastest kind of core, in the whole interval.
-    counts: Option<[f64; 4]>,
+    /// Instructions, cycles, both on the fastest kind of core, nJ and fast nJ, in the whole interval; 0 nJ = not billed.
+    counts: Option<[f64; 6]>,
     kind: String,
     role: String,
     name: String,
@@ -83,7 +83,8 @@ fn read(text: &str) -> Result<File, String> {
         let int = |i: usize| w.get(i).and_then(|x| x.parse::<i64>().ok());
         let num = |i: usize| w.get(i).and_then(|x| x.parse::<f64>().ok());
         let s = |i: usize| w.get(i).unwrap_or(&"").to_string();
-        let counts = |i: usize| Some([num(i)?, num(i + 1)?, num(i + 2)?, num(i + 3)?]);
+        // a recording made before energy was read has four fields
+        let counts = |i: usize| Some([num(i)?, num(i + 1)?, num(i + 2)?, num(i + 3)?, num(i + 4).unwrap_or(0.0), num(i + 5).unwrap_or(0.0)]);
         let ok = match w[0] {
             "m" if w.len() >= 3 => {
                 f.about.insert(s(1), s(2));
@@ -108,21 +109,21 @@ fn read(text: &str) -> Result<File, String> {
                 }
                 _ => false,
             },
-            "c" if w.len() == 15 => match (int(1), int(2), int(3), num(4), num(5), num(6)) {
+            "c" if matches!(w.len(), 15 | 17) => match (int(1), int(2), int(3), num(4), num(5), num(6)) {
                 (Some(up), Some(dt), Some(pid), Some(c), Some(r), Some(x)) => {
                     f.cpu.push(Use { up, dt, pid, n: [c, r, x], counts: counts(11), kind: s(7), role: s(8), name: s(9), owner: s(10) });
                     true
                 }
                 _ => false,
             },
-            "r" if w.len() == 9 => match (int(1), int(2), int(3), num(4)) {
+            "r" if matches!(w.len(), 9 | 11) => match (int(1), int(2), int(3), num(4)) {
                 (Some(up), Some(dt), Some(pid), Some(ms)) => {
                     f.run.push(Use { up, dt, pid, n: [ms, 0.0, 0.0], counts: counts(5), kind: s(0), role: "run".into(), name: String::new(), owner: String::new() });
                     true
                 }
                 _ => false,
             },
-            "t" if w.len() == 11 => match (int(1), int(2), int(4), num(5)) {
+            "t" if matches!(w.len(), 11 | 13) => match (int(1), int(2), int(4), num(5)) {
                 (Some(up), Some(dt), Some(pid), Some(ms)) => {
                     f.threads.push(Use { up, dt, pid, n: [ms, 0.0, 0.0], counts: counts(7), kind: s(0), role: "run".into(), name: s(6), owner: String::new() });
                     true
@@ -226,18 +227,18 @@ struct User {
     /// Seconds with a row, and the mean of each number over those seconds.
     secs: f64,
     n: [f64; 3],
-    counts: Option<[f64; 4]>,
+    counts: Option<[f64; 6]>,
 }
 
-fn add(to: &mut Option<[f64; 4]>, more: Option<[f64; 4]>, part: f64) {
+fn add(to: &mut Option<[f64; 6]>, more: Option<[f64; 6]>, part: f64) {
     if let Some(m) = more {
-        let t = to.get_or_insert([0.0; 4]);
+        let t = to.get_or_insert([0.0; 6]);
         t.iter_mut().zip(m).for_each(|(a, b)| *a += b * part);
     }
 }
 
 /// CPU time in ms and the counts of rows in a window; a row that lies partly in it counts for that part.
-fn total<'a>(rows: impl Iterator<Item = &'a Use>, from: i64, to: i64) -> (f64, Option<[f64; 4]>) {
+fn total<'a>(rows: impl Iterator<Item = &'a Use>, from: i64, to: i64) -> (f64, Option<[f64; 6]>) {
     let (mut ms, mut c) = (0.0, None);
     for r in rows {
         let part = (r.up.min(to) - (r.up - r.dt).max(from)) as f64 / r.dt.max(1) as f64;
@@ -249,8 +250,17 @@ fn total<'a>(rows: impl Iterator<Item = &'a Use>, from: i64, to: i64) -> (f64, O
     (ms, c)
 }
 
-fn ipc(c: &[f64; 4]) -> f64 {
+fn ipc(c: &[f64; 6]) -> f64 {
     c[0] / c[1].max(1.0)
+}
+
+/// `,"joules":..,"fast_joules":..` of counts; null where no energy was billed.
+fn energy_json(c: &[f64; 6]) -> String {
+    if c[4] > 0.0 {
+        format!(",\"joules\":{:.6},\"fast_joules\":{:.6}", c[4] / 1e9, c[5] / 1e9)
+    } else {
+        ",\"joules\":null,\"fast_joules\":null".into()
+    }
 }
 
 /// 12.3 G, 45.6 M.
@@ -363,7 +373,12 @@ pub fn report(a: &Args) -> i32 {
         } else if let Some(s) = stat(&nums, c.low) {
             stats.insert(&c.key, s);
         } else {
-            none.insert(&c.key, if c.why.is_empty() { "no value in this stretch: nothing ran, or it is read at a longer interval" } else { &c.why });
+            let usual = if matches!(c.key.as_str(), "power.cpu_w" | "power.ane_w" | "power.dram_w") {
+                "no value in this stretch: it is read over 10 s or more, or the counter of the power manager stood still, as on some chips and systems; run.energy_w is billed by the program"
+            } else {
+                "no value in this stretch: nothing ran, or it is read at a longer interval"
+            };
+            none.insert(&c.key, if c.why.is_empty() { usual } else { &c.why });
         }
     }
 
@@ -400,7 +415,7 @@ pub fn report(a: &Args) -> i32 {
         e.0.clone_from(&t.name);
         e.1.push(t);
     }
-    let mut threads: Vec<(i64, String, f64, [f64; 4])> = threads.into_iter().filter_map(|(id, (name, rows))| {
+    let mut threads: Vec<(i64, String, f64, [f64; 6])> = threads.into_iter().filter_map(|(id, (name, rows))| {
         let (ms, c) = total(rows.into_iter(), from, to);
         Some((id, name, ms, c?))
     }).collect();
@@ -411,6 +426,10 @@ pub fn report(a: &Args) -> i32 {
     let mut lines = Vec::new();
     if let Some(c) = &run_n {
         lines.push(format!("the run itself executed {} instructions in {} cycles (IPC {:.2}), {} instructions a second, {:.0} % of them on the fastest kind of core", big(c[0]), big(c[1]), ipc(c), big(c[0] / long), 100.0 * c[2] / c[0].max(1.0)));
+        if c[4] > 0.0 {
+            let each = frames.map_or(String::new(), |k| format!(", {} mJ a frame", n(c[4] / 1e6 / k)));
+            lines.push(format!("the run itself used {} J on the processor ({} W), {:.0} % of it on the fastest kind of core{each}", n(c[4] / 1e9), n(c[4] / 1e9 / long), 100.0 * c[5] / c[4]));
+        }
         if let Some(k) = frames {
             lines.push(format!("the run itself, for each of {k:.0} frames: {} instructions, {} cycles, {} ms of CPU", big(c[0] / k), big(c[1] / k), n(run_ms / k)));
         }
@@ -438,7 +457,7 @@ pub fn report(a: &Args) -> i32 {
         lines.push("the recording has no end: the recorder was killed or still runs, and up to its last 30 s are missing".into());
     }
 
-    let one_json = |c: &[f64; 4], ms: f64| format!("\"instructions\":{:.0},\"cycles\":{:.0},\"ipc\":{:.3},\"fast_instructions\":{:.0},\"fast_cycles\":{:.0},\"cpu_ms\":{ms:.3}", c[0], c[1], ipc(c), c[2], c[3]);
+    let one_json = |c: &[f64; 6], ms: f64| format!("\"instructions\":{:.0},\"cycles\":{:.0},\"ipc\":{:.3},\"fast_instructions\":{:.0},\"fast_cycles\":{:.0},\"cpu_ms\":{ms:.3}{}", c[0], c[1], ipc(c), c[2], c[3], energy_json(c));
     let counted = format!(
         "\"run\":{},\"frames\":{},\"per_frame\":{},\"gpu_active_cycles\":{},\"threads\":[{}]",
         run_n.map_or("null".into(), |c| format!("{{{},\"instructions_g_s\":{:.4},\"cycles_g_s\":{:.4}}}", one_json(&c, run_ms), c[0] / long / 1e9, c[1] / long / 1e9)),
@@ -467,9 +486,10 @@ pub fn report(a: &Args) -> i32 {
         }
     }
     if !threads.is_empty() {
-        println!("\n{:34} {:>12} {:>12} {:>6} {:>10}", "thread of the run", "instructions", "cycles", "IPC", "CPU ms");
+        println!("\n{:34} {:>12} {:>12} {:>6} {:>10} {:>10} {:>6}", "thread of the run", "instructions", "cycles", "IPC", "CPU ms", "joules", "fast %");
         for (id, name, ms, c) in threads.iter().take(if a.has("--all") { usize::MAX } else { 8 }) {
-            println!("{:34} {:>12} {:>12} {:>6.2} {:>10}", if name.is_empty() { format!("thread {id}") } else { name.clone() }, big(c[0]), big(c[1]), ipc(c), n(*ms));
+            let (j, fast) = if c[4] > 0.0 { (n(c[4] / 1e9), format!("{:.0}", 100.0 * c[5] / c[4])) } else { ("-".into(), "-".into()) };
+            println!("{:34} {:>12} {:>12} {:>6.2} {:>10} {j:>10} {fast:>6}", if name.is_empty() { format!("thread {id}") } else { name.clone() }, big(c[0]), big(c[1]), ipc(c), n(*ms));
         }
     }
     println!();
@@ -523,7 +543,7 @@ fn print_json(
         join(words.iter().map(|(k, w)| format!("{}:{{{}}}", json(k), join(w.iter().map(|(a, b)| format!("{}:{b}", json(a))).collect()))).collect()),
         join(none.iter().map(|(k, w)| format!("{}:{}", json(k), json(w))).collect()),
         join(gpu.iter().map(|u| user(u, format!("\"gpu_pct\":{:.1},\"gpu_pct_of_window\":{:.1}", u.n[0], u.n[0] * u.secs / long))).collect()),
-        join(cpu.iter().map(|u| user(u, format!("\"cpu_pct\":{:.1},\"cpu_pct_of_window\":{:.1},\"read_mbs\":{:.2},\"write_mbs\":{:.2},\"counts\":{}", u.n[0], u.n[0] * u.secs / long, u.n[1], u.n[2], u.counts.map_or("null".into(), |c| format!("{{\"instructions\":{:.0},\"cycles\":{:.0},\"ipc\":{:.3},\"fast_instructions\":{:.0},\"fast_cycles\":{:.0}}}", c[0], c[1], ipc(&c), c[2], c[3]))))).collect()),
+        join(cpu.iter().map(|u| user(u, format!("\"cpu_pct\":{:.1},\"cpu_pct_of_window\":{:.1},\"read_mbs\":{:.2},\"write_mbs\":{:.2},\"counts\":{}", u.n[0], u.n[0] * u.secs / long, u.n[1], u.n[2], u.counts.map_or("null".into(), |c| format!("{{\"instructions\":{:.0},\"cycles\":{:.0},\"ipc\":{:.3},\"fast_instructions\":{:.0},\"fast_cycles\":{:.0}{}}}", c[0], c[1], ipc(&c), c[2], c[3], energy_json(&c)))))).collect()),
         join(lines.iter().map(|l| json(l)).collect()),
         f.end.as_deref().map_or("null".into(), json),
         f.broken_rows,
@@ -578,7 +598,7 @@ mod tests {
     }
 
     fn row(up: i64, pid: i64, pct: f64, name: &str, owner: &str) -> Use {
-        Use { up, dt: 2000, pid, n: [pct, 0.0, 0.0], counts: Some([pct * 10.0, pct, 0.0, 0.0]), kind: "process".into(), role: "other".into(), name: name.into(), owner: owner.into() }
+        Use { up, dt: 2000, pid, n: [pct, 0.0, 0.0], counts: Some([pct * 10.0, pct, 0.0, 0.0, 0.0, 0.0]), kind: "process".into(), role: "other".into(), name: name.into(), owner: owner.into() }
     }
 
     #[test]
@@ -590,8 +610,8 @@ mod tests {
         // only the part of an interval that lies in the window counts
         assert_eq!(users(&r, 3000, 4000, &[])[0].secs, 1.0);
         // and so do its sums: half of the third row
-        assert_eq!(users(&r, 3000, 4000, &[])[0].counts, Some([150.0, 15.0, 0.0, 0.0]));
-        assert_eq!(total(r.iter(), 0, 3000).1, Some([450.0, 45.0, 0.0, 0.0]));
+        assert_eq!(users(&r, 3000, 4000, &[])[0].counts, Some([150.0, 15.0, 0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(total(r.iter(), 0, 3000).1, Some([450.0, 45.0, 0.0, 0.0, 0.0, 0.0]));
         // a name the caller calls its own
         assert_eq!(users(&r, 0, 4000, &["Browser".into()])[0].role, "run");
     }

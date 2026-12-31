@@ -2,6 +2,9 @@
 //!
 //!   load gpu  [--seconds S | --batches N] [--sleep-ms M]     Metal 4 compute (macOS); M ms of rest between two batches
 //!   load cpu  [--seconds S | --batches N] [--threads T]      integer work on T threads
+//!   load paced [--threads T] [--fps F] [--rounds N]          T threads do N rounds each, F times a second; a stats line a frame.
+//!                                                            A file `ctl.in` in the current folder (`APP_EXTRA=2 APP_SIDE=1`) changes
+//!                                                            the work by so many per cent, answered in `ctl.ack` (runkit-experiment)
 //!   load disk [--seconds S] --file F                         writes past the file cache, about 64 MB a second
 //!
 //! With --batches the work is fixed, and the time is the answer: one line `gpu<TAB>milliseconds`, the input of
@@ -104,6 +107,50 @@ pub fn write_disk(file: &std::path::Path, end: Instant) {
     }
 }
 
+/// A program of fixed work a frame, for runkit-experiment's turns inside a run: it never ends by itself before `end`.
+#[allow(dead_code)]
+pub fn paced(threads: usize, fps: f64, rounds: u64, end: Instant) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let (start, period) = (Instant::now(), Duration::from_secs_f64(1.0 / fps));
+    let work = AtomicU64::new(rounds * (100 + env("APP_EXTRA")) / 100);
+    let mut side = env("APP_SIDE");
+    let next = |k: u32| std::thread::sleep((start + period * k).saturating_duration_since(Instant::now()));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                let mut k = 1;
+                while Instant::now() < end {
+                    std::hint::black_box(spin(work.load(Relaxed)));
+                    next(k);
+                    k += 1;
+                }
+            });
+        }
+        let (mut k, mut hits, mut last) = (1u32, 0u64, start);
+        while Instant::now() < end {
+            next(k);
+            k += 1;
+            if let Ok(asked) = std::fs::read_to_string("ctl.in") {
+                let _ = std::fs::remove_file("ctl.in");
+                for (name, v) in asked.split_whitespace().filter_map(|x| x.split_once('=')) {
+                    match (name, v.parse::<u64>()) {
+                        ("APP_EXTRA", Ok(v)) => work.store(rounds * (100 + v) / 100, Relaxed),
+                        ("APP_SIDE", Ok(v)) => side = v,
+                        _ => {}
+                    }
+                }
+                let _ = std::fs::write("ctl.ack.tmp", format!("ok {}\n", asked.trim()));
+                let _ = std::fs::rename("ctl.ack.tmp", "ctl.ack");
+            }
+            hits += (side > 0) as u64;
+            let now = Instant::now();
+            println!("stats t={:.4} frame_ms={:.3} frame={k} world={} side_hits={hits} rounds={}", (now - start).as_secs_f64(), (now - last).as_secs_f64() * 1e3, (k as f64 > fps) as u8, work.load(Relaxed));
+            last = now;
+        }
+    });
+}
+
 #[allow(dead_code)]
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -143,9 +190,10 @@ fn main() {
             });
             println!("cpu\t{:.4}", t.elapsed().as_secs_f64() * 1e3);
         }
+        Some("paced") => paced(num("--threads").unwrap_or(8.0) as usize, num("--fps").unwrap_or(30.0), num("--rounds").unwrap_or(4e6) as u64, end),
         Some("disk") => write_disk(std::path::Path::new(&get("--file").expect("--file")), end),
         _ => {
-            eprintln!("load gpu|cpu|disk (see the head of examples/load.rs)");
+            eprintln!("load gpu|cpu|paced|disk (see the head of examples/load.rs)");
             std::process::exit(2);
         }
     }

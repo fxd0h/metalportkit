@@ -22,8 +22,9 @@ pub struct Usage {
     pub cpu_ns: u64,
     pub read: u64,
     pub written: u64,
-    /// Instructions, cycles, and the part of both on the fastest kind of core.
-    pub n: [u64; 4],
+    /// Instructions, cycles, and the part of both on the fastest kind of core; then the energy on the processor in nJ and the
+    /// part of it on that kind (0 = not billed here).
+    pub n: [u64; 6],
 }
 
 impl Usage {
@@ -264,7 +265,7 @@ mod tests {
     use super::*;
 
     fn u(cpu: u64, read: u64) -> Usage {
-        Usage { cpu_ns: cpu, read, written: 0, n: [cpu * 3, cpu, 0, 0] }
+        Usage { cpu_ns: cpu, read, written: 0, n: [cpu * 3, cpu, 0, 0, cpu * 2, 0] }
     }
     fn p(pid: i32, start: u64, total: Usage) -> Proc {
         Proc { pid, start, readable: true, total, ..Default::default() }

@@ -75,6 +75,16 @@ struct Energy {
     /// No value over a shorter time than this.
     least_ns: u64,
     col: usize,
+    /// The counter of the CPU: it cannot stand still while the CPU runs this reading.
+    cpu: bool,
+}
+
+/// A CPU counter that did not move in 10 s did not measure 0 W: the power manager stands (seen on an M5 Max, macOS 27.3).
+/// The other counters of the same manager (`rest`) are not believed then either.
+fn unless_still(watts: &mut [Option<f64>]) {
+    if watts.first() == Some(&Some(0.0)) {
+        watts.fill(None);
+    }
 }
 
 /// The power manager publishes its energy counters every 1 or 2 s, and in between they stand still. Read every second they
@@ -254,7 +264,7 @@ pub fn usage_of(pid: i32, flavor: c_int, tick_ns: f64) -> Option<(u64, Usage)> {
     }
     let f = &r[2..];
     let cpu_ns = ((f[0] + f[1]) as f64 * tick_ns) as u64;
-    Some((f[8], Usage { cpu_ns, read: f[16], written: f[17], n: [f[29], f[30], f[38], f[39]] }))
+    Some((f[8], Usage { cpu_ns, read: f[16], written: f[17], n: [f[29], f[30], f[38], f[39], f[40], f[41]] }))
 }
 
 /// Does this machine count instructions, and by kind of core? Asked of this very process, which has executed some.
@@ -358,7 +368,7 @@ impl Meter {
                 continue;
             }
             let col = c.add(g, *key, "W", 3, format!("IOReport energy counter {}{}", names.join("+"), if gpu { "" } else { ", published every 1 to 2 s: a value covers at least 10 s and can be a few per cent off" }));
-            m.energy.push(Energy { now: vec![0; chans.len()], before: vec![0; chans.len()], since_ns: 0, least_ns: if gpu { 0 } else { ENERGY_LEAST_NS }, chans, col });
+            m.energy.push(Energy { now: vec![0; chans.len()], before: vec![0; chans.len()], since_ns: 0, least_ns: if gpu { 0 } else { ENERGY_LEAST_NS }, chans, col, cpu: *what == "CPU" });
         }
         let real = |ch: &ioreport::Channel| ch.name.trim_end_matches(|x: char| x.is_ascii_digit()).ends_with("CPM");
         let any_real = r.channels.iter().any(real);
@@ -410,11 +420,18 @@ impl Meter {
     fn read(&mut self, t: &Stamp, dt: Option<f64>, v: &mut [Val]) {
         let Some(r) = &self.report else { return };
         let Some(s) = r.sample() else { return };
-        for e in &mut self.energy {
+        let mut watts = [None; 3];
+        for (e, w) in self.energy.iter_mut().zip(&mut watts) {
             for ((ch, _), now) in e.chans.iter().zip(&mut e.now) {
                 *now = r.counter(&s, *ch);
             }
-            v[e.col] = Val::from(e.watts(t.up_ns));
+            *w = e.watts(t.up_ns);
+        }
+        if self.energy.first().is_some_and(|e| e.cpu) {
+            unless_still(&mut watts);
+        }
+        for (e, w) in self.energy.iter().zip(watts) {
+            v[e.col] = Val::from(w);
         }
         for c in &mut self.clocks {
             let mut now = [0u64; MAX_STATES];
@@ -886,7 +903,7 @@ impl Machine {
         self.table.end(|id| {
             let mut u = [0u64; 64];
             let r = unsafe { info?(id, u.as_mut_ptr() as *mut c_void, 512) };
-            (r == 0).then(|| Usage { cpu_ns: (u[3] as f64 * tick) as u64, read: u[6], written: u[7], n: [u[31], u[32], u[35], u[36]] })
+            (r == 0).then(|| Usage { cpu_ns: (u[3] as f64 * tick) as u64, read: u[6], written: u[7], n: [u[31], u[32], u[35], u[36], 0, 0] })
         });
         let Some(dt) = dt else {
             self.busy_at_procs = self.busy_ticks;
@@ -1076,6 +1093,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cpu_counter_that_stands_still_is_no_value_and_never_0_w() {
+        let mut still = [Some(0.0), Some(0.0), Some(0.0)];
+        unless_still(&mut still);
+        assert_eq!(still, [None; 3]);
+        let mut moves = [Some(3.5), Some(0.0), Some(0.4)];
+        unless_still(&mut moves);
+        assert_eq!(moves, [Some(3.5), Some(0.0), Some(0.4)], "an idle neural engine is a real 0");
+    }
+
+    #[test]
     fn channel_names_of_clusters() {
         let c = |s| cluster_of(s).map(|(l, n)| format!("{l}{n}"));
         assert_eq!(c("PCPU"), Some("P".into()));
@@ -1089,7 +1116,7 @@ mod tests {
 
     #[test]
     fn a_counter_that_is_published_late_is_not_zero_watts() {
-        let mut e = Energy { chans: vec![(0, 1e-3)], now: vec![5000], before: vec![0], since_ns: 0, least_ns: ENERGY_LEAST_NS, col: 0 };
+        let mut e = Energy { chans: vec![(0, 1e-3)], now: vec![5000], before: vec![0], since_ns: 0, least_ns: ENERGY_LEAST_NS, col: 0, cpu: true };
         let s = 1_000_000_000;
         assert_eq!(e.watts(100 * s), None, "the first reading is only a start");
         assert_eq!(e.watts(101 * s), None, "it stood still: no value, and not 0 W");
