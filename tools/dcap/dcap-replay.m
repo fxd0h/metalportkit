@@ -11,6 +11,7 @@
 //       One candidate: all reference runs, then all candidate runs. --interleave, or more than one candidate: one run
 //       of each in turn (A B A B), with the median of the per-round ratio to the reference.
 //       --dump DIR [--dump-only GLOB]   the written textures of the captured program (.ref) and of the candidates (.candN), all or those that fit
+//       --dump-buffers                  with --dump: also the captured program's written buffers (buf-NNN.ref, NNN = its place in the manifest)
 //       --incomplete   run a bundle although files that its manifest names are gone
 //   dcap-replay BUNDLE --gfx10-oracle       not adapted (exit 3, says why)
 //   dcap-replay --synthetic ...              no bundle: compiled programs on made-up inputs (synthetic-inputs.h)
@@ -98,6 +99,7 @@ static dpatch *P; static uint64_t nP, capP;
 static int relocate_data_v;
 static NSString *dump_only;  // --dump-only GLOB: of --dump, the files whose name fits
 static int dump_wants(NSString *name) { return !dump_only || !fnmatch(dump_only.UTF8String, name.UTF8String, 0); }
+static int dump_buffers;     // --dump-buffers: of --dump, also each buffer the manifest gives an after state (buf-NNN.ref, whole)
 static NSString *dump_dir;   // --dump DIR: the reference's written texture subresources (raw, as captured), and each candidate's that differ from them (.candN)
 static void patch_apply(void)
 {
@@ -879,6 +881,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--incomplete")) incomplete_ok = 1;
             else if (!strcmp(argv[i], "--dump-only") && i + 1 < argc) dump_only = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--relocate-data")) relocate_data_v = 1;
+            else if (!strcmp(argv[i], "--dump-buffers")) dump_buffers = 1;
             else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_dir = [NSString stringWithUTF8String:argv[++i]];
             else if (!strcmp(argv[i], "--gfx10-oracle")) oracle = 1;
             else { fprintf(stderr, "dcap-replay: unknown argument %s\n", argv[i]); return 1; }
@@ -924,6 +927,11 @@ int main(int argc, char **argv)
                 NSString *name = [NSString stringWithFormat:@"tex-%@-l%@-s%@-p%@.ref", t[0], sub[@"level"], sub[@"slice"], sub[@"plane"]];
                 if ((bef && [bef isEqualToData:t[2]]) || !dump_wants(name)) continue;
                 [t[2] writeToFile:[dump_dir stringByAppendingPathComponent:name] atomically:NO];
+            }
+            if (dump_buffers) for (long i = 0; i < nB; i++) {
+                NSString *name = [NSString stringWithFormat:@"buf-%03ld.ref", i];
+                if (![M[@"buffers"][(NSUInteger)i][@"after"] isKindOfClass:[NSString class]] || !dump_wants(name)) continue;
+                [[NSData dataWithBytesNoCopy:r1.buf[i] length:B[i].len freeWhenDone:NO] writeToFile:[dump_dir stringByAppendingPathComponent:name] atomically:NO];
             }
         }
         rep[@"match"] = compare(r1, NULL, &eq);
