@@ -138,7 +138,7 @@ fn a_command_is_recorded_and_its_exit_code_comes_back() {
 }
 
 /// The load of the test below, in a process of its own: a compiled loop, so that its instructions grow with its rounds.
-/// `MPK_LOAD="rounds=N"` or `"ms=N"`; it says what the system counted for it, then its frame.
+/// `MPK_LOAD="rounds=N"` or `"ms=N"`; it says what the system counted for it, then a frame for each thousand of N.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_load_of_the_instruction_test() {
@@ -155,7 +155,7 @@ fn the_load_of_the_instruction_test() {
     }
     let mut r: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, &mut r as *mut _ as *mut libc::rusage_info_t) };
-    println!("\nown {}\nframe {n}", r.ri_instructions);
+    println!("\nown {}\nframe {}", r.ri_instructions, n / 1000);
 }
 
 /// Instructions are a count of the work: the recorder's count is the one the program reads for itself, also when the program
@@ -197,7 +197,7 @@ fn instructions_of_the_run_are_counted_whole() {
     }
     assert!((1.9..=2.05).contains(&(b / a)), "{a} and {b}");
     let (fa, fb) = (of(&one, "per_frame"), of(&two, "per_frame"));
-    assert!((fa / (a / 300000000.0) - 1.0).abs() < 0.01 && (fb / fa - 1.0).abs() < 0.1, "{fa} and {fb}");
+    assert!((fa / (a / 300000.0) - 1.0).abs() < 0.01 && (fb / fa - 1.0).abs() < 0.1, "{fa} and {fb}");
     assert!(two.contains("\"threads\":[{\"tid\":"), "{two}");
 }
 
