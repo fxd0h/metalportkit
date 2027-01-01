@@ -208,6 +208,7 @@ Everything since 0.4.0 (25 Dec 2026), by what you get. First what may break or b
 - Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
   (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
 - rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
+- Hook `refuse-wide-search.py`: a home folder that does not lie below `/Users` or `/home` is refused too.
 - Version numbers: crates and commands all say 0.5.0.
 
 ## 0.4.0 (25 December 2026)

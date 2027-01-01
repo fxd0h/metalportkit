@@ -1,7 +1,8 @@
 # What was tested where
 
 Two sources: the last full check by hand, on 12 Dec 2026, and [CI](https://github.com/fxd0h/metalportkit/actions/workflows/ci.yml), which runs on each pull
-request and on each push to `main`. No count of tests is repeated here; each suite prints its own on its last line, and CI collects those lines in the
+request and on each push to `main`. On 1 Jan 2027, before 0.5.0, the suites, the installer from a clone and the README's examples were also run on an M5 Pro Mac with 24 GB (macOS 27.3); `tools/runkit/test/test_gpuprofile.sh`, which no suite starts, fails there (an open point).
+No count of tests is repeated here; each suite prints its own on its last line, and CI collects those lines in the
 summary of the run.
 
 "ok" means run and passed on that machine, "-" not run or not applicable.
