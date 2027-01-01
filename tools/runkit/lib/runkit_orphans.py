@@ -28,7 +28,7 @@ def age_s(etime):
 
 
 def processes():
-    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,etime=,command="], capture_output=True, text=True, errors="replace", check=True).stdout
+    out = subprocess.run(["ps", "axww", "-o", "pid=,ppid=,etime=,command="], capture_output=True, text=True, errors="replace", check=True).stdout
     got = []
     for ln in out.splitlines():
         w = ln.split(None, 3)
@@ -40,6 +40,10 @@ def processes():
 
 
 def cwd_of(pid):
+    try:
+        return os.readlink("/proc/%d/cwd" % pid)          # Linux; macOS has no /proc
+    except OSError:
+        pass
     try:
         out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.TimeoutExpired):
