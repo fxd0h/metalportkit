@@ -81,6 +81,33 @@ class Booked(unittest.TestCase):
         free = lambda real: S.room(W, [dict(v, real=real)], ST)["memory"]
         self.assertEqual(free(0) - free(12 * GB), 12 * GB - v["mem"])
 
+    def test_file_cache_counts_for_admission_and_is_said_apart(self):
+        snap = dict(memsize=24 * GB, wired=3 * GB, avail=8 * GB, clean=4 * GB, gpu_inuse=0, gpu_limit=18 * GB, ncpu=15)
+        w = S.world(snap, [], None, 0)
+        self.assertEqual((w["avail"], w["clean"]), (12 * GB, 4 * GB))
+        job = dict(S.needs("cpu", None, w["memsize"], 15, declared_mb=8000, st=ST), id="a", kind="k", cls="cpu", prio=0, queued_at=0.0)
+        self.assertEqual(S.plan([job], [], w, ST, 1.0)["a"], "")
+        without = S.plan([job], [], S.world(dict(snap, clean=0), [], None, 0), ST, 1.0)["a"]
+        self.assertIn("does not fit even with no other job running", without)
+        import runkit_jobs as J
+        self.assertIn("of mem, 4096MB are file cache counted for admission only", J.cache_text(w))
+
+    def test_active_file_cache_behind_a_long_inactive_list_counts(self):
+        import runkit_mem as M
+        # MB read on a 24 GB Mac after 6 GB of files were read twice: 9247 file-backed, 9034 inactive, 9068 active
+        self.assertEqual(max(0, 9247 - 9034 - 4), 209)                     # what was certain: next to nothing
+        self.assertAlmostEqual(M.clean_pages(9247, 9034, 4, 9068), 9243 * 9068 / 18102 / 2, delta=2)
+        self.assertEqual(M.clean_pages(8205, 10624, 7, 0), 0)               # nothing active: nothing more to count
+        self.assertEqual(M.clean_pages(0, 9034, 0, 9068), 0)                # no file cache: anonymous memory stays taken
+        self.assertEqual(M.clean_pages(1000, 100, 0, 100), 450)             # never under the certain ones
+        self.assertEqual(M.ready_pages(10, 5, 1000, 200), 415)              # the guard's figure is as it was
+
+    def test_only_a_small_lack_is_near(self):
+        job = dict(S.needs("cpu", None, W["memsize"], 15, declared_mb=8000, st=ST), id="a", kind="k", cls="cpu", prio=0, queued_at=0.0)
+        say = lambda short: S.plan([job], [], dict(W, avail=job["mem"] + 2 * GB - short), ST, 1.0)["a"]      # 2 GB: the floor
+        self.assertTrue(say(job["mem"] // 20).near)
+        self.assertFalse(say(job["mem"] // 5).near)
+
 
 if __name__ == "__main__":
     unittest.main()

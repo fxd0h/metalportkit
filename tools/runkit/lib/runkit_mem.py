@@ -22,7 +22,7 @@ GIB = 1 << 30
 EXIT_REFUSE = 75   # pre-flight: does not fit
 EXIT_ABORT = 76    # runtime: below the floor, stopped
 MEMINFO = "/proc/meminfo"
-CLEAN_SHARE = 0.5  # share taken of the file-backed pages that are certainly active (see clean_pages)
+CLEAN_SHARE = 0.5  # share taken of the file-backed pages in use (see clean_pages, ready_pages)
 _share = {}
 
 
@@ -53,14 +53,17 @@ def _share_of(key, default):
     return _share[key]
 
 
-def clean_pages(file_backed, inactive, speculative):
-    """macOS: pages of file cache the system can give back that free + inactive + speculative + purgeable leaves out.
+def clean_pages(file_backed, inactive, speculative, active=0):
+    """macOS: pages of file cache the system can give back that free + inactive + speculative + purgeable leaves out: the
+    file-backed pages on the active list, of which admit_share() counts when the queue lets a job in.
 
-    File-backed and anonymous pages together are the active, inactive and speculative ones (no wired page is in them),
-    so at least file_backed - inactive - speculative file-backed pages are active. The system does not say which of
-    them are dirty (they must be written first) or are the code running programs need, so only admit_share() counts: this is what
-    the queue adds when it lets a job in."""
-    return int(max(0, file_backed - inactive - speculative) * admit_share())
+    The system does not say how many they are. At least file_backed - inactive - speculative, but that is 0 as soon as the
+    inactive list (mostly anonymous pages) is longer than the whole file cache, and a Mac with 8 GB of cache then had none
+    of it counted. So: the file-backed pages are taken as spread over both lists alike, and never fewer than the certain
+    ones. The share is the margin for that guess and for dirty pages and running code."""
+    backed = max(0, file_backed - speculative)
+    likely = backed * active / float(active + inactive) if active + inactive > 0 else 0
+    return int(max(0, file_backed - inactive - speculative, likely) * admit_share())
 
 
 def ready_pages(free, purgeable, file_backed, speculative):
@@ -125,7 +128,7 @@ def _vm_native():
     # free (with speculative) 0, active 1, inactive 2, wired 3, nine 64-bit counters (4..21), purgeable 22, speculative 23
     pg = os.sysconf("SC_PAGE_SIZE")
     # external (file-backed) 34
-    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg, clean_pages(buf[34], buf[2], buf[23]) * pg, ready_pages(buf[0], buf[22], buf[34], buf[23]) * pg
+    return buf[3] * pg, (buf[0] + buf[2] + buf[22]) * pg, clean_pages(buf[34], buf[2], buf[23], buf[1]) * pg, ready_pages(buf[0], buf[22], buf[34], buf[23]) * pg
 
 
 def snapshot(gpu=True):
@@ -160,7 +163,7 @@ def snapshot(gpu=True):
         s["avail"] = (pg("free") + pg("inactive") + pg("speculative") + pg("purgeable")) * ps
         backed = re.search(r"File-backed pages:\s+(\d+)", out)
         backed = int(backed.group(1)) if backed else 0
-        s["clean"] = clean_pages(backed, pg("inactive"), pg("speculative")) * ps
+        s["clean"] = clean_pages(backed, pg("inactive"), pg("speculative"), pg("active")) * ps
         s["ready"] = ready_pages(pg("free") + pg("speculative"), pg("purgeable"), backed, pg("speculative")) * ps   # vm_stat's free is without them
         if not out:                                 # no vm_stat: Linux, whose own figure already counts its file cache
             try:

@@ -459,6 +459,12 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
   A run that does need more than was booked raises its own reservation while it runs, and the memory floors are the same. Wired
   memory, cores and seconds are the highest of the last 10 complete runs. A run that failed or was stopped can raise the figures;
   it does not make the kind measured.
+- **File cache and small lacks.** Admission counts free, inactive, speculative and purgeable pages, and of the file cache on the active
+  list `[memguard] admit_clean_share` (half). macOS does not say how much of the cache is on that list: it is taken as spread over the
+  active and inactive lists alike, and never less than what must be there. `ROOM` says that part apart; the memory guard's floor does not
+  use it. A job that does not fit with
+  nothing of ours in its way ends with 77 after `[jobs] no_room_s` (60 s), unless it lacks at most `[sched] near_pct` (10) percent of its
+  need: then it waits to its `--wait-max`.
 - **Red runs.** A run that ended by itself with a code of its own is a lower limit of the need. A declared job counts as known
   (the line says `declared, N red runs measured`) when at least two such runs stand in the profile and no run of the kind went
   over the declared need by more than 10 %. A killed, timed out or guard-stopped run is no such proof, nor is one shorter than
