@@ -11,7 +11,8 @@
 //       One candidate: all reference runs, then all candidate runs. --interleave, or more than one candidate: one run
 //       of each in turn (A B A B), with the median of the per-round ratio to the reference.
 //       --dump DIR [--dump-only GLOB]   the written textures of the captured program (.ref) and of the candidates (.candN), all or those that fit
-//       --dump-buffers                  with --dump: also the captured program's written buffers (buf-NNN.ref, NNN = its place in the manifest)
+//       --dump-buffers                  with --dump: also every buffer with an after state, whole, as the replay left it (buf-NNN.ref, NNN = its
+//                                       place in the manifest); in a heap, addresses and resource ids are the replay's own
 //       --incomplete   run a bundle although files that its manifest names are gone
 //   dcap-replay BUNDLE --gfx10-oracle       not adapted (exit 3, says why)
 //   dcap-replay --synthetic ...              no bundle: compiled programs on made-up inputs (synthetic-inputs.h)

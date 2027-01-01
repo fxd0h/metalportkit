@@ -201,6 +201,33 @@ fn instructions_of_the_run_are_counted_whole() {
     assert!(two.contains("\"threads\":[{\"tid\":"), "{two}");
 }
 
+/// Energy is billed to the program that runs: twice the work about twice the joules, and a program that sleeps next to none.
+#[cfg(target_os = "macos")]
+#[test]
+fn energy_of_the_run_follows_the_work() {
+    let _a = alone();
+    let load = file("energy-script");
+    std::fs::write(&load, "i=0; while [ $i -lt $1 ]; do i=$((i+1)); done; sleep $2\n").unwrap();
+    let joules = |n: &str, rest: &str| {
+        let f = file(&format!("energy-{n}-{rest}.tsv"));
+        let o = run(&["record", "--out", f.to_str().unwrap(), "--every", "0.5", "--period", "threads=0.5", "--", "/bin/bash", load.to_str().unwrap(), n, rest]);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let j = text(&run(&["report", f.to_str().unwrap(), "--json"]).stdout);
+        let at = j.find("\"run\":{")?;
+        let of = &j[at..at + j[at..].find('}').unwrap() + 1];
+        (!of.contains("\"joules\":null")).then(|| (number(of, "joules"), number(of, "fast_joules"), number(of, "instructions")))
+    };
+    // a virtual machine bills nothing: the report says null, and not 0
+    let Some(one) = joules("1000000", "0") else { return };
+    let (two, idle) = (joules("2000000", "0").unwrap(), joules("1", "1").unwrap());
+    // what one instruction costs depends on the clock and the kind of core, which a test does not fix; and the shell spends a few
+    // per cent more on each turn of a loop whose numbers have a digit more (2.09 times measured)
+    let (work, energy) = (two.2 / one.2, two.0 / one.0);
+    assert!((1.8..=2.3).contains(&work) && (1.3..=3.0).contains(&energy), "{work} times the instructions, {energy} times the joules");
+    assert!(idle.0 < one.0 * 0.1, "asleep {} J, busy {} J", idle.0, one.0);
+    assert!(one.1 <= one.0 * 1.001 && one.0 > 0.0);
+}
+
 fn start(f: &std::path::Path, more: &[&str]) -> std::process::Child {
     let c = Command::new(BIN).args(["record", "--out", f.to_str().unwrap(), "--every", "0.2"]).args(more).stderr(Stdio::null()).spawn().unwrap();
     let t = Instant::now();
