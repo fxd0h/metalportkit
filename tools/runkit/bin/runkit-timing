@@ -33,7 +33,7 @@ import mpk_config as cfg
 import mpk_exit as ex
 
 ME = "runkit-timing"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 EV_HDR = ["time", "event", "pid", "pgid", "what", "holder"]
 JOB = "job"           # in the lock: the measured command itself, "pid start"; it holds the machine also when its wrapper was killed
 PH = ["pid", "pgid", "comm", "group"]
