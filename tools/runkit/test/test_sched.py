@@ -820,14 +820,15 @@ def no_room_for_it(box):
 
 
 def a_small_lack_waits(box):
-    """A job that lacks less than a tenth of its need is not ended after no_room_s: it waits to its --wait-max, and starts
-    when the memory comes back."""
+    """A job that lacks less than a tenth of its need is not ended after no_room_s, as one is that lacks more: it waits to
+    its --wait-max, and starts when the memory comes back."""
     b = box(MPK_RUNKIT_JOBS_NO_ROOM_S="1")
     have = "memsize_mb=24576,wired_mb=3072,avail_mb=%d,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=8000,ncpu=15"
     b.mem(have % 11700)                                      # 9000 MB with the margins is 10028; 9652 are to be had
     a = b.start("--class", "cpu", "--kind", "big", "--need-mb", "9000", "--wait-max", "60", "--", "true")
-    time.sleep(5)
-    waiting = b.state(a) == "queued"
+    far = b.start("--class", "cpu", "--kind", "bigger", "--need-mb", "12000", "--wait-max", "60", "--", "true")
+    gone = b.until(lambda: b.state(far) == "finished") and b.rec(far)["outcome"] == "no-room"      # begun after it, lacks more, and is ended: so no_room_s is over
+    waiting = gone and b.state(a) == "queued"
     b.mem(have % 14000)
     ran = b.until(lambda: b.state(a) == "finished")
     return waiting and ran and b.rec(a)["outcome"] == "ok", (waiting, b.rec(a)["outcome"], b.rec(a).get("exit"))
