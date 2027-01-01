@@ -175,6 +175,9 @@ class T(unittest.TestCase):
                      "grep -rn find / /dev/null", "echo 'find / is slow'", "cd /tmp && find . -name x", "cat > a.sh <<'E'\nfind / -name x\nE", "git log --grep 'find /'"):
             self.assertEqual(hook(f, good, cfg)[0], 0, good)
         self.assertEqual(hook(f, "find / -name x", {"allow_wide_search": True})[0], 0)
+        # a home that lies elsewhere is a home too
+        for cmd, rc in (("find ~ -name x", 2), ("cd && find . -name x", 2), ("find ~/work/app -name x", 0)):
+            self.assertEqual(hook(f, cmd, cfg, {"HOME": "/srv/homes/a/b"})[0], rc, cmd)
 
     def test_a_brief_without_what_was_tried(self):
         def brief(prompt, tool="Agent"):
