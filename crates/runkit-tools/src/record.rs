@@ -221,14 +221,17 @@ fn counted(b: &mut Buf, n: [u64; 6]) {
     }
 }
 
-fn row(s: &mut Sampler, o: &mut Out, now: &Stamp, slept_ns: u64, n: u64, all: bool) {
+fn row(s: &mut Sampler, o: &mut Out, now: &Stamp, slept_ns: u64, n: u64, all: bool, only_run: bool) {
     s.clear();
     s.m.ask_all(all);
     let (mut gpu, mut procs) = (None, None);
     #[cfg(target_os = "macos")]
     let (mut run, mut threads) = (None, None);
     for g in GROUPS {
-        if all || n % s.ticks[g as usize] == 0 {
+        if only_run && !matches!(g, Group::Run | Group::Threads) {
+            continue;
+        }
+        if all || only_run || n % s.ticks[g as usize] == 0 {
             let dt = s.read(g);
             match g {
                 Group::GpuProcs => gpu = dt,
@@ -369,12 +372,17 @@ pub fn record(a: &Args) -> i32 {
             Woke::Time if t.up_ns < next => continue,
             Woke::Time => None,
         };
-        // the last sample reads everything, unless one was just taken
-        if why.is_none() || t.up_ns - last.up_ns > 200_000_000 || n == 0 {
+        // the last sample reads everything, unless one was just taken: then only the watched program, whose counts since
+        // that sample are lost otherwise
+        let short = why.is_some() && n > 0 && t.up_ns - last.up_ns <= 200_000_000;
+        #[cfg(target_os = "macos")]
+        let watched = s.m.run.watched();
+        #[cfg(not(target_os = "macos"))]
+        let watched = false;
+        if !short || watched {
             n += 1;
-            let all = why.is_some();
             if !o.broken {
-                row(&mut s, &mut o, &t, t.slept_ns(&last), n, all);
+                row(&mut s, &mut o, &t, t.slept_ns(&last), n, why.is_some() && !short, short);
             }
             if n == 1 {
                 // the first sample may set up what the system libraries keep; the loop is measured after it

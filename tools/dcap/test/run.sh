@@ -106,6 +106,45 @@ $R "$work/same-id" >/dev/null 2>&1; check "$?/$(grep -c 'now, as a sampler is' "
 mkdir -p "$work/dump-all" "$work/dump-one"; D2="$work/bundles/direct-2"; C2="--msl $here/candidate-ulp.metal --entry cand"
 $R "$D2" $C2 --dump "$work/dump-all" >/dev/null 2>&1; one=$(ls "$work/dump-all" | grep '\.ref$' | head -1)
 $R "$D2" $C2 --dump "$work/dump-one" --dump-only "${one%.ref}.cand*" >/dev/null 2>&1; check "$([ -n "$one" ] && echo y)/$(ls "$work/dump-one")" "y/${one%.ref}.cand1" "--dump-only writes the files that fit and no other"
+# --dump-buffers: each buffer the capture gives an after state, whole, as the replay left it (a heap holds the replay's own
+# addresses, so the bytes are compared where the dispatch wrote). Controls: none without the switch, and from a changed
+# input other written bytes than the captured ones.
+mkdir -p "$work/dump-buf" "$work/dump-nobuf" "$work/dump-bad"
+$R "$D2" --dump "$work/dump-buf" --dump-buffers >/dev/null 2>&1; rc=$?
+$R "$D2" --dump "$work/dump-nobuf" >/dev/null 2>&1
+$R "$work/bundles/tampered" --dump "$work/dump-bad" --dump-buffers >/dev/null 2>&1
+cat > "$work/bufs.py" <<'PY'
+import json, struct, sys
+bundle, dump = sys.argv[1:]
+m = json.load(open(bundle + "/manifest.json"))
+right = wrong = 0
+for i, b in enumerate(m["buffers"]):
+    if not b.get("after"):
+        continue
+    want, wrote = bytearray(b["length"]), 0
+    for f in (b["before"], b["after"]):
+        d = open(bundle + "/" + f, "rb").read()
+        n = struct.unpack_from("<Q", d, 16)[0]
+        at = 24 + 16 * n
+        for k in range(n):
+            off, size = struct.unpack_from("<QQ", d, 24 + 16 * k)
+            want[off:off + size] = d[at:at + size]
+            at += size
+        wrote = n
+    try:
+        got = open("%s/buf-%03d.ref" % (dump, i), "rb").read()
+    except OSError:
+        got = b""
+    if len(got) != len(want):
+        sys.exit("buffer %d: not dumped whole (%d of %d bytes)" % (i, len(got), len(want)))
+    if wrote:
+        right, wrong = right + (got == want), wrong + (got != want)
+print("%s %s" % ("all" if right and not wrong else "none" if not right else "some", "differ" if wrong else "equal"))
+PY
+check "$rc/$(python3 -I "$work/bufs.py" "$D2" "$work/dump-buf")" "0/all equal" "--dump-buffers writes each buffer whole, the written bytes as captured"
+check "$(ls "$work/dump-nobuf" | grep -c '^buf-')" 0 "without --dump-buffers no buffer file"
+case "$(python3 -I "$work/bufs.py" "$D2" "$work/dump-bad")" in *differ) got=differ ;; *) got=equal ;; esac
+check "$got/$(ls "$work/dump-bad" | grep -c '^buf-' | sed 's/^[1-9][0-9]*$/some/')" "differ/some" "--dump-buffers shows what the replay wrote: a changed input, other bytes"
 rm_free "$work/gone"; cp -R "$D2" "$work/gone"; g=$(python3 -I -c "import json,sys; m=json.load(open(sys.argv[1])); print(next(s['before'] for t in m['textures'] for s in t.get('subresources') or [] if s.get('before')))" "$D2/manifest.json"); mv "$work/gone/$g" "$work/gone-file"
 $R "$work/gone" >/dev/null 2>"$work/gone.err"; check "$?/$(grep -c "^NOT FAITHFUL.*1 of .*first $g" "$work/gone.err")" 2/1 "a texture's data gone from the bundle -> NOT FAITHFUL"
 $R "$work/gone" --incomplete --json "$work/gone.json" >/dev/null 2>"$work/gone.err"; check "$(grep -c '^INCOMPLETE BUNDLE' "$work/gone.err")/$(grep -c '"inputs_gone" : 1' "$work/gone.json")" 1/1 "--incomplete runs it and says so"

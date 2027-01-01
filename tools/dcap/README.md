@@ -55,7 +55,9 @@ else it reads the captured program's, and a line says so.
 
 `NOT FAITHFUL ...`, exit 2 and nothing run: an entry that nothing describes, a disagreement, a table elsewhere, or files that the manifest names and the
 folder does not hold (`--incomplete` runs those with unset inputs; good for a check of the tool, not for a picture or a time).
-`--dump DIR --dump-only GLOB` writes only the textures that fit, such as `'tex-12-*'`.
+`--dump DIR --dump-only GLOB` writes only the files that fit, such as `'tex-12-*'`. With `--dump-buffers` the folder also
+gets every buffer that has an after state, whole, as the captured program's replay left it (`buf-NNN.ref`, NNN = its place in
+the manifest). In a heap or an argument buffer the addresses and resource ids are the replay's own, not the capture's.
 
 ## Which program was captured
 

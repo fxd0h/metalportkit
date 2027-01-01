@@ -47,7 +47,7 @@ def searches(command, cwd, depth=0):
         if any(x == "-maxdepth" and i + 1 < len(rest) and rest[i + 1] in ("0", "1", "2") for i, x in enumerate(rest)):
             continue
         for x in paths or ["."]:
-            if WIDE.match(where(x, cwd)):
+            if WIDE.match(where(x, cwd)) or where(x, cwd) == where("~", cwd):       # a home need not lie below /Users or /home
                 yield where(x, cwd)
 
 
