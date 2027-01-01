@@ -448,8 +448,12 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 
 - **Profile.** Every job run through runkit (`start`, `run`, `runkit-heavy`, `runkit-guard`) records peak memory, wired memory, cores,
   seconds and whether it used the GPU, per kind (`--kind K`, else `--name`, else program and sub-command) and machine, in
-  `$MPK_RUNKIT_HOME/profiles/`. The highest of the last 10 complete runs counts. A run that failed or was stopped can raise the
-  figures; it does not make the kind measured.
+  `$MPK_RUNKIT_HOME/profiles/`. The memory booked for a kind (`booked=` in `runkit profiles`) is the 95th percentile of the peaks
+  of its last 40 complete runs, plus the margin: with 20 or more, one heavy run does not keep the machine booked for all that
+  follow. It is the larger figure at once when the newest run went over it, and never under a kept run that failed or was stopped.
+  A run that does need more than was booked raises its own reservation while it runs, and the memory floors are the same. Wired
+  memory, cores and seconds are the highest of the last 10 complete runs. A run that failed or was stopped can raise the figures;
+  it does not make the kind measured.
 - **Red runs.** A run that ended by itself with a code of its own is a lower limit of the need. A declared job counts as known
   (the line says `declared, N red runs measured`) when at least two such runs stand in the profile and no run of the kind went
   over the declared need by more than 10 %. A killed, timed out or guard-stopped run is no such proof, nor is one shorter than

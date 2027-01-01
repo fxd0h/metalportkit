@@ -344,6 +344,9 @@ def record(kind, mach, run, keep=10):
     them. `end`: how_it_ended(), absent in a sample taken while it runs; red_proofs() counts the red ones."""
     def change(d):
         d = d or {"format": "runkit-job-profile", "version": 1, "kind": kind, "machine": mach, "n": 0, "runs": []}
+        # the peaks of complete runs, longer than the runs themselves are kept: a percentile of ten is their maximum
+        peaks = d.get("peaks") or [[r["id"], r["mem_mb"]] for r in d["runs"] if r["full"]]
+        peaks = [x for x in peaks if x[0] != run["id"]] + ([[run["id"], run["mem_mb"]]] if run["full"] else [])
         d["runs"] = [r for r in d["runs"] if r.get("id") != run["id"]] + [run]
         full = [r for r in d["runs"] if r["full"]]
         red = [r for r in d["runs"] if not r["full"] and r.get("end") == "red"]
@@ -354,8 +357,22 @@ def record(kind, mach, run, keep=10):
         if run["full"]:
             d["n"] += 1
         d.update(summary(d["runs"]))
+        d["peaks"] = peaks[-PEAKS:]
+        d["need_mb"] = need_mb(d["peaks"], d["runs"], run)
         return d
     return _locked(profile_path(kind, mach), change)
+
+
+PEAKS = 40
+
+
+def need_mb(peaks, runs, last):
+    """The peak that admission books for a kind (MB): the 95th percentile (nearest rank) of its last complete runs, so one
+    outlier of twenty does not book the machine for all that follow. At once larger when the newest run, however it ended,
+    went over that; and never under a run that was stopped or failed and is still kept, which only shows a lower limit."""
+    v = sorted(x[1] for x in peaks)
+    over = [last["mem_mb"]] + [r["mem_mb"] for r in runs if not r["full"]]
+    return max([v[(len(v) * 95 + 99) // 100 - 1] if v else 0] + [x for x in over if x is not None])
 
 
 def summary(runs):
@@ -402,7 +419,9 @@ def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None,
     "declared, N red runs measured")."""
     st = st or settings()
     with_margin = lambda mb: int(mb * (1 + st["margin_pct"] / 100.0) + st["margin_mb"]) * MIB
-    p = prof or {}
+    p = dict(prof or {})
+    if p.get("need_mb"):                     # peak_mb stays what the kind reached; a profile of before has only that
+        p["peak_mb"] = p["need_mb"]
     # auto: the profile knows whether this kind uses the GPU; before the first run assume that it does (the careful side)
     gpu = cls == "gpu" or bool(p.get("gpu")) or (cls == "auto" and not p.get("n"))
     if p.get("n"):

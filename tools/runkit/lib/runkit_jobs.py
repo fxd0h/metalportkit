@@ -819,6 +819,11 @@ def let_go(r):
 _curves = {}
 
 
+def booked_peak(prof):
+    """MB: the peak a kind is booked for (need_mb; a profile of before has only its highest)."""
+    return (prof or {}).get("need_mb") or (prof or {}).get("peak_mb") or 0
+
+
 def curves_of(kind):
     """The recorded curves of a kind; the file is read again when it changed."""
     p = sched.profile_path(kind, sched.machine())
@@ -1911,7 +1916,7 @@ class Watch(object):
                 sched.record(self.job["kind"], self.mach, m.run_record(self.job["id"], False, False))
         wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in live_recs()))
         worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s,
-                               ((sched.profile(self.job["kind"], self.mach) or {}).get("peak_mb") or 0) * mem.MIB if wait_s else 0)
+                               booked_peak(sched.profile(self.job["kind"], self.mach)) * mem.MIB if wait_s else 0)
         wired = min(v.get("first_wired", v["wired"]), worst) if worst <= first else max(v["wired"], worst if v["uses_gpu"] else 0)
         new = dict(v, mem=worst, worst=worst, wired=wired)
         if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"]:
@@ -2734,8 +2739,8 @@ def show_profiles(as_json):
             print(json.dumps(p, sort_keys=True))
             continue
         q = lambda x, u="": "?" if x is None else "%s%s" % (x, u)
-        print("PROFILE %-30s n=%d peak=%s wired=%s (%s) cores=%s seconds=%s%s machine=%s" % (
-            p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
+        print("PROFILE %-30s n=%d peak=%s booked=%s wired=%s (%s) cores=%s seconds=%s%s machine=%s" % (
+            p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p.get("need_mb"), "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
             q(p["seconds"]), " gpu" if p["gpu"] else "", p["machine"]))
     return 0
 
