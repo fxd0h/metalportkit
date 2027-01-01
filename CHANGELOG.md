@@ -1,14 +1,55 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (1 January 2027)
 
+Everything since 0.4.0 (25 Dec 2026), by what you get. First what may break or behaves differently, then what is new, then what was mended.
+
+### May break, or behaves differently
+
+- `runkit-experiment check` (and `run`, before it launches anything) refuses, naming arm and place: a setting given twice once the common env file and the arm
+  are joined (before, the arm won), a name in the common env file that the registry does not know, orders whose declared waits are longer than one order may
+  (`orders.order_s`) or than the window (before, they ran to their end), and a row of runs that the data disk will not last.
+- `runkit-experiment`: a run whose program crashed is VOID with the system's crash report as its first reason, and the series ends.
+- `runkit`: admission by memory books a kind for the 95th percentile of the peaks of its last 40 complete runs, not for the highest of 10, and counts the file
+  cache that is in use, so more jobs start beside each other. A job that lacks at most a tenth of its need (`[sched] near_pct`) waits to its `--wait-max`
+  instead of ending after `no_room_s`.
+- `runkit-compare` and `framediff compare | ranges | judge`: a missing or empty input is exit 3; before, it could read as "same".
+- `runkit-experiment run` starts nothing (exit 78) until every guard of the adapter is proven: each `require` entry, `gpu_errors`, and each effect counter
+  of a switch that an arm sets needs a log it must let through and one it must refuse (adapter key `proofs`, `runkit-experiment prove RUN --good|--bad NAME`). A condition had
+  read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
+- timing jobs have a wall cap of 1800 s (it was 3600): `--timeout S`, or `[caps] timing`.
+- A verdict on speed says what the series can see: `CANNOT TELL (sees 3.00 %, measured 1.20 %; 9 more pairs would see it in 8 of 10 series)`. The new rule
+  (Student's t and all exchanges of the runs must agree) calls two equal programs faster or slower in at most 5 % of 10,000 made-up series for each of ten forms of
+  noise; the bootstrap before it did so in 9 % with 3 runs a side and 35 % with 2. Two runs a side are no verdict any more, one gives figures only.
+  `INCONCLUSIVE` is now `CANNOT TELL`; `decision.resamples` and `seed` change nothing. The same rule in `runkit-compare fields` (`by_luck` is gone, `told` and
+  `sees` are new), `runkit-ab-read` and `runkit-speed-gate` (new exit 3).
+- `runkit`: a job that can never fit is refused (78) when it is handed in. One that other programs leave no room for, for `[jobs] no_room_s` (60), ends with 77 (`no-room`).
+- `runkit`: every job that used the GPU while it restarted ends VOID (79), not only `timing` and `measured` ones.
+- `runkit`: the runtime memory floor (`rt_avail_mb`: `runkit-guard --wired-guard`, the jobs' guard, `runkit-memwatch`) counted inactive pages as available, dirty anonymous ones too:
+  22 GB of dirty memory on a 24 GB Mac did not fire a floor of 3 GB. It now counts what macOS gives back without writing or compressing: free, speculative, purgeable, and
+  half of the file cache. Admission of jobs counts as before.
+- `runkit quiet` and `is_machine_quiet` now also say no when other programs use over 10 % of the GPU (`[contention] gpu_max`), and name them. The quiet gate of
+  `runkit-app` and `runkit-experiment` names the program behind a number that is too high. This needs `runkit-machine`.
+
+### New
+
+- `ringctl` (new crate): steer a running program through shared memory. The program publishes its keys and verbs, each command is answered with the frame it
+  acts from, or refused with why ([README](crates/ringctl/README.md)). MCP tool `steer_program`, skill `steer-a-running-program`.
+- `runkit orphans`: names the waiting loops that nothing will end (a shell asleep on a file that no longer changes). It ends nothing.
+- `runkit-experiment`: a run cut by `max_run_s` or by its last block while orders were still being answered says so on its verdict line.
+- `dcap-replay --dump DIR --dump-buffers`: also every buffer with an after state, whole, as the captured program's replay left it.
+- `runkit`: `[jobs] yield_to` and `--yield-to NAME`: while a program that a person opened runs, no job starts and what runs is held.
+- `runkit-experiment`, adapter key `screen`: every run records whether the screen was locked or the display off; with `"on"` such a run is not used.
+- `runkit-experiment`, in-run A/B: finds for itself how long each arm took to settle, and is VOID when `inrun.settle_s` is below it.
+- `ringtrace-frames.py`: which step of a frame is uneven when frames come in pairs. `ringtrace-collect --next-secs`: goes on with the next producer of the same
+  name.
+- `runkit` on Linux reads processes from `/proc`, and CI runs its suite there, without the parts that need a Mac.
 - `runkit-machine`: the energy macOS bills to the watched program on the processor, as a whole and by thread, with the share on the fastest kind of
   core: columns `run.energy_w` and `run.fast_energy_pct`, joules (and mJ a frame) in the report. `runkit-experiment` with `machine` tells the watts of
   each side of turns inside a run, and the joules a frame with `machine.frames`. A CPU counter of the power manager that stands still is no longer told as 0 W.
 - `runkit`: `[memguard] admit_clean_share`: how much of the file cache the queue counts when it lets a job in, apart from what the guards count (`clean_share`, still its default).
 - `runkit`: `[memguard] clean_share` (0 to 1, default 0.5 as before): how much of the file cache counts as memory to be had, in one place for the queue, the guards and
   `memwatch`. A value that is no share is said and the default stands.
-- rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
 - `runkit-gpubusy counters PID|NAME`: what holds the GPU of a running program, from Apple's GPU counters: the busiest unit by share of time, how long the
   shader cores stand nearly empty, and both for each labelled step. A counter template is shipped (`tools/runkit/templates/`): `xctrace` has no option for the set.
 - MCP `what_holds_it_back` (`side` cpu or gpu): the two live questions; it starts the recording as a job and reads its report.
@@ -37,13 +78,6 @@
   goes on when its supervisor dies. `[sched] hold = 0` turns that off. Cores are booked by their mean and at most `core_share_pct` (50) of them.
 - `runkit`: a kind whose `--need-mb` is named goes beside others in its first run; small jobs pass a large one that waits for up to `[sched] starve_s` (600). A kind
   that looks like a known one with a tag or a number is told, and `runkit jobs --report` says why jobs wait while half the machine is free.
-- `runkit`: a job that can never fit is refused (78) when it is handed in. One that other programs leave no room for, for `[jobs] no_room_s` (60), ends with 77 (`no-room`).
-- `runkit`: every job that used the GPU while it restarted ends VOID (79), not only `timing` and `measured` ones.
-- A verdict on speed says what the series can see: `CANNOT TELL (sees 3.00 %, measured 1.20 %; 9 more pairs would see it in 8 of 10 series)`. The new rule
-  (Student's t and all exchanges of the runs must agree) calls two equal programs faster or slower in at most 5 % of 10,000 made-up series for each of ten forms of
-  noise; the bootstrap before it did so in 9 % with 3 runs a side and 35 % with 2. Two runs a side are no verdict any more, one gives figures only.
-  `INCONCLUSIVE` is now `CANNOT TELL`; `decision.resamples` and `seed` change nothing. The same rule in `runkit-compare fields` (`by_luck` is gone, `told` and
-  `sees` are new), `runkit-ab-read` and `runkit-speed-gate` (new exit 3).
 - A log with `disturbs=order,cost:4%` (a timer that changes what it measures) is not ranked by `runkit-passtimes` (exit 4), and `runkit-experiment`,
   `runkit-compare fields`, `runkit-speed-gate` and `runkit-passtimes compare` do not compare it with one that was measured in another way.
 - `runkit-gpucap`: a capture that lost a texture file, or half of it, was drawn as if it were whole. `capture` writes the list of files, `inspect` and `profile`
@@ -54,17 +88,10 @@
 - `runkit-experiment`, adapter key `turns`: no series starts, or goes on, while a turn file of somebody else stands there.
 - `tools/guard-check`: a list of every guard with what it promises and the test that has seen it stop the real fault; CI is red for a guard without a row, a proof that is gone
   or skipped, a test file that CI never starts (nine stood so, one was red), and one more guard that is proven on made-up figures only.
-- Mended, each with an attack that was red before: `runkit-remote-guard` (a folder that holds a share, sshfs, `--opt=PATH`, other letters, `sh -c`), `runkit-timing` (two took a dead
-  holder's lock at once; a killed holder set the run free of its lock), `runkit-stall-watch` (a job that ignores SIGTERM, a date in the future), the start of a held command, `runkit-budget-gate`
-  (seconds for milliseconds), `runkit-speed-gate` (no time at all), `runkit-compare` and `framediff compare | ranges | judge` (missing or empty = exit 3, no longer "same"), `framediff verdict`,
-  `labfarm ci` (a refused checkout), `labfarm build` (artefacts it cannot read, a remote tool that crashed), `labfarm ci rotate` (an empty protect file), hook `block-rm`.
 - `runkit-experiment`, adapter key `orders`: a list of orders for the ready program; the first one without an answer ends the run, VOID. `ringctl walk` counts orders sent and answered.
 - runkit: a limit ends everything below the command, also what ignores SIGTERM or has its own session; a killed `runkit-guard` or `runkit-lock timeout`
   takes its command with it, and a job without its supervisor keeps its cap and memory floor (`lib/runkit_end.py`); limits run on the steady clock;
   `runkit-guard` refuses (78) a memory limit it cannot read; the memory watcher also stops many small processes. Each with a live attack (`test_attacks.py`).
-- Mended: the runtime memory floor (`rt_avail_mb`: `runkit-guard --wired-guard`, the jobs' guard, `runkit-memwatch`) counted inactive pages as available, dirty anonymous ones too:
-  22 GB of dirty memory on a 24 GB Mac did not fire a floor of 3 GB. It now counts what macOS gives back without writing or compressing: free, speculative, purgeable, and
-  half of the file cache. Admission of jobs counts as before.
 - `runkit-kernel`: rewriting a GPU kernel is now a tool with gates, not a note. A program under the floor gets no contract, a goal page that tells the method is refused, no
   writer starts before a plain kernel agrees, every kernel comes as Fast / Normal / High with limits each, and the entry closes only after a live twin where the player's
   level switches the forms. Each refusal was made from work that had been thrown away. Skill `write-a-kernel-from-a-goal`; MCP tool `kernel_status`.
@@ -98,12 +125,9 @@
   wide the limits are, each with a reason. Frozen into the plan; wider only as far as the adapter's `criteria_may`; other criteria afterwards give at most LEAD.
   An arm that was meant to draw more had voided a whole series. A base that changes and stays changed is now told as a finding.
 - `runkit-hush` takes the window the engine writes into its log; a `--max` shorter than the window is refused before the launch.
-- Mended: `judge --again` took an in-run `alike` reason out and did not ask the guard again.
-- Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
 - **Short timing jobs share one quiet slot.** Timing jobs known to run for at most `[jobs] short_s` (180) that ask before the slot begins run one after another, with nothing between. The slot
   begins when nothing else runs, or is due `[jobs] gather_s` (240, 0 = the old way) after the first one asked: until then another job starts only when its known duration ends in time, and
   afterwards only what ends before a job that already runs. Before, the first in line stood aside, and each one after it began its patience anew: nine jobs of 20 s waited up to 17 minutes.
-- **May break:** timing jobs have a wall cap of 1800 s (it was 3600): `--timeout S`, or `[caps] timing`.
 - `runkit cancel ID...` withdraws your own queued or running jobs with their whole process tree; the record says who and why. `runkit start --owner`, `MPK_RUNKIT_OWNER`. MCP
   server: `cancel_job`, for jobs of its own session. `runkit jobs` and `list_jobs` say when jobs that run alone keep three or more others waiting.
 - `runkit-gpucap profile` gives what the GPU really did, for each encoder: executed instructions, time, what limited it, and the mean of 92 hardware counters (M5
@@ -115,8 +139,6 @@
 - `runkit-loose`: work that is in no build, by patch identity, and uncommitted worktrees. `runkit-prs`: what the checks of the pull requests really say.
 - `runkit-experiment`, adapter key `picture`: `framediff sanity` on the pictures of every run; a run with a broken picture, or none, is dropped.
 - `framediff sanity --base` can be given several times: a place counts only when it differs more than the bases do among themselves.
-- Mended: `framediff sanity --base FOLDER` compared nothing and passed, because it looked for the full path of a picture in the base. It compares by name now, a
-  picture without a base is named, and a comparison that compared nothing is exit 3.
 - MCP server: `what_do_logs_say`, `is_picture_sound`, `where_gpu_time_goes`, `what_is_not_merged`, `are_pull_requests_ready`, `are_agents_stuck`. A stopped experiment is read by `read_experiment`: what it left behind.
 - `runkit-experiment rehearse`: before a series, one short run through the whole adapter (or `--from` a finished log, nothing started), and a list of what is
   missing: preparation, launch, run folder, log, samples, fields, ready event, conditions, effects, stop, settings not put back. In the MCP server: `check_experiment`
@@ -127,14 +149,10 @@
   time no longer refuses the arms prepared before the last one. An arm that cannot be made ready is void without a launch.
 - `runkit-experiment`, adapter key `put_back`: files and command outputs a run must leave as they were; a difference ends the series. `runkit-experiment left DIR` says
   what a stopped or killed series left: processes, settings, lock. `run` ends its program and gives the lock back on TERM, INT and HUP; before, the program stayed.
-- Mended: `^` in `app_run_dir_regex` matched only at the very start of the launcher's output, now at each line.
 - `runkit-passtimes compare --a LOG... --b LOG...`: two programs or two builds, ms a frame by program and by pass size, counts beside each other, the spread of
   several logs an arm. `runkit-passtimes table LOG`: the tables a timer writes beside its log: what each row costs and waits for, the pairs that run beside each
   other, the chains of small programs. Both REFUSE (exit 4) a log whose account does not close: lost rows, or more than 3 % of the GPU time in no row. A timer that
   loses the stamps of a third of its rows still prints a table that looks whole.
-- **May break:** `runkit-experiment run` starts nothing (exit 78) until every guard of the adapter is proven: each `require` entry, `gpu_errors`, and each effect counter
-  of a switch that an arm sets needs a log it must let through and one it must refuse (adapter key `proofs`, `runkit-experiment prove RUN --good|--bad NAME`). A condition had
-  read a line about the program's last start: it refused a good run, and would have let a wrong one pass.
 - The quiet gate of `runkit-experiment` and `runkit-app` says who held a measurement up: `HELD UP for 240 s by cargo in /work/engine: 3.1 cores for 200 s`, by program and
   the repository it works in. `run.json` keeps it (`quiet.held_up_by`), and the verdict sums it up. This needs `runkit-machine`.
 - `runkit-experiment prove --made LINE --after REGEX`: a stand-in proof for an effect no real run has shown yet, marked MADE UP until a real log replaces it. An effect that comes after
@@ -157,25 +175,40 @@
 - `runkit-compare logs A B`: why did this start die and that one live. The first lines that only one log has and the values that differ, without times, addresses, ids
   and counts. `--runs --bad RE PATH...` sorts many runs into good and bad and names the values that go with bad, with the chance of such a split by luck.
 - `runkit-fingerprint source PATH...`: a key over source files that a changed comment or blank line does not move (Rust, the C family, shell, Python).
-- Mended: watchers that took their own wait for a stall. After a sleep of the machine, or when they got no core themselves, `runkit-lock` (stall rule), `runkit-stall-watch`
-  and `--kill-idle` could end a healthy job, and `runkit health` could call a run red for a line that came in time. Only watched time counts now, and a job that
-  wants a core and gets none is not stuck.
 - `runkit-switches forks --ours DIR --theirs DIR`: two source trees of one program, which switches are on there and off or absent here, with the place on each side.
 - `runkit start` says when the memory it reserves is a guess (a kind that never ran, no `--need-mb`), and gives the unused part of a guess back after 45 s when another
   job waits (`[sched] give_back_guess_s`); it was 180 s.
-- Mended: `runkit running --name X` said yes for another program in a folder like `X Launcher.app`, and a script that waited for the end of X waited for ever. The
-  program's path and arguments come from the system now, not from the text of `ps`.
-- Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
-  (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
 - LESSONS.md: 34 to 45.
 - `runkit-machine` (new crate `runkit-tools`): a very light recorder of what a machine does during a run, and which program does it. GPU, CPU, power, clocks,
   fans, temperatures, disks and memory, with GPU time by process, without `sudo` and without starting other processes. `sample`, `record`, `report`, `fields`, `cost`.
   It gives the instructions and cycles of the run, its threads and the other programs, as sum, rate and IPC, and per frame when told how many frames there were.
   Build it with `cargo build --release -p runkit-tools`; the commands below work without it, as before.
-- `runkit quiet` and `is_machine_quiet` now also say no when other programs use over 10 % of the GPU (`[contention] gpu_max`), and name them. The quiet gate of
-  `runkit-app` and `runkit-experiment` names the program behind a number that is too high. This needs `runkit-machine`.
 - `runkit-experiment`: with `"machine": {}` in the adapter each run is recorded, and `verdict.json` says for each run which other programs used the machine.
 - MCP server: `what_used_the_machine` answers from a recording which other programs used the GPU, the CPU and the disks during a run.
+
+### Mended
+
+- `runkit-machine`: a program that ended within 200 ms of a sample lost everything it executed since that sample (instructions, cycles, energy): up to a quarter
+  of a run of under a second.
+- `runkit`: the file cache in use was counted as 0 by admission when most inactive pages were anonymous.
+- Mended, each with an attack that was red before: `runkit-remote-guard` (a folder that holds a share, sshfs, `--opt=PATH`, other letters, `sh -c`), `runkit-timing` (two took a dead
+  holder's lock at once; a killed holder set the run free of its lock), `runkit-stall-watch` (a job that ignores SIGTERM, a date in the future), the start of a held command, `runkit-budget-gate`
+  (seconds for milliseconds), `runkit-speed-gate` (no time at all), `runkit-compare` and `framediff compare | ranges | judge` (missing or empty = exit 3, no longer "same"), `framediff verdict`,
+  `labfarm ci` (a refused checkout), `labfarm build` (artefacts it cannot read, a remote tool that crashed), `labfarm ci rotate` (an empty protect file), hook `block-rm`.
+- Mended: `judge --again` took an in-run `alike` reason out and did not ask the guard again.
+- Mended: `runkit-machine` counted a family's whole life as new when it had no live member at one reading and got one again (173 cores on an 18-core Mac), and so for a missed process.
+- Mended: `framediff sanity --base FOLDER` compared nothing and passed, because it looked for the full path of a picture in the base. It compares by name now, a
+  picture without a base is named, and a comparison that compared nothing is exit 3.
+- Mended: `^` in `app_run_dir_regex` matched only at the very start of the launcher's output, now at each line.
+- Mended: watchers that took their own wait for a stall. After a sleep of the machine, or when they got no core themselves, `runkit-lock` (stall rule), `runkit-stall-watch`
+  and `--kill-idle` could end a healthy job, and `runkit health` could call a run red for a line that came in time. Only watched time counts now, and a job that
+  wants a core and gets none is not stuck.
+- Mended: `runkit running --name X` said yes for another program in a folder like `X Launcher.app`, and a script that waited for the end of X waited for ever. The
+  program's path and arguments come from the system now, not from the text of `ps`.
+- Mended: jobs waited with "does not fit" on a Mac whose memory was mostly file cache. Admission counts half of the file-backed pages that are certainly active
+  (the guards count as before), and on Linux it reads `MemAvailable`; there it saw no available memory at all.
+- rdna2-oracle: `v_fma_mix*` reads an inline float constant as an f16 where `op_sel_hi` makes its source one; it read the f32, whose low half is 0.
+- Version numbers: crates and commands all say 0.5.0.
 
 ## 0.4.0 (25 December 2026)
 

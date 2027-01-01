@@ -8,7 +8,7 @@ with Claude Code, Codex, Antigravity (`agy`) and OpenCode; the skills are plain 
 
 | part | what it is | where |
 |---|---|---|
-| skills | eight short method documents, each with the mistakes that produced its rules | [skills/](skills) |
+| skills | eleven short method documents, each with the mistakes that produced its rules | [skills/](skills) |
 | MCP server | one tool per question ("may I measure now", "did the output change", "run this and tell me if it passed"): the way in for an agent that does not know the commands; starting a job is guarded | [mcp/](mcp/README.md) |
 | hooks | one dispatcher for all four clients: a notice when a session starts, and guards before a shell command that you turn on: no deleting, freshness gate before a measured run, no heavy job under the timing lock, machine-role warning | [hooks/](hooks/README.md) |
 | stale agents | `agents-stale.py DIR`: sub-agents that hang on a call nobody answers, or that have written nothing for half an hour | [bin/](bin) |
@@ -26,6 +26,7 @@ with Claude Code, Codex, Antigravity (`agy`) and OpenCode; the skills are plain 
 | `write-a-kernel-from-a-goal` | rewriting a GPU kernel: price first, goal not method, a plain kernel before any writer, three forms, a live twin at the end |
 | `reverse-engineering-with-revfacts` | asking what a closed binary does: query the store, batch questions, store negatives |
 | `multi-machine-farm` | work spans machines: roles, claims, timing guard, no analysis on the timing machine |
+| `steer-a-running-program` | a setting of a program that already runs is to be changed, or an A/B inside one run: `ringctl`, each command answered with the frame it acts from |
 | `agent-briefs` | writing a prompt for a sub-agent: goal, done-when, numbers, caps, never rm, report format |
 
 `metalportkit setup` links them for each client it finds. For one project only: `agent/install.sh skills PROJECT/.claude/skills`.

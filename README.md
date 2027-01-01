@@ -185,7 +185,7 @@ asking you, at pinned versions with a checked SHA-256. It needs no sudo and writ
 
 ## With coding agents
 
-An agent makes the same mistakes as a tired person: it measures an old binary, or calls noise a result. The [agent kit](agent/README.md) has eight skills with the
+An agent makes the same mistakes as a tired person: it measures an old binary, or calls noise a result. The [agent kit](agent/README.md) has eleven skills with the
 method, an MCP server with one tool for each question (`is_machine_quiet`, `did_speed_change`, `read_trace`), and hooks: a short notice when a session starts, and
 guards you can turn on that block deletes and unchecked runs. The installer connects them to Claude Code, Codex, Antigravity and OpenCode. By itself:
 
