@@ -30,6 +30,7 @@ import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_clock as CK  # noqa: E402
 import runkit_config  # noqa: E402
+import runkit_crash as CR  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_disturb as DI  # noqa: E402
@@ -1587,6 +1588,7 @@ class Engine:
                 if not told and not res["reasons"]:
                     res["reasons"].append("the run ended before all orders were given")
             own = L.tree(p.pid, own)
+            ended_by_itself = p.poll() is not None or bool(exes and not A.running(exes, pf))        # before our own stop
             res["screen"] = screen.stop()
             if power:
                 res["power_applied"] = power.stop()
@@ -1640,6 +1642,7 @@ class Engine:
         why = CK.attach(res, a["metric"], tail, os.path.join(run_dir, "machine.tsv") if rec and not rec_why else None,
                         (lambda t: t_world + (t - world)) if t_world else None, exes + list((a.get("machine") or {}).get("own") or []))
         self._void(res, [why] if why else [])
+        self._crash_guard(res, {p.pid} | {x["pid"] for x in own}, exes + [os.path.basename(res["binary"] or "")], t_wall0, ended_by_itself)
         why, warning = runkit_screen.judged(res["screen"], a.get("screen"))
         self._void(res, [why] if why else [])
         if warning:
@@ -1691,6 +1694,15 @@ class Engine:
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    def _crash_guard(self, res, pids, names, since, ended_by_itself):
+        """A run whose program crashed says so, with the system's own report, and ends the series."""
+        wait = float(os.environ.get("MPK_RUNKIT_CRASH_WAIT", 20)) if ended_by_itself and res["reasons"] else 0.0
+        got = CR.find(pids, [n for n in names if n], since, wait)
+        if got:
+            res["crash"] = got
+            res["verdict"] = "VOID"
+            res["reasons"].insert(0, CR.words(got))
 
     def _power_guard(self, res):
         """The power state goes on the run; a run of a machine that was held back does not count (adapter key held_back)."""
@@ -2007,6 +2019,8 @@ class Engine:
         if r.get("not_put_back"):
             return "after run %d of %d: it did not put back what it changed, the next run would start from another state: %s" % (
                 len(runs), planned, "; ".join(r["not_put_back"]))
+        if r.get("crash"):
+            return "after run %d of %d: %s" % (len(runs), planned, CR.words(r["crash"]))
         limit = int(self.a["stop_after_void"])
         if r["verdict"] == "PASS" or not limit:
             return None

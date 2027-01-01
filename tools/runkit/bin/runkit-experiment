@@ -40,6 +40,7 @@ runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F]
       (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
       DIR/plan.json, DIR/verdict.json, DIR/engine.log. Every arm is prepared again just before each of its runs (preflight,
       then prebake if that fails). The series ends early after two runs void for one same reason (adapter stop_after_void),
+      when the system wrote a crash report of the program (the run says exception, thread, first frames and the path),
       or when a run did not put back what "put_back" names; one arm that fails alone is left out and the others go on.
   runkit-experiment prove RUN_DIR|LOG --good|--bad NAME|all --adapter A.json [--note TEXT]
       take a finished run as a proof of a guard: a log that `require` NAME, the effect of the switch NAME or gpu_errors must let through

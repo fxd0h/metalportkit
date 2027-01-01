@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(ROOT, "..", "lib"))
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_criteria as C  # noqa: E402
+import runkit_crash as CR  # noqa: E402
 import runkit_experiment as E  # noqa: E402
 import runkit_preflight as PF  # noqa: E402
 import runkit_proofs as PR  # noqa: E402
@@ -1237,6 +1238,62 @@ class RefusedBeforeLaunch(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "something was launched")
         r, d = self.case("row", disk=disk, extra=["--repeats", "1"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class CrashedRun(unittest.TestCase):
+    """A program that dies by a signal leaves nothing in its log. The system's report names it, and the series ends."""
+
+    PROGRAM = """import json, os, signal, sys, time
+reports, crash = sys.argv[1], int(sys.argv[2])
+for i in range(8):
+    print('stats t=%.2f world=1 frame_ms=10' % (i * 0.1), flush=True)
+    time.sleep(0.1)
+if crash:
+    body = {"pid": os.getpid(), "procName": "made-up-app", "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGBUS"}, "faultingThread": 1,
+            "usedImages": [{"name": "made-up-app"}], "threads": [{"frames": []}, {"name": "render 2", "frames": [
+                {"symbol": "draw_list", "imageIndex": 0}, {"imageIndex": 0, "imageOffset": 4096}]}]}
+    with open(os.path.join(reports, 'made-up-app-1.ips'), 'w') as f:
+        f.write(json.dumps({"app_name": "made-up-app", "bug_type": "309"}) + chr(10) + json.dumps(body, indent=1))
+    os.kill(os.getpid(), signal.SIGKILL)
+time.sleep(60)
+"""
+
+    def case(self, name, crash):
+        d = os.path.join(TEST, "crash-" + name)
+        reports = os.path.join(d, "reports")
+        os.makedirs(reports, exist_ok=True)
+        app = write(os.path.join(d, "app.py"), self.PROGRAM)
+        adapter(d, launch=[sys.executable, app, reports, str(crash)], window={"start_s": 0.1, "end_s": 1.5 if crash else 0.6}, min_coverage=0.1)
+        arms(d, [("base", "-"), ("cand", "APP_SLOW=1")])
+        return experiment(d, extra=["--repeats", "2"], env={"MPK_RUNKIT_CRASH_DIR": reports, "MPK_RUNKIT_CRASH_WAIT": "1"})
+
+    def test_a_crash_is_named_and_ends_the_series(self):
+        r, v = self.case("bad", 1)
+        self.assertEqual(len(v["runs"]), 1, r.stdout + r.stderr)
+        self.assertRegex(v["runs"][0]["reasons"][0], r"^the program crashed: made-up-app, EXC_BAD_ACCESS \(SIGBUS\) in thread 1 render 2: draw_list <- made-up-app\+0x1000; report .*made-up-app-1.ips$")
+        self.assertIn("SERIES ENDED after run 1 of 4: the program crashed", r.stdout)
+
+    def test_a_run_without_a_report_says_nothing_of_a_crash(self):
+        r, v = self.case("good", 0)
+        self.assertEqual([x.get("crash") for x in v["runs"]], [None] * 4, r.stdout + r.stderr)
+
+    def test_reports_of_others_and_of_before_are_not_taken(self):
+        d = os.path.join(TEST, "crash-parse")
+        body = {"pid": 7, "procName": "other", "exception": {"type": "EXC_CRASH"}, "threads": [{"triggered": True, "frames": [{"symbol": "abort"}]}]}
+        write(os.path.join(d, "other.ips"), json.dumps({"bug_type": "309"}) + "\n" + json.dumps(body))
+        write(os.path.join(d, "hang.ips"), json.dumps({"bug_type": "288"}) + "\n" + json.dumps({"pid": 7, "procName": "other"}))
+        write(os.path.join(d, "cut.ips"), '{"bug_type": "309"}\n{"pid": 7, "proc')
+        was = os.environ.get("MPK_RUNKIT_CRASH_DIR")
+        os.environ["MPK_RUNKIT_CRASH_DIR"] = d
+        try:
+            self.assertEqual(CR.find({7}, [], 0)["frames"], ["abort"])
+            self.assertEqual(CR.find(set(), ["other"], 0)["thread"], "0")
+            self.assertIsNone(CR.find({8}, ["made-up-app"], 0))
+            self.assertIsNone(CR.find({7}, [], time.time() + 60))
+        finally:
+            del os.environ["MPK_RUNKIT_CRASH_DIR"]
+            if was:
+                os.environ["MPK_RUNKIT_CRASH_DIR"] = was
 
 
 class OrdersAnswered(unittest.TestCase):
