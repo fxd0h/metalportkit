@@ -1334,6 +1334,16 @@ print('walk sent=%d answered=%d of=%d' % (n, n, n))
         self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
         self.assertIn("sent=3 answered=2 of=400, exit 2: 3\tsize\tno answer", v["runs"][0]["reasons"][0])
 
+    def test_a_run_cut_while_orders_were_answered_says_so(self):
+        d = os.path.join(TEST, "orders-cut")
+        sender = write(os.path.join(d, "sender.py"), self.SENDER)
+        write(os.path.join(d, "orders.txt"), "size 1\n" * 400)
+        adapter(d, decision={"min_n": 1}, max_run_s=3, window={"start_s": 0.1, "end_s": 1.2},
+                orders={"argv": [sys.executable, sender, "{file}", "400", "0", "0.1"], "file": "orders.txt"})
+        arms(d, [("base", "-"), ("cand", "APP_SLOW=1")])
+        r, v = experiment(d, extra=["--repeats", "1"])
+        self.assertRegex(r.stdout, r"RUN 0 base verdict=VOID .* cut by max_run_s [0-9]+ s while orders were still being answered: [1-9][0-9]* of 400 orders answered")
+
     def test_a_sender_that_read_another_list(self):
         r, v = self.given("other", 3, 0, lines=40)
         self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)

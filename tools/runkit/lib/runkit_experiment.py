@@ -203,6 +203,14 @@ class Orders:
         return True, "orders sent and answered are not the same: %s, exit %s: %s" % (
             m[-1].group(0) if m else "no count of them", "-" if self.p is None else self.p.returncode, (self.why or (last or ["it said nothing"])[-1])[:300])
 
+    def progress(self):
+        """(last line, orders answered as far as its numbered lines tell, orders in the file), while it still runs."""
+        with open(self.path, errors="replace") as f:
+            lines = [l for l in f.read().splitlines() if l.strip()]
+        with open(self.spec["file"], errors="replace") as f:
+            want = sum(1 for l in f if l.split("#")[0].strip())
+        return (lines[-1][:200] if lines else ""), sum(1 for l in lines if re.match(r"\d+\t", l)), want
+
     def stop(self):
         if self.p is not None and self.p.poll() is None:
             self.p.terminate()
@@ -211,6 +219,18 @@ class Orders:
             except subprocess.TimeoutExpired:
                 self.p.kill()
                 self.p.wait()
+
+
+def orders_cut(reasons, orders):
+    """The run ended while its orders were still given. Cut by its own end (max_run_s, or the last block of the window) it says
+    so first, with how far they were: else the verdict line says only that a time ran out, or nothing of the orders."""
+    got, done, want = orders.progress()
+    how = "%d of %d orders answered" % (done, want) if done else "the sender's last line: %s" % (got or "nothing")
+    cap = next((i for i, x in enumerate(reasons) if x.startswith("max_run_s ")), None)
+    if cap is not None:
+        reasons[cap] = "cut by %s while orders were still being answered: %s" % (reasons[cap].replace(" reached", " s"), how)
+    elif not reasons:
+        reasons.append("cut by the window while orders were still being answered: %s; not all orders were given" % how)
 
 
 def _check_guards(a, path):
@@ -1585,8 +1605,8 @@ class Engine:
         finally:
             if orders is not None:
                 orders.stop()
-                if not told and not res["reasons"]:
-                    res["reasons"].append("the run ended before all orders were given")
+                if not told:
+                    orders_cut(res["reasons"], orders)
             own = L.tree(p.pid, own)
             ended_by_itself = p.poll() is not None or bool(exes and not A.running(exes, pf))        # before our own stop
             res["screen"] = screen.stop()
