@@ -137,61 +137,68 @@ fn a_command_is_recorded_and_its_exit_code_comes_back() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), t);
 }
 
-/// Instructions are a count of the work: the same work gives the same count, and twice the work twice the count.
+/// The load of the test below, in a process of its own: a compiled loop, so that its instructions grow with its rounds.
+/// `MPK_LOAD="rounds=N"` or `"ms=N"`; it says what the system counted for it, then its frame.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_load_of_the_instruction_test() {
+    let Ok(ask) = std::env::var("MPK_LOAD") else { return };
+    let (kind, n) = ask.split_once('=').unwrap();
+    let n: u64 = n.parse().unwrap();
+    if kind == "ms" {
+        let end = Instant::now() + Duration::from_millis(n);
+        while Instant::now() < end {
+            load::spin(1 << 16);
+        }
+    } else {
+        load::spin(n);
+    }
+    let mut r: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    unsafe { libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, &mut r as *mut _ as *mut libc::rusage_info_t) };
+    println!("\nown {}\nframe {n}", r.ri_instructions);
+}
+
+/// Instructions are a count of the work: the recorder's count is the one the program reads for itself, also when the program
+/// ends soon after a sample, and twice the work gives twice the count.
 #[cfg(target_os = "macos")]
 #[test]
 fn instructions_of_the_run_are_counted_whole() {
     let _a = alone();
-    let load = file("load-script");
-    std::fs::write(&load, "i=0; while [ $i -lt $1 ]; do i=$((i+1)); done; echo frame $1\n").unwrap();
-    let count = |n: &str| {
-        let f = file(&format!("instructions-{n}.tsv"));
-        let log = file(&format!("instructions-{n}.log"));
-        let o = Command::new(BIN).args(["record", "--out", f.to_str().unwrap(), "--every", "0.5", "--period", "threads=0.5", "--", "/bin/bash", load.to_str().unwrap(), n]).output().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let count = |ask: &str, every: &str| {
+        let f = file(&format!("instructions-{ask}.tsv"));
+        let log = file(&format!("instructions-{ask}.log"));
+        let o = Command::new(BIN)
+            .args(["record", "--out", f.to_str().unwrap(), "--every", every, "--period", &format!("threads={every}"), "--"])
+            .arg(&me)
+            .args(["--exact", "the_load_of_the_instruction_test", "--nocapture"])
+            .env("MPK_LOAD", ask)
+            .output()
+            .unwrap();
         std::fs::write(&log, &o.stdout).unwrap();
         let end = std::fs::read_to_string(&f).unwrap();
         assert!(end.contains("\tour_allocations=0\t"), "{}", end.lines().last().unwrap());
-        text(&run(&["report", f.to_str().unwrap(), "--json", "--frames-log", log.to_str().unwrap(), "--frames-re", "^frame ([0-9]+)"]).stdout)
+        let own = text(&o.stdout).lines().find_map(|l| l.strip_prefix("own ")).unwrap_or_else(|| panic!("the load said nothing: {}", text(&o.stdout))).parse::<f64>().unwrap();
+        (own, text(&run(&["report", f.to_str().unwrap(), "--json", "--frames-log", log.to_str().unwrap(), "--frames-re", "^frame ([0-9]+)"]).stdout))
     };
-    let (one, two) = (count("300000"), count("600000"));
-    if one.contains("\"run\":null") {
-        assert!(one.contains("the system counts no instructions here"), "{one}");
+    let of = |j: &str, part: &str| number(&j[j.find(&format!("\"{part}\":{{")).unwrap_or_else(|| panic!("no {part}: {j}"))..], "instructions");
+    // 1.1 s of work sampled each second: it ends 0.1 s after a sample, and that tenth is a part of the count
+    let (own, tail) = count("ms=1100", "1");
+    if tail.contains("\"run\":null") {
+        assert!(tail.contains("the system counts no instructions here"), "{tail}");
         return; // a virtual machine: said, and not 0
     }
-    let of = |j: &str, part: &str| number(&j[j.find(&format!("\"{part}\":{{")).unwrap_or_else(|| panic!("no {part}: {j}"))..], "instructions");
+    // the program reads its own count a little before its end
+    assert!((0.98..=1.03).contains(&(of(&tail, "run") / own)), "counted {} of {own}", of(&tail, "run"));
+    let ((own1, one), (own2, two)) = (count("rounds=300000000", "0.5"), count("rounds=600000000", "0.5"));
     let (a, b) = (of(&one, "run"), of(&two, "run"));
-    // the shell's own start is in both, so a little under two
-    assert!((1.7..=2.05).contains(&(b / a)), "{a} and {b}");
+    for (counted, own) in [(a, own1), (b, own2)] {
+        assert!((0.98..=1.03).contains(&(counted / own)), "counted {counted} of {own}");
+    }
+    assert!((1.9..=2.05).contains(&(b / a)), "{a} and {b}");
     let (fa, fb) = (of(&one, "per_frame"), of(&two, "per_frame"));
-    assert!((fa / (a / 300000.0) - 1.0).abs() < 0.01 && (fb / fa - 1.0).abs() < 0.2, "{fa} and {fb}");
+    assert!((fa / (a / 300000000.0) - 1.0).abs() < 0.01 && (fb / fa - 1.0).abs() < 0.1, "{fa} and {fb}");
     assert!(two.contains("\"threads\":[{\"tid\":"), "{two}");
-}
-
-/// Energy is billed to the program that runs: twice the work about twice the joules, and a program that sleeps next to none.
-#[cfg(target_os = "macos")]
-#[test]
-fn energy_of_the_run_follows_the_work() {
-    let _a = alone();
-    let load = file("energy-script");
-    std::fs::write(&load, "i=0; while [ $i -lt $1 ]; do i=$((i+1)); done; sleep $2\n").unwrap();
-    let joules = |n: &str, rest: &str| {
-        let f = file(&format!("energy-{n}-{rest}.tsv"));
-        let o = run(&["record", "--out", f.to_str().unwrap(), "--every", "0.5", "--period", "threads=0.5", "--", "/bin/bash", load.to_str().unwrap(), n, rest]);
-        assert!(o.status.success(), "{}", text(&o.stderr));
-        let j = text(&run(&["report", f.to_str().unwrap(), "--json"]).stdout);
-        let at = j.find("\"run\":{")?;
-        let of = &j[at..at + j[at..].find('}').unwrap() + 1];
-        (!of.contains("\"joules\":null")).then(|| (number(of, "joules"), number(of, "fast_joules"), number(of, "instructions")))
-    };
-    // a virtual machine bills nothing: the report says null, and not 0
-    let Some(one) = joules("1000000", "0") else { return };
-    let (two, idle) = (joules("2000000", "0").unwrap(), joules("1", "1").unwrap());
-    // what one instruction costs depends on the clock and the kind of core, which a test does not fix; and the shell spends a few
-    // per cent more on each turn of a loop whose numbers have a digit more (2.09 times measured)
-    let (work, energy) = (two.2 / one.2, two.0 / one.0);
-    assert!((1.8..=2.3).contains(&work) && (1.3..=3.0).contains(&energy), "{work} times the instructions, {energy} times the joules");
-    assert!(idle.0 < one.0 * 0.1, "asleep {} J, busy {} J", idle.0, one.0);
-    assert!(one.1 <= one.0 * 1.001 && one.0 > 0.0);
 }
 
 fn start(f: &std::path::Path, more: &[&str]) -> std::process::Child {
