@@ -1654,6 +1654,7 @@ if want reading; then suite "reading tests" env MPK_TEST_DIR="$T" python3 "$ROOT
 if want gather; then suite "gather tests" env MPK_TEST_DIR="$T" python3 "$ROOT/test/test_gather.py"; fi
 if want book; then suite "what a running job books, who stands still" python3 "$ROOT/test/test_book.py"; fi
 if want book; then suite "what admission books for a kind" python3 "$ROOT/test/test_need.py"; fi
+if want book; then suite "waiting loops nothing will end" python3 "$ROOT/test/test_orphans.py"; fi
 if want judges; then suite "what an experiment judges decides what runs beside it" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_judges.py"; fi
 if want room; then suite "several supervisors decide at once" env MPK_RUNKIT_TEST_DIR="$T" python3 "$ROOT/test/test_room.py"; fi
 if want decide; then suite "decision rule: 10,000 equal series for each noise" python3 "$ROOT/test/test_decide.py"; fi
