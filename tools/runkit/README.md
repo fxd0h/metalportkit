@@ -279,6 +279,11 @@ Verdict guards (off unless the adapter sets them):
   `"same": true` (the regex has a group): every run of the series must give the same captured value as the first good run, else it is VOID (a place, a
   seed, a level the program reports; two places are not one scene).
 
+- **Before anything is launched** (`check`, and `run` the same): a setting given twice once `--env-file` and the arm are joined, a name that is
+  not in the registry, the orders, and the disk. `"orders": {..., "order_s": 60, "waits": "^wait\\s+seconds\\s+([0-9.]+)$"}`: `waits` (that is
+  the default, `ringctl walk`'s own wait) finds the seconds a line of the orders file waits, `order_s` is the time one order may take. A line over
+  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. The disk: with `disk.min_free_gb` or
+  `max_total_gb`, and what the adapter's last run wrote (its run folder and the program's), a row of N runs that will not fit starts nothing (78).
 - `--criteria FILE` and the arms column `expect`: the criteria of one experiment (`runkit-experiment -h`). An `alike` guard that an arm is meant to change is asked of
   the base only, which must come back to where it stood. `"criteria_may": {"equiv_pct": {"max": 3}, "settle_s": {"min": 2}}` says how much wider than the adapter a file may go.
 

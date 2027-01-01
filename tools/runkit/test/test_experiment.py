@@ -14,6 +14,7 @@ import hashlib
 import json
 import types
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -27,6 +28,7 @@ import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_preflight as PF  # noqa: E402
 import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 import runkit_runs  # noqa: E402
@@ -43,6 +45,7 @@ os.makedirs(TEST, exist_ok=True)
 with open(os.path.join(TEST, "screen.json"), "w") as f:
     json.dump({"users": [{"kCGSSessionOnConsoleKey": True}], "displays": [[0, 3840, 2160, 60.0]]}, f)
 os.environ["MPK_RUNKIT_SCREEN"] = os.path.join(TEST, "screen.json")
+os.environ["MPK_RUNKIT_HOME"] = os.path.join(TEST, "home")        # what runs leave behind (disk of one run, usual power) stays with the tests
 
 REGISTRY = """# runkit.switches 2
 name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
@@ -1161,6 +1164,79 @@ class NoSampleLines(unittest.TestCase):
         why = " ".join(v["runs"][0]["reasons"])
         self.assertIn("the scene was ready", why, r.stdout + r.stderr)
         self.assertIn("samples.regex", why)
+
+
+class RefusedBeforeLaunch(unittest.TestCase):
+    """What `check` says in a second, so that no start is lost on it. The faults are the ones that lost starts."""
+
+    def case(self, name, rows=(("base", "-"), ("cand", "APP_SLOW=1")), extra=(), common=None, orders=None, cmd="check", **over):
+        d = os.path.join(TEST, "preflight-" + name)
+        if orders is not None:
+            write(os.path.join(d, "orders.txt"), orders[1])
+            over["orders"] = dict({"argv": ["never-run", "{file}"], "file": "orders.txt"}, **orders[0])
+        adapter(d, **over)
+        arms(d, list(rows))
+        more = list(extra)
+        if common is not None:
+            more += ["--env-file", write(os.path.join(d, "common.env"), common)]
+        r = subprocess.run([sys.executable, BIN, cmd, "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"),
+                            "--out", os.path.join(d, "out")] + more, capture_output=True, text=True, timeout=60)
+        return r, d
+
+    def test_a_setting_given_by_the_common_list_and_by_the_arm(self):
+        r, d = self.case("twice", [("base", "-"), ("cand", "APP_LANES=4")], common="# for all\nAPP_LANES=2\n")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"cand TWICE APP_LANES: given twice: '2' \(.*common.env line 2\) and '4' \(arms table, arm cand\)")
+        r, d = self.case("twice-common", common="APP_LANES=2\nAPP_LANES=3\n")
+        self.assertIn("base TWICE APP_LANES: given twice: '2' (%s line 1) and '3'" % os.path.join(d, "common.env"), r.stdout)
+        r, d = self.case("once", common="APP_LANES=2\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_setting_of_the_common_list_that_is_not_in_the_registry(self):
+        r, d = self.case("unknown", common="APP_NOSUCH=1\n")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"base UNKNOWN APP_NOSUCH: set by .*common.env, not in the switch registry")
+
+    def test_an_order_that_waits_longer_than_an_order_may(self):
+        spec = {"order_s": 60, "waits": r"^stats (\d+)$"}
+        w = {"start_s": 20, "end_s": 300}
+        r, d = self.case("long", orders=(spec, "size 1\nstats 55\n# stats 900\n"), window=w)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r, d = self.case("long-bad", orders=(spec, "size 1\nstats 90  # settle\n"), window=w)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"ORDERS -: .*orders.txt line 2: the order 'stats 90' waits 90 s, one order may take 60 s")
+
+    def test_orders_that_together_outlast_the_window(self):
+        w = {"start_s": 1, "end_s": 100}
+        r, d = self.case("sum", orders=({}, "wait seconds 40\nwait seconds 40\n"), window=w)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("orders.order_s): single waits are not checked", r.stdout)
+        r, d = self.case("sum-bad", orders=({}, "wait seconds 40\n" * 3), window=w)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("add up to 120 s, the arm's window is 100 s", r.stdout)
+        r, d = self.case("sum-run", orders=({}, "wait seconds 40\n" * 2), window=w, max_run_s=70)
+        self.assertIn("add up to 80 s, max_run_s is 70 s", r.stdout)
+        r, d = self.case("sum-start", orders=({}, "wait seconds 40\n" * 3), window=w, cmd="run")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("STATIC VOID", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "something was launched")
+
+    def test_a_data_disk_that_will_not_last_the_row(self):
+        d = os.path.join(TEST, "preflight-row")
+        free = shutil.disk_usage(TEST).free / 1024.0 ** 3
+        disk = {"min_free_gb": round(free - 25, 1), "paths": []}          # 25 GB over the floor, 10 GB a run: 3 runs fit of 6
+        r, d = self.case("row", disk=disk, decision={"min_n": 3})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("one run wrote not known last; not known how many of 6 runs fit", r.stdout)
+        PF.record(os.environ["MPK_RUNKIT_HOME"], os.path.join(d, "adapter.json"), 10 * 1024 ** 3)
+        r, d = self.case("row", disk=disk, decision={"min_n": 3})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"ROW REFUSED: .* GB free, floor [0-9.]+ GB, one run wrote 10.00 GB last; 3 of 6 runs fit")
+        r, d = self.case("row", disk=disk, decision={"min_n": 3}, cmd="run")
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "something was launched")
+        r, d = self.case("row", disk=disk, extra=["--repeats", "1"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class OrdersAnswered(unittest.TestCase):
