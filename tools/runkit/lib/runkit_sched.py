@@ -55,7 +55,7 @@ def settings():
                 poll=g("poll", 1.0), history=int(g("history", 10)),
                 red_min_s=g("red_min_s", 60), hold=g("hold", 1), hold_step_mb=g("hold_step_mb", 1024), hold_idle_s=g("hold_idle_s", 30),
                 slow=g("slow_pct", 70) / 100.0, core_share=g("core_share_pct", 50) / 100.0, small_pct=g("small_pct", 6.25),
-                starve_s=g("starve_s", 600), guard=mem.settings())
+                starve_s=g("starve_s", 600), near_pct=g("near_pct", 10), guard=mem.settings())
 
 
 # ------------------------------------------------------------------ probes: processes
@@ -344,6 +344,9 @@ def record(kind, mach, run, keep=10):
     them. `end`: how_it_ended(), absent in a sample taken while it runs; red_proofs() counts the red ones."""
     def change(d):
         d = d or {"format": "runkit-job-profile", "version": 1, "kind": kind, "machine": mach, "n": 0, "runs": []}
+        # the peaks of complete runs, longer than the runs themselves are kept: a percentile of ten is their maximum
+        peaks = d.get("peaks") or [[r["id"], r["mem_mb"]] for r in d["runs"] if r["full"]]
+        peaks = [x for x in peaks if x[0] != run["id"]] + ([[run["id"], run["mem_mb"]]] if run["full"] else [])
         d["runs"] = [r for r in d["runs"] if r.get("id") != run["id"]] + [run]
         full = [r for r in d["runs"] if r["full"]]
         red = [r for r in d["runs"] if not r["full"] and r.get("end") == "red"]
@@ -354,8 +357,22 @@ def record(kind, mach, run, keep=10):
         if run["full"]:
             d["n"] += 1
         d.update(summary(d["runs"]))
+        d["peaks"] = peaks[-PEAKS:]
+        d["need_mb"] = need_mb(d["peaks"], d["runs"], run)
         return d
     return _locked(profile_path(kind, mach), change)
+
+
+PEAKS = 40
+
+
+def need_mb(peaks, runs, last):
+    """The peak that admission books for a kind (MB): the 95th percentile (nearest rank) of its last complete runs, so one
+    outlier of twenty does not book the machine for all that follow. At once larger when the newest run, however it ended,
+    went over that; and never under a run that was stopped or failed and is still kept, which only shows a lower limit."""
+    v = sorted(x[1] for x in peaks)
+    over = [last["mem_mb"]] + [r["mem_mb"] for r in runs if not r["full"]]
+    return max([v[(len(v) * 95 + 99) // 100 - 1] if v else 0] + [x for x in over if x is not None])
 
 
 def summary(runs):
@@ -402,7 +419,9 @@ def needs(cls, prof, memsize, cores_n, declared_mb=None, declared_wired_mb=None,
     "declared, N red runs measured")."""
     st = st or settings()
     with_margin = lambda mb: int(mb * (1 + st["margin_pct"] / 100.0) + st["margin_mb"]) * MIB
-    p = prof or {}
+    p = dict(prof or {})
+    if p.get("need_mb"):                     # peak_mb stays what the kind reached; a profile of before has only that
+        p["peak_mb"] = p["need_mb"]
     # auto: the profile knows whether this kind uses the GPU; before the first run assume that it does (the careful side)
     gpu = cls == "gpu" or bool(p.get("gpu")) or (cls == "auto" and not p.get("n"))
     if p.get("n"):
@@ -527,7 +546,8 @@ def world(snap, running, base, foreign):
     return dict(memsize=snap["memsize"], gpu_limit=snap["gpu_limit"], ncpu=snap["ncpu"],
                 wired=snap["wired"] - credit(snap["wired"], base["wired"]),
                 gpu=snap["gpu_inuse"] - credit(snap["gpu_inuse"], base["gpu"]),
-                avail=snap["avail"] + snap.get("clean", 0) + sum(r.get("real", 0) for r in running))
+                avail=snap["avail"] + snap.get("clean", 0) + sum(r.get("real", 0) for r in running),
+                clean=snap.get("clean", 0))          # of avail: file cache that only admission counts; said apart in ROOM
 
 
 # ------------------------------------------------------------------ the decision
@@ -615,11 +635,12 @@ def order(j):
 
 class Why(str):
     """The reason a job waits: text, plus `ids` (the jobs it waits for), `start` (when it is expected to start; None =
-    not known), `fix` (what would let it start sooner or at all), `never` (this machine cannot run it) and `alone` (no job of ours is in its way)."""
+    not known), `fix` (what would let it start sooner or at all), `never` (this machine cannot run it), `alone` (no job of ours is in its way)
+    and `near` (what it lacks is at most near_pct of its need)."""
 
-    def __new__(cls, text, ids=(), start=None, fix="", never=False, alone=False):
+    def __new__(cls, text, ids=(), start=None, fix="", never=False, alone=False, near=False):
         s = str.__new__(cls, text)
-        s.ids, s.start, s.fix, s.never, s.alone = list(ids), start, fix, never, alone
+        s.ids, s.start, s.fix, s.never, s.alone, s.near = list(ids), start, fix, never, alone, near
         return s
 
 
@@ -642,7 +663,8 @@ def no_room(q, alone, w, st):
     r = room(w, [], st)
     short = max(q["mem"] - r["memory"], q["wired"] - r["wired"], q["wired"] - r["gpu"] if q.get("uses_gpu") else 0)
     return Why("does not fit even with no other job running (%s)" % alone,
-               fix="other programs hold the memory: close one that uses at least %s; the job then starts by itself" % _mb(short), alone=True)
+               fix="other programs hold the memory: close one that uses at least %s; the job then starts by itself" % _mb(short), alone=True,
+               near=short * 100 <= q["mem"] * st.get("near_pct", 10))
 
 
 def free_now(w, busy, st):

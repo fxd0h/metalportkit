@@ -31,11 +31,16 @@ runkit-experiment check [--json] --adapter A.json --arms ARMS.tsv [--env-file F]
       before, a lock still held, the power state. Changes nothing. Exit 0 nothing left, 1 something is
   runkit-experiment run --adapter A.json --arms ARMS.tsv --out DIR [--binary BIN] [--env-file F]
                         [--mode auto|inrun|abab] [--repeats N]
+      first the checks of `check`, before anything is launched: a setting given twice once --env-file and the arm are joined
+      (TWICE, both values and places), a name that is not in the registry, an order that waits longer than orders.order_s or
+      orders that together wait longer than the window or max_run_s (ORDERS), and a data disk that will not last the planned
+      runs (ROW: free, floor, what one run wrote last, how many fit; nothing starts, exit 78). `check` takes --repeats too.
       under one lock: disk budget and quiet-machine gate before every run, launch, world-ready anchor, effect counters
       (0 or overridden = VOID), scene fingerprint + label, window metric with coverage, evidence bundle per run
       (DIR/runs/NN-label/: run.json, samples.tsv, flips.tsv, launch.json, arm.env, reproduce.sh, launcher.out);
       DIR/plan.json, DIR/verdict.json, DIR/engine.log. Every arm is prepared again just before each of its runs (preflight,
       then prebake if that fails). The series ends early after two runs void for one same reason (adapter stop_after_void),
+      when the system wrote a crash report of the program (the run says exception, thread, first frames and the path),
       or when a run did not put back what "put_back" names; one arm that fails alone is left out and the others go on.
   runkit-experiment prove RUN_DIR|LOG --good|--bad NAME|all --adapter A.json [--note TEXT]
       take a finished run as a proof of a guard: a log that `require` NAME, the effect of the switch NAME or gpu_errors must let through
@@ -301,7 +306,7 @@ def main(a):
             raise E.EngineError("--out DIR is required")
         if bool(o.get("all")) == bool(rest) or len(rest) > 1:
             raise E.EngineError("env takes one arm label or --all")
-        eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
+        eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode, echo=False, env_file=o.get("env-file"))
         want = [x for x in arms if o.get("all") or x["label"] == rest[0]]
         if not want:
             raise E.EngineError("no arm %r (arms: %s)" % (rest[0], ", ".join(x["label"] for x in arms)))
@@ -312,12 +317,13 @@ def main(a):
         return 0
     if cmd == "check":
         out = o.get("out") or os.path.join(os.getcwd(), "scratch", "experiment-check")
-        eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False)
+        eng = E.Engine(ad, arms, out, binary=o.get("binary"), base_env=base_env, mode=mode, echo=False, env_file=o.get("env-file"),
+                       repeats=int(o["repeats"]) if o.get("repeats") else None)
         p, unproven = eng.plan(), [x for x in eng.proofs() if not x["ok"]]
         if o.get("json"):
-            void = any(x["void"] for x in p["arms"]) or bool(unproven)
+            void = any(x["void"] for x in p["arms"]) or bool(unproven) or bool(p["row"]["refused"])
             print(json.dumps({"format": "runkit.experiment-check", "version": 1, "verdict": "VOID" if void else "PASS", "mode": p["mode"], "differing": p["differing"],
-                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []), "unproven": unproven,
+                              "inrun_refused": p["inrun_refused"], "warnings": p["warnings"], "notes": p.get("notes", []), "unproven": unproven, "row": p["row"],
                               "arms": [{"label": x["label"], "void": x["void"], "findings": x["findings"]} for x in p["arms"]]}, default=str))
             return 3 if void else 0
         for x in p["arms"]:
@@ -336,7 +342,11 @@ def main(a):
             print("HINT " + p["registry_hint"])
         print("MODE %s differing=%s inrun_refused=%s" % (p["mode"], ",".join(p["differing"]) or "-",
                                                          "; ".join(p["inrun_refused"]) or "-"))
-        void = any(x["void"] for x in p["arms"]) or bool(unproven)
+        for x in p["row"]["lines"]:
+            print("ROW " + x)
+        if p["row"]["refused"]:
+            print("ROW REFUSED: the data disk will not last: " + p["row"]["refused"])
+        void = any(x["void"] for x in p["arms"]) or bool(unproven) or bool(p["row"]["refused"])
         return V.finish("experiment-check", "VOID" if void else "PASS", len(p["arms"]), mode=p["mode"])
     if not o.get("out"):
         raise E.EngineError("--out DIR is required (results never go to a temporary directory)")
@@ -344,7 +354,7 @@ def main(a):
     if job:                                             # it is booked by its memory and closes no queue
         return subprocess.run(job).returncode
     eng = E.Engine(ad, arms, o["out"], binary=o.get("binary"), base_env=base_env, mode=mode,
-                   repeats=int(o["repeats"]) if o.get("repeats") else None, echo=not o.get("json"))
+                   repeats=int(o["repeats"]) if o.get("repeats") else None, echo=not o.get("json"), env_file=o.get("env-file"))
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):          # else the program, its settings and its helpers would stay behind
         signal.signal(s, stopped)
     if cmd == "rehearse":

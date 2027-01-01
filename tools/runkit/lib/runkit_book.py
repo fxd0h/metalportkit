@@ -49,8 +49,11 @@ def ahead(curve, age):
 
 
 def curves(prof):
-    """The curves of the complete runs of a kind. A run that was stopped does not know what was still to come."""
-    return [r["curve"] for r in (prof or {}).get("runs") or [] if r.get("full") and (r.get("curve") or {}).get("mb")]
+    """The curves of the complete runs of a kind. A run that was stopped does not know what was still to come, and one whose
+    peak is over what the kind books (need_mb) is the outlier that the percentile left out."""
+    most = (prof or {}).get("need_mb")
+    return [r["curve"] for r in (prof or {}).get("runs") or []
+            if r.get("full") and (r.get("curve") or {}).get("mb") and not (most and (r.get("mem_mb") or 0) > most)]
 
 
 def margin(b, st):

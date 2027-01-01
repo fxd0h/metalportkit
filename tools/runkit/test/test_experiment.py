@@ -14,6 +14,7 @@ import hashlib
 import json
 import types
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -26,7 +27,9 @@ sys.path.insert(0, os.path.join(ROOT, "..", "lib"))
 import runkit_app as A  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_criteria as C  # noqa: E402
+import runkit_crash as CR  # noqa: E402
 import runkit_experiment as E  # noqa: E402
+import runkit_preflight as PF  # noqa: E402
 import runkit_proofs as PR  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 import runkit_runs  # noqa: E402
@@ -43,6 +46,7 @@ os.makedirs(TEST, exist_ok=True)
 with open(os.path.join(TEST, "screen.json"), "w") as f:
     json.dump({"users": [{"kCGSSessionOnConsoleKey": True}], "displays": [[0, 3840, 2160, 60.0]]}, f)
 os.environ["MPK_RUNKIT_SCREEN"] = os.path.join(TEST, "screen.json")
+os.environ["MPK_RUNKIT_HOME"] = os.path.join(TEST, "home")        # what runs leave behind (disk of one run, usual power) stays with the tests
 
 REGISTRY = """# runkit.switches 2
 name\tdefault\toff\tcache_class\tlive\teffects\tdepends\tconflicts\toverrides\tconsequences\tforbid\tstatus\tsource\tnote
@@ -1163,6 +1167,135 @@ class NoSampleLines(unittest.TestCase):
         self.assertIn("samples.regex", why)
 
 
+class RefusedBeforeLaunch(unittest.TestCase):
+    """What `check` says in a second, so that no start is lost on it. The faults are the ones that lost starts."""
+
+    def case(self, name, rows=(("base", "-"), ("cand", "APP_SLOW=1")), extra=(), common=None, orders=None, cmd="check", **over):
+        d = os.path.join(TEST, "preflight-" + name)
+        if orders is not None:
+            write(os.path.join(d, "orders.txt"), orders[1])
+            over["orders"] = dict({"argv": ["never-run", "{file}"], "file": "orders.txt"}, **orders[0])
+        adapter(d, **over)
+        arms(d, list(rows))
+        more = list(extra)
+        if common is not None:
+            more += ["--env-file", write(os.path.join(d, "common.env"), common)]
+        r = subprocess.run([sys.executable, BIN, cmd, "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"),
+                            "--out", os.path.join(d, "out")] + more, capture_output=True, text=True, timeout=60)
+        return r, d
+
+    def test_a_setting_given_by_the_common_list_and_by_the_arm(self):
+        r, d = self.case("twice", [("base", "-"), ("cand", "APP_LANES=4")], common="# for all\nAPP_LANES=2\n")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"cand TWICE APP_LANES: given twice: '2' \(.*common.env line 2\) and '4' \(arms table, arm cand\)")
+        r, d = self.case("twice-common", common="APP_LANES=2\nAPP_LANES=3\n")
+        self.assertIn("base TWICE APP_LANES: given twice: '2' (%s line 1) and '3'" % os.path.join(d, "common.env"), r.stdout)
+        r, d = self.case("once", common="APP_LANES=2\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_setting_of_the_common_list_that_is_not_in_the_registry(self):
+        r, d = self.case("unknown", common="APP_NOSUCH=1\n")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"base UNKNOWN APP_NOSUCH: set by .*common.env, not in the switch registry")
+
+    def test_an_order_that_waits_longer_than_an_order_may(self):
+        spec = {"order_s": 60, "waits": r"^stats (\d+)$"}
+        w = {"start_s": 20, "end_s": 300}
+        r, d = self.case("long", orders=(spec, "size 1\nstats 55\n# stats 900\n"), window=w)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r, d = self.case("long-bad", orders=(spec, "size 1\nstats 90  # settle\n"), window=w)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"ORDERS -: .*orders.txt line 2: the order 'stats 90' waits 90 s, one order may take 60 s")
+
+    def test_orders_that_together_outlast_the_window(self):
+        w = {"start_s": 1, "end_s": 100}
+        r, d = self.case("sum", orders=({}, "wait seconds 40\nwait seconds 40\n"), window=w)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("orders.order_s): single waits are not checked", r.stdout)
+        r, d = self.case("sum-bad", orders=({}, "wait seconds 40\n" * 3), window=w)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("add up to 120 s, the arm's window is 100 s", r.stdout)
+        r, d = self.case("sum-run", orders=({}, "wait seconds 40\n" * 2), window=w, max_run_s=70)
+        self.assertIn("add up to 80 s, max_run_s is 70 s", r.stdout)
+        r, d = self.case("sum-start", orders=({}, "wait seconds 40\n" * 3), window=w, cmd="run")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("STATIC VOID", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "something was launched")
+
+    def test_a_data_disk_that_will_not_last_the_row(self):
+        d = os.path.join(TEST, "preflight-row")
+        free = shutil.disk_usage(TEST).free / 1024.0 ** 3
+        disk = {"min_free_gb": round(free - 25, 1), "paths": []}          # 25 GB over the floor, 10 GB a run: 3 runs fit of 6
+        r, d = self.case("row", disk=disk, decision={"min_n": 3})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("one run wrote not known last; not known how many of 6 runs fit", r.stdout)
+        PF.record(os.environ["MPK_RUNKIT_HOME"], os.path.join(d, "adapter.json"), 10 * 1024 ** 3)
+        r, d = self.case("row", disk=disk, decision={"min_n": 3})
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"ROW REFUSED: .* GB free, floor [0-9.]+ GB, one run wrote 10.00 GB last; 3 of 6 runs fit")
+        r, d = self.case("row", disk=disk, decision={"min_n": 3}, cmd="run")
+        self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(d, "out", "runs")), "something was launched")
+        r, d = self.case("row", disk=disk, extra=["--repeats", "1"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class CrashedRun(unittest.TestCase):
+    """A program that dies by a signal leaves nothing in its log. The system's report names it, and the series ends."""
+
+    PROGRAM = """import json, os, signal, sys, time
+reports, crash = sys.argv[1], int(sys.argv[2])
+for i in range(8):
+    print('stats t=%.2f world=1 frame_ms=10' % (i * 0.1), flush=True)
+    time.sleep(0.1)
+if crash:
+    body = {"pid": os.getpid(), "procName": "made-up-app", "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGBUS"}, "faultingThread": 1,
+            "usedImages": [{"name": "made-up-app"}], "threads": [{"frames": []}, {"name": "render 2", "frames": [
+                {"symbol": "draw_list", "imageIndex": 0}, {"imageIndex": 0, "imageOffset": 4096}]}]}
+    with open(os.path.join(reports, 'made-up-app-1.ips'), 'w') as f:
+        f.write(json.dumps({"app_name": "made-up-app", "bug_type": "309"}) + chr(10) + json.dumps(body, indent=1))
+    os.kill(os.getpid(), signal.SIGKILL)
+time.sleep(60)
+"""
+
+    def case(self, name, crash):
+        d = os.path.join(TEST, "crash-" + name)
+        reports = os.path.join(d, "reports")
+        os.makedirs(reports, exist_ok=True)
+        app = write(os.path.join(d, "app.py"), self.PROGRAM)
+        adapter(d, launch=[sys.executable, app, reports, str(crash)], window={"start_s": 0.1, "end_s": 1.5 if crash else 0.6}, min_coverage=0.1)
+        arms(d, [("base", "-"), ("cand", "APP_SLOW=1")])
+        return experiment(d, extra=["--repeats", "2"], env={"MPK_RUNKIT_CRASH_DIR": reports, "MPK_RUNKIT_CRASH_WAIT": "1"})
+
+    def test_a_crash_is_named_and_ends_the_series(self):
+        r, v = self.case("bad", 1)
+        self.assertEqual(len(v["runs"]), 1, r.stdout + r.stderr)
+        self.assertRegex(v["runs"][0]["reasons"][0], r"^the program crashed: made-up-app, EXC_BAD_ACCESS \(SIGBUS\) in thread 1 render 2: draw_list <- made-up-app\+0x1000; report .*made-up-app-1.ips$")
+        self.assertIn("SERIES ENDED after run 1 of 4: the program crashed", r.stdout)
+
+    def test_a_run_without_a_report_says_nothing_of_a_crash(self):
+        r, v = self.case("good", 0)
+        self.assertEqual([x.get("crash") for x in v["runs"]], [None] * 4, r.stdout + r.stderr)
+
+    def test_reports_of_others_and_of_before_are_not_taken(self):
+        d = os.path.join(TEST, "crash-parse")
+        body = {"pid": 7, "procName": "other", "exception": {"type": "EXC_CRASH"}, "threads": [{"triggered": True, "frames": [{"symbol": "abort"}]}]}
+        write(os.path.join(d, "other.ips"), json.dumps({"bug_type": "309"}) + "\n" + json.dumps(body))
+        write(os.path.join(d, "hang.ips"), json.dumps({"bug_type": "288"}) + "\n" + json.dumps({"pid": 7, "procName": "other"}))
+        write(os.path.join(d, "cut.ips"), '{"bug_type": "309"}\n{"pid": 7, "proc')
+        was = os.environ.get("MPK_RUNKIT_CRASH_DIR")
+        os.environ["MPK_RUNKIT_CRASH_DIR"] = d
+        try:
+            self.assertEqual(CR.find({7}, [], 0)["frames"], ["abort"])
+            self.assertEqual(CR.find(set(), ["other"], 0)["thread"], "0")
+            self.assertIsNone(CR.find({8}, ["made-up-app"], 0))
+            self.assertIsNone(CR.find({7}, [], time.time() + 60))
+        finally:
+            del os.environ["MPK_RUNKIT_CRASH_DIR"]
+            if was:
+                os.environ["MPK_RUNKIT_CRASH_DIR"] = was
+
+
 class OrdersAnswered(unittest.TestCase):
     """A run that is given a list of orders: one that was not answered makes the run nothing, and it ends there."""
 
@@ -1200,6 +1333,16 @@ print('walk sent=%d answered=%d of=%d' % (n, n, n))
         self.assertLess(time.time() - t0, 60, r.stdout)
         self.assertEqual(v["runs"][0]["verdict"], "VOID", r.stdout + r.stderr)
         self.assertIn("sent=3 answered=2 of=400, exit 2: 3\tsize\tno answer", v["runs"][0]["reasons"][0])
+
+    def test_a_run_cut_while_orders_were_answered_says_so(self):
+        d = os.path.join(TEST, "orders-cut")
+        sender = write(os.path.join(d, "sender.py"), self.SENDER)
+        write(os.path.join(d, "orders.txt"), "size 1\n" * 400)
+        adapter(d, decision={"min_n": 1}, max_run_s=3, window={"start_s": 0.1, "end_s": 1.2},
+                orders={"argv": [sys.executable, sender, "{file}", "400", "0", "0.1"], "file": "orders.txt"})
+        arms(d, [("base", "-"), ("cand", "APP_SLOW=1")])
+        r, v = experiment(d, extra=["--repeats", "1"])
+        self.assertRegex(r.stdout, r"RUN 0 base verdict=VOID .* cut by max_run_s [0-9]+ s while orders were still being answered: [1-9][0-9]* of 400 orders answered")
 
     def test_a_sender_that_read_another_list(self):
         r, v = self.given("other", 3, 0, lines=40)

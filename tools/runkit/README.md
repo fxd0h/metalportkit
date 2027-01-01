@@ -48,6 +48,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on both; on Lin
 | `runkit-difftrace` | Align two semantic event traces (two builds or hosts of one program, or the same build twice) per thread and category, ids matched by definition, and name the first divergence; per-frame and per-event count deltas. Rules add phases (anchor events: frames count from the anchor, so runs that load at different paces line up), per-frame alignment with a frame slack, counts compared as rates with a tolerance (per bucket or per phase, per key, and for objects made by counted events), and normalised values (fence values as steps). `--phase P` names only one phase's divergences. `--selftest`. |
 | `runkit-kernel` | Rewriting a GPU kernel from a goal, in seven stages with gates: price, recordings, goal pages, a plain kernel by another hand, writers in closed rooms, judge (Fast / Normal / High), live twin. A stage is refused without the proof of the one before. [Docs](../../docs/runkit/kernel-factory.md). |
 | `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). `profile`: executed instructions, time, limits and every hardware counter for each encoder, by replaying the capture with gpudebug, refused when the replay does not draw the program's picture (`--live`). `compare`: two profiles. |
+| `runkit orphans` | Waiting loops nothing will end: shells asleep in a loop on a file (`-c` text or script), older than `--older-than` minutes (30), whose file has not changed for that long or is not there: pid, age, file, the first words of the command. It names them and never ends one; a loop whose file cannot be told is listed `NOT CHECKED`. Exit 0 none, 1 some, 2 could not check. |
 | `runkit cancel` | Withdraw your own queued or running jobs: the supervisor ends the whole process tree, gives the reservation back and writes who and why into the record. A job is yours by its owner (`runkit start --owner`, `MPK_RUNKIT_OWNER`), else by the repository it was started from; another's is refused (78). `runkit jobs` says when jobs that run alone keep three or more others waiting for two minutes: whose, how long, and the choice. |
 | `runkit outside` | Runs a program of somebody else in a new empty folder outside every repository; refuses arguments that are paths in a repository or hold a private word (`[outside] words`), and leaves secrets out of its environment. No sandbox. |
 | `runkit-hush` | Holds the busy processes of a session of your own while a run is measured, and lets them go on afterwards (`runkit-hush -h`). |
@@ -279,6 +280,15 @@ Verdict guards (off unless the adapter sets them):
   `"same": true` (the regex has a group): every run of the series must give the same captured value as the first good run, else it is VOID (a place, a
   seed, a level the program reports; two places are not one scene).
 
+- **Before anything is launched** (`check`, and `run` the same): a setting given twice once `--env-file` and the arm are joined, a name that is
+  not in the registry, the orders, and the disk. `"orders": {..., "order_s": 60, "waits": "^wait\\s+seconds\\s+([0-9.]+)$"}`: `waits` (that is
+  the default, `ringctl walk`'s own wait) finds the seconds a line of the orders file waits, `order_s` is the time one order may take. A line over
+  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. The disk: with `disk.min_free_gb` or
+  `max_total_gb`, and what the adapter's last run wrote (its run folder and the program's), a row of N runs that will not fit starts nothing (78).
+- **A run that ended by a crash** is VOID and says so: the crash report that macOS wrote for the program in that time (by process id, or by
+  the adapter's `app.exe` and the binary's name) with exception, thread and first frames, and the series ends there. When the program ended by
+  itself, the report is waited for up to 20 s (`MPK_RUNKIT_CRASH_WAIT`).
+- A run cut by `max_run_s` or by its last block while orders were still being answered says that on its `verdict=` line, with how many were answered.
 - `--criteria FILE` and the arms column `expect`: the criteria of one experiment (`runkit-experiment -h`). An `alike` guard that an arm is meant to change is asked of
   the base only, which must come back to where it stood. `"criteria_may": {"equiv_pct": {"max": 3}, "settle_s": {"min": 2}}` says how much wider than the adapter a file may go.
 
@@ -443,8 +453,18 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 
 - **Profile.** Every job run through runkit (`start`, `run`, `runkit-heavy`, `runkit-guard`) records peak memory, wired memory, cores,
   seconds and whether it used the GPU, per kind (`--kind K`, else `--name`, else program and sub-command) and machine, in
-  `$MPK_RUNKIT_HOME/profiles/`. The highest of the last 10 complete runs counts. A run that failed or was stopped can raise the
-  figures; it does not make the kind measured.
+  `$MPK_RUNKIT_HOME/profiles/`. The memory booked for a kind (`booked=` in `runkit profiles`) is the 95th percentile of the peaks
+  of its last 40 complete runs, plus the margin: with 20 or more, one heavy run does not keep the machine booked for all that
+  follow. It is the larger figure at once when the newest run went over it, and never under a kept run that failed or was stopped.
+  A run that does need more than was booked raises its own reservation while it runs, and the memory floors are the same. Wired
+  memory, cores and seconds are the highest of the last 10 complete runs. A run that failed or was stopped can raise the figures;
+  it does not make the kind measured.
+- **File cache and small lacks.** Admission counts free, inactive, speculative and purgeable pages, and of the file cache on the active
+  list `[memguard] admit_clean_share` (half). macOS does not say how much of the cache is on that list: it is taken as spread over the
+  active and inactive lists alike, and never less than what must be there. `ROOM` says that part apart; the memory guard's floor does not
+  use it. A job that does not fit with
+  nothing of ours in its way ends with 77 after `[jobs] no_room_s` (60 s), unless it lacks at most `[sched] near_pct` (10) percent of its
+  need: then it waits to its `--wait-max`.
 - **Red runs.** A run that ended by itself with a code of its own is a lower limit of the need. A declared job counts as known
   (the line says `declared, N red runs measured`) when at least two such runs stand in the profile and no run of the kind went
   over the declared need by more than 10 %. A killed, timed out or guard-stopped run is no such proof, nor is one shorter than

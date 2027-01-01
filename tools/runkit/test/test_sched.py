@@ -334,7 +334,7 @@ def asked(M, vm, meminfo=None, mb=11002):
 
 def clean_file_pages(M):
     why = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 688954, 248245))
-    big = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 688954, 248245), mb=13000)
+    big = asked(M, vm_text(303070, 433092, 477570, 26537, 180123, 9047, 688954, 248245), mb=14500)
     return why == "" and big.startswith("memory:"), (why, big)
 
 
@@ -819,6 +819,21 @@ def no_room_for_it(box):
     return at_once and ended and (b.rec(a)["outcome"], b.rec(a)["exit"]) == ("no-room", 77), (at_once, b.rec(a)["outcome"], b.rec(a)["exit"])
 
 
+def a_small_lack_waits(box):
+    """A job that lacks less than a tenth of its need is not ended after no_room_s, as one is that lacks more: it waits to
+    its --wait-max, and starts when the memory comes back."""
+    b = box(MPK_RUNKIT_JOBS_NO_ROOM_S="1")
+    have = "memsize_mb=24576,wired_mb=3072,avail_mb=%d,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=8000,ncpu=15"
+    b.mem(have % 11700)                                      # 9000 MB with the margins is 10028; 9652 are to be had
+    a = b.start("--class", "cpu", "--kind", "big", "--need-mb", "9000", "--wait-max", "60", "--", "true")
+    far = b.start("--class", "cpu", "--kind", "bigger", "--need-mb", "12000", "--wait-max", "60", "--", "true")
+    gone = b.until(lambda: b.state(far) == "finished") and b.rec(far)["outcome"] == "no-room"      # begun after it, lacks more, and is ended: so no_room_s is over
+    waiting = gone and b.state(a) == "queued"
+    b.mem(have % 14000)
+    ran = b.until(lambda: b.state(a) == "finished")
+    return waiting and ran and b.rec(a)["outcome"] == "ok", (waiting, b.rec(a)["outcome"], b.rec(a).get("exit"))
+
+
 def gpu_void(box):
     """The GPU restarted while two jobs ran: the one that used it ends VOID (79), the build beside it is only told."""
     b = box(MPK_RUNKIT_GPULOG="1")
@@ -944,6 +959,7 @@ LIVE = {
               ],
     "room": [
               ("no room: ends with 77; never any room: refused when it is handed in", no_room_for_it, [(JB, "clock() - full_since >= no_room_s", "False")]),
+              ("a small lack of memory waits instead of ending", a_small_lack_waits, [(JB, " and not why.near else None", " else None")]),
               ("a restart of the GPU voids the jobs that used it", gpu_void, [(JB, '("measured", "timing", "gpu") or used_gpu(job)', '("measured", "timing")')]),
               ("a renamed kind and a half free machine are told", told, [(JB, "        if near:\n", "        if False:\n")])],
     "idle": [("GPU work and changing children are activity, sleeping is not", idle, [("lib/runkit_sched.py", "busy = other or wants_core", "busy = wants_core")]),

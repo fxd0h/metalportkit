@@ -30,12 +30,14 @@ import mpk_digest  # noqa: E402
 import runkit_app as A  # noqa: E402
 import runkit_clock as CK  # noqa: E402
 import runkit_config  # noqa: E402
+import runkit_crash as CR  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_disturb as DI  # noqa: E402
 import runkit_judges as J  # noqa: E402
 import runkit_left as L  # noqa: E402
 import runkit_machine  # noqa: E402
+import runkit_preflight as PF  # noqa: E402
 import runkit_screen  # noqa: E402
 import runkit_switchreg as R  # noqa: E402
 
@@ -201,6 +203,14 @@ class Orders:
         return True, "orders sent and answered are not the same: %s, exit %s: %s" % (
             m[-1].group(0) if m else "no count of them", "-" if self.p is None else self.p.returncode, (self.why or (last or ["it said nothing"])[-1])[:300])
 
+    def progress(self):
+        """(last line, orders answered as far as its numbered lines tell, orders in the file), while it still runs."""
+        with open(self.path, errors="replace") as f:
+            lines = [l for l in f.read().splitlines() if l.strip()]
+        with open(self.spec["file"], errors="replace") as f:
+            want = sum(1 for l in f if l.split("#")[0].strip())
+        return (lines[-1][:200] if lines else ""), sum(1 for l in lines if re.match(r"\d+\t", l)), want
+
     def stop(self):
         if self.p is not None and self.p.poll() is None:
             self.p.terminate()
@@ -211,12 +221,31 @@ class Orders:
                 self.p.wait()
 
 
+def orders_cut(reasons, orders):
+    """The run ended while its orders were still given. Cut by its own end (max_run_s, or the last block of the window) it says
+    so first, with how far they were: else the verdict line says only that a time ran out, or nothing of the orders."""
+    got, done, want = orders.progress()
+    how = "%d of %d orders answered" % (done, want) if done else "the sender's last line: %s" % (got or "nothing")
+    cap = next((i for i, x in enumerate(reasons) if x.startswith("max_run_s ")), None)
+    if cap is not None:
+        reasons[cap] = "cut by %s while orders were still being answered: %s" % (reasons[cap].replace(" reached", " s"), how)
+    elif not reasons:
+        reasons.append("cut by the window while orders were still being answered: %s; not all orders were given" % how)
+
+
 def _check_guards(a, path):
     """The verdict guards, checked at load: a typo must not turn a guard off."""
     o = a.get("orders")
     if o is not None:
-        if not isinstance(o, dict) or set(o) - {"argv", "file", "arms", "said"} or not o.get("argv") or not o.get("file") or not any("{file}" in x for x in o["argv"]):
-            raise EngineError('adapter %s: orders is {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS], "said": REGEX}' % path, 2)
+        if not isinstance(o, dict) or set(o) - {"argv", "file", "arms", "said", "waits", "order_s"} or not o.get("argv") or not o.get("file") or not any("{file}" in x for x in o["argv"]):
+            raise EngineError('adapter %s: orders is {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS], "said": REGEX, "waits": REGEX with one group, the seconds, "order_s": N}' % path, 2)
+        if o.get("order_s") is not None and (isinstance(o["order_s"], bool) or not isinstance(o["order_s"], (int, float)) or o["order_s"] <= 0):
+            raise EngineError("adapter %s: orders.order_s is the seconds one order may take, a number > 0" % path, 2)
+        try:
+            if o.get("waits") and re.compile(o["waits"]).groups != 1:
+                raise EngineError("adapter %s: orders.waits needs one group, the seconds" % path, 2)
+        except re.error as x:
+            raise EngineError("adapter %s: orders.waits: %s" % (path, x), 2)
         o["file"] = os.path.join(a["_dir"], os.path.expanduser(o["file"]))
         if not os.path.isfile(o["file"]):
             raise EngineError("adapter %s: no orders file %s" % (path, o["file"]), 2)
@@ -1049,12 +1078,13 @@ def disk_gate(a, out, app_dirs):
 
 # ---------------------------------------------------------------------------------------------- the engine
 class Engine:
-    def __init__(self, adapter, arms, out, binary=None, base_env=None, mode="auto", repeats=None, echo=True):
+    def __init__(self, adapter, arms, out, binary=None, base_env=None, mode="auto", repeats=None, echo=True, env_file=None):
         lost = sorted(set((adapter.get("orders") or {}).get("arms") or []) - {x["label"] for x in arms})
         if lost:
             raise EngineError("adapter: orders name arms that are not in the arms table (%s): nobody would get them" % ", ".join(lost), 2)
         self.a, self.arms, self.out = adapter, arms, os.path.abspath(out)
         self.binary, self.base_env = binary, dict(base_env or {})
+        self.env_file = env_file                  # where base_env came from: a name given twice is told with both places
         self.mode_req, self.repeats, self.echo = mode, repeats, echo
         self.first_same = {}
         self.registry = R.load(adapter["registry"]) if adapter.get("registry") else R.Registry([], 2)
@@ -1181,6 +1211,11 @@ class Engine:
                 if s is not None and s.status == "UNDOCUMENTED" and s.on(env):
                     f.append(("UNDOCUMENTED", n, "set, but the registry knows it only from the binary (no ledger row, no "
                                                  "effect counter): " + hint))
+            if self.a.get("registry"):          # the common list's names too, not only the arm's
+                for n in sorted(set(self.base_env) - set(arm["env"])):
+                    if n not in self.registry and n not in {x for _, x, _ in f}:
+                        f.append(("UNKNOWN", n, "set by %s, not in the switch registry: %s" % (self.env_file or "the common list", hint)))
+            f += [("TWICE", n, why) for n, why in PF.given_twice(self.env_file, arm)]
             for n, b in gaps:
                 f.append(("UNREGISTERED", n, "in the binary %s, not in the switch registry: %s" % (os.path.basename(b), hint)))
             for n in arm["env"]:
@@ -1225,6 +1260,15 @@ class Engine:
                                              "the arm would compile live"})
                 x["void"] = True
         notes = []
+        o = self.a.get("orders")
+        if o:
+            cands = [(x["label"], {}) for x in self.arms[1:]]
+            faults, said = PF.orders(o, self.window_s(mode, cands), self.a["max_run_s"])
+            notes += said
+            for x in arms:
+                if x["label"] in o.get("arms", [x["label"]]) or mode == "inrun":
+                    x["findings"] += [{"kind": "ORDERS", "switch": "-", "why": why} for why in faults]
+                    x["void"] = x["void"] or bool(faults)
         if self.a.get("preflight") and probe:
             for arm in self.preflight_targets(mode):
                 x = next(p for p in arms if p["label"] == arm["label"])
@@ -1239,7 +1283,15 @@ class Engine:
                     x["void"] = True
         return {"criteria": self.a.get("_criteria"), "mode": mode, "inrun_refused": why_not, "warnings": warnings, "notes": notes, "registry_hint": hint,
                 "registry_findings": any(fi["kind"] in REGISTRY_KINDS for x in arms for fi in x["findings"]), "differing": diff, "cache_affecting_differing": cache_diff,
-                "arms": arms, "context": ctx}
+                "arms": arms, "context": ctx, "row": self.row_disk(mode, arms)}
+
+    def row_disk(self, mode, arms):
+        """Will the data disk last the planned runs (adapter disk.min_free_gb, max_total_gb)?"""
+        live = sum(1 for x in arms if not x["void"])
+        n = (self.repeats or 1) if mode == "inrun" else (self.repeats or int(self.a["decision"]["min_n"])) * live
+        per = PF.wrote(runkit_config.home(), self.a.get("_path") or "")
+        lines, refused = PF.row(self.a["disk"], [self.out] + list(self.a["disk"].get("paths", [])), n, per, du(self.out))
+        return {"runs": n, "lines": lines, "refused": refused}
 
     # -------------------------------------------------------------- one launch
     def _launch(self, run_dir, arm, env):
@@ -1553,9 +1605,10 @@ class Engine:
         finally:
             if orders is not None:
                 orders.stop()
-                if not told and not res["reasons"]:
-                    res["reasons"].append("the run ended before all orders were given")
+                if not told:
+                    orders_cut(res["reasons"], orders)
             own = L.tree(p.pid, own)
+            ended_by_itself = p.poll() is not None or bool(exes and not A.running(exes, pf))        # before our own stop
             res["screen"] = screen.stop()
             if power:
                 res["power_applied"] = power.stop()
@@ -1609,6 +1662,7 @@ class Engine:
         why = CK.attach(res, a["metric"], tail, os.path.join(run_dir, "machine.tsv") if rec and not rec_why else None,
                         (lambda t: t_world + (t - world)) if t_world else None, exes + list((a.get("machine") or {}).get("own") or []))
         self._void(res, [why] if why else [])
+        self._crash_guard(res, {p.pid} | {x["pid"] for x in own}, exes + [os.path.basename(res["binary"] or "")], t_wall0, ended_by_itself)
         why, warning = runkit_screen.judged(res["screen"], a.get("screen"))
         self._void(res, [why] if why else [])
         if warning:
@@ -1655,10 +1709,20 @@ class Engine:
         if a.get("machine") is not None and res.get("world_t") is not None:
             self._power_guard(res)
         self._write_bundle(run_dir, res, tail, flips)
+        PF.record(runkit_config.home(), a.get("_path") or "", du(run_dir) + (du(res["app_run_dir"]) if os.path.isdir(res.get("app_run_dir") or "") else 0))
         self.log("RUN %d %s verdict=%s label=%s metric=%s %s" % (idx, arm["label"], res["verdict"], res.get("label"),
                                                                   (res.get("metric") or {}).get("value"),
                                                                   "; ".join(res["reasons"])))
         return res
+
+    def _crash_guard(self, res, pids, names, since, ended_by_itself):
+        """A run whose program crashed says so, with the system's own report, and ends the series."""
+        wait = float(os.environ.get("MPK_RUNKIT_CRASH_WAIT", 20)) if ended_by_itself and res["reasons"] else 0.0
+        got = CR.find(pids, [n for n in names if n], since, wait)
+        if got:
+            res["crash"] = got
+            res["verdict"] = "VOID"
+            res["reasons"].insert(0, CR.words(got))
 
     def _power_guard(self, res):
         """The power state goes on the run; a run of a machine that was held back does not count (adapter key held_back)."""
@@ -1910,7 +1974,13 @@ class Engine:
             self.log("HINT " + plan["registry_hint"])
         self.log("MODE %s differing=%s%s" % (plan["mode"], ",".join(plan["differing"]),
                                             (" (in-run refused: %s)" % "; ".join(plan["inrun_refused"])) if plan["mode"] == "abab" and plan["inrun_refused"] else ""))
+        for x in plan.get("notes", []):
+            self.log("NOTE " + x)
+        for x in plan["row"]["lines"]:
+            self.log("ROW " + x)
         runs = []
+        if plan["row"]["refused"]:
+            raise EngineError("nothing was started: the data disk will not last the row: " + plan["row"]["refused"], 78)
         if plan["arms"][0]["void"] or all(x["void"] for x in plan["arms"][1:]):
             self.log("STATIC VOID: nothing runs")
             return self.finish(plan, runs)
@@ -1969,6 +2039,8 @@ class Engine:
         if r.get("not_put_back"):
             return "after run %d of %d: it did not put back what it changed, the next run would start from another state: %s" % (
                 len(runs), planned, "; ".join(r["not_put_back"]))
+        if r.get("crash"):
+            return "after run %d of %d: %s" % (len(runs), planned, CR.words(r["crash"]))
         limit = int(self.a["stop_after_void"])
         if r["verdict"] == "PASS" or not limit:
             return None

@@ -819,6 +819,11 @@ def let_go(r):
 _curves = {}
 
 
+def booked_peak(prof):
+    """MB: the peak a kind is booked for (need_mb; a profile of before has only its highest)."""
+    return (prof or {}).get("need_mb") or (prof or {}).get("peak_mb") or 0
+
+
 def curves_of(kind):
     """The recorded curves of a kind; the file is read again when it changed."""
     p = sched.profile_path(kind, sched.machine())
@@ -1497,7 +1502,8 @@ def _execute(job, foreground, pfx, adm, stop):
             return finish(job, "refused", EX_REFUSED, str(why))
         if not why:
             break
-        full_since = (full_since or clock()) if getattr(why, "alone", False) else None
+        # a small lack goes away by itself (a cache, a program that ends): such a job waits to its --wait-max
+        full_since = (full_since or clock()) if getattr(why, "alone", False) and not why.near else None
         if full_since and no_room_s and clock() - full_since >= no_room_s:
             why = "for %d s other programs have left too little memory for it, with no job of ours in the way: %s" % (clock() - full_since, why)
             say(pfx, "job %s ends without a start: %s. Fix: close one of them, or say less with --need-mb" % (job["id"], why))
@@ -1911,7 +1917,7 @@ class Watch(object):
                 sched.record(self.job["kind"], self.mach, m.run_record(self.job["id"], False, False))
         wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in live_recs()))
         worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s,
-                               ((sched.profile(self.job["kind"], self.mach) or {}).get("peak_mb") or 0) * mem.MIB if wait_s else 0)
+                               booked_peak(sched.profile(self.job["kind"], self.mach)) * mem.MIB if wait_s else 0)
         wired = min(v.get("first_wired", v["wired"]), worst) if worst <= first else max(v["wired"], worst if v["uses_gpu"] else 0)
         new = dict(v, mem=worst, worst=worst, wired=wired)
         if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"]:
@@ -2713,14 +2719,19 @@ def unused_text(r, v, u):
     return "; gave back %sMB of the %sMB it was admitted with" % (mb(first - v["mem"]), mb(first)) if first - v["mem"] >= 256 * mem.MIB else ""
 
 
+def cache_text(w):
+    """The part of the memory room that is file cache in use, which admission counts (by admit_clean_share) and no guard does."""
+    return "; of mem, %sMB are file cache counted for admission only (admit_clean_share=%g)" % (mb(w.get("clean", 0)), mem.admit_share())
+
+
 def room_line():
     if not any(live_fit()):
         return ""
     st = sched.settings()
     _, running, w = decision_state(st, note_base=False)
     r = sched.room(w, running, st)
-    return "ROOM mem=%sMB wired=%sMB gpu=%sMB cores=%.1f after %d reservation(s); other programs: wired=%sMB, GPU limit %sMB" % (
-        mb(r["memory"]), mb(r["wired"]), mb(r["gpu"]), r["cores"], len(running), mb(w["wired"]), mb(w["gpu_limit"]))
+    return "ROOM mem=%sMB wired=%sMB gpu=%sMB cores=%.1f after %d reservation(s); other programs: wired=%sMB, GPU limit %sMB%s" % (
+        mb(r["memory"]), mb(r["wired"]), mb(r["gpu"]), r["cores"], len(running), mb(w["wired"]), mb(w["gpu_limit"]), cache_text(w))
 
 
 def show_profiles(as_json):
@@ -2734,8 +2745,8 @@ def show_profiles(as_json):
             print(json.dumps(p, sort_keys=True))
             continue
         q = lambda x, u="": "?" if x is None else "%s%s" % (x, u)
-        print("PROFILE %-30s n=%d peak=%s wired=%s (%s) cores=%s seconds=%s%s machine=%s" % (
-            p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
+        print("PROFILE %-30s n=%d peak=%s booked=%s wired=%s (%s) cores=%s seconds=%s%s machine=%s" % (
+            p["kind"], p["n"], q(p["peak_mb"], "MB"), q(p.get("need_mb"), "MB"), q(p["peak_wired_mb"], "MB"), p["wired_src"], q(p["cores"]),
             q(p["seconds"]), " gpu" if p["gpu"] else "", p["machine"]))
     return 0
 
