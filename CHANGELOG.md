@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `runkit-experiment` and `rehearse` follow the program, not only the launcher: a program that ended before it was asked to (a signal, or by itself) is the first
+  reason of its run, with signal and time, and the run is VOID. Before, a shell that lived on was read in its place.
+
 ## 0.5.0 (1 January 2027)
 
 Everything since 0.4.0 (25 Dec 2026), by what you get. First what may break or behaves differently, then what is new, then what was mended.

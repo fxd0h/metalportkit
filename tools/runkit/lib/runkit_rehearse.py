@@ -230,10 +230,13 @@ def live(eng, label=None, seconds=None, full=False):
                     "it will be prepared again before each of its runs (that takes time)" if a.get("prebake") else "give the adapter a prebake hook, or a cache that holds every arm")
     early = next((r for r in res["reasons"] if "exited" in r), None)
     tail_text = " | ".join(E.last_lines(os.path.join(run_dir, "launcher.out"), 6))
-    if early:
+    if res.get("program_end"):
+        add("launch", MISSING, E.PG.words(res["program_end"]) + "; the last lines: " + (tail_text or "none"), "start it by hand: bash %s" % os.path.join(run_dir, "reproduce.sh"))
+        steps.insert(0, steps.pop())
+    elif early:
         add("launch", MISSING, early + "; its last lines: " + (tail_text or "none"), "start it by hand: bash %s" % os.path.join(run_dir, "reproduce.sh"))
     else:
-        add("launch", OK, "it was still running when it was stopped")
+        add("launch", OK, "%s was still running when it was stopped" % (res.get("followed") or "the launcher (no process of its own was found to hold the log)"))
     if "{app_run_dir}" in a["log"]:
         if ctx.get("app_run_dir"):
             add("run folder", OK, ctx["app_run_dir"])

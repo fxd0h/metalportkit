@@ -31,6 +31,7 @@ import runkit_app as A  # noqa: E402
 import runkit_clock as CK  # noqa: E402
 import runkit_config  # noqa: E402
 import runkit_crash as CR  # noqa: E402
+import runkit_program as PG  # noqa: E402
 import runkit_criteria as C  # noqa: E402
 import runkit_decide as D  # noqa: E402
 import runkit_disturb as DI  # noqa: E402
@@ -1488,6 +1489,7 @@ class Engine:
         p, ctx = self._launch(run_dir, arm, env)
         self.log("RUN %d %s launched pid %d (%s)" % (idx, arm["label"], p.pid, run_dir))
         tail, world, t_wall0 = None, None, time.time()
+        follow, gone = PG.Follow(p, exes, pf, t_wall0), None
         rec, rec_why, t_world = None, "", None
         if a.get("machine") is not None:
             # turns of some seconds need rows of one second, or a side holds few rows that lie whole inside it
@@ -1520,6 +1522,11 @@ class Engine:
                 if tail is not None:
                     tail.poll(now)
                 exited = p.poll() is not None
+                follow.find(tail.path if tail is not None and tail.lines else None)
+                gone = follow.end()
+                if gone and follow.found:       # the launcher may live on for long: the run is over
+                    self.log("ENDED run %d: %s" % (idx, PG.words(gone)))
+                    break
                 broken = broken_now(a.get("require"), tail, world, a, seen) if tail is not None else []
                 if broken:          # nothing that comes after can mend it: the rest of the run would be time thrown away
                     res["reasons"] += ["condition not met: " + x for x in broken]
@@ -1608,7 +1615,10 @@ class Engine:
                 if not told:
                     orders_cut(res["reasons"], orders)
             own = L.tree(p.pid, own)
-            ended_by_itself = p.poll() is not None or bool(exes and not A.running(exes, pf))        # before our own stop
+            gone = follow.end()                                                                     # before our own stop
+            res["followed"] = follow.who()
+            follow.close()
+            ended_by_itself = bool(gone) or p.poll() is not None or bool(exes and not A.running(exes, pf))
             res["screen"] = screen.stop()
             if power:
                 res["power_applied"] = power.stop()
@@ -1663,6 +1673,10 @@ class Engine:
                         (lambda t: t_world + (t - world)) if t_world else None, exes + list((a.get("machine") or {}).get("own") or []))
         self._void(res, [why] if why else [])
         self._crash_guard(res, {p.pid} | {x["pid"] for x in own}, exes + [os.path.basename(res["binary"] or "")], t_wall0, ended_by_itself)
+        if gone:                    # the first thing the verdict says: what follows from it is not a finding of its own
+            res["program_end"] = gone
+            res["verdict"] = "VOID"
+            res["reasons"].insert(0, PG.words(gone))
         why, warning = runkit_screen.judged(res["screen"], a.get("screen"))
         self._void(res, [why] if why else [])
         if warning:

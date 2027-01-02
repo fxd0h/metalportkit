@@ -1296,6 +1296,50 @@ time.sleep(60)
                 os.environ["MPK_RUNKIT_CRASH_DIR"] = was
 
 
+class ProgramBehindAShell(unittest.TestCase):
+    """The launcher is a shell that lives on: a program that died 25 s before its stop was told as "still running when stopped, exit code 143"."""
+
+    def run_it(self, name, env, how="run", **over):
+        d = os.path.join(TEST, "behind-" + name)
+        script = '"%s" "%s" run > app.log 2>&1 & echo $! > "%s/app.pid"; wait; sleep 120' % (sys.executable, FAKE, d)
+        adapter(d, launch=["sh", "-c", script], log="{run_dir}/app.log", window={"start_s": 0.1, "end_s": 4.0}, decision={"min_n": 1}, **over)
+        arms(d, [("base", "-"), ("cand", "APP_SLOW=1")])
+        if how == "run":
+            r, v = experiment(d, extra=["--repeats", "1"], env=env)
+            self.assertTrue(v, r.stdout + r.stderr)
+            with open(os.path.join(d, "out", "runs", "00-base", "run.json")) as f:
+                self.bundle = json.load(f)
+            return r, v
+        r = subprocess.run([sys.executable, BIN, "rehearse", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"), "--out", os.path.join(d, "out"),
+                            "--binary", FAKE], capture_output=True, text=True, env=dict(os.environ, **env), timeout=200)
+        return r, None
+
+    def test_a_program_that_lives_until_it_is_asked(self):
+        r, v = self.run_it("good", {})
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+        self.assertIsNone(self.bundle.get("program_end"))
+
+    def test_a_program_that_dies_by_a_signal_under_a_living_shell(self):
+        r, v = self.run_it("bad", {"FAKE_DIE_S": "1.5"})
+        run = v["runs"][0]
+        self.assertEqual(run["verdict"], "VOID", r.stdout + r.stderr)
+        how = "by SIGSEGV" if sys.platform == "darwin" else "how is not known here"
+        self.assertRegex(run["reasons"][0], r"^the program ended before it was asked to: .*, %s, [0-9.]+ s after the launch \(at [0-9:]+\)$" % how, r.stdout)
+        self.assertLess(self.bundle["wall_s"], 30, "the run ends with its program, not with its shell")
+
+    def test_the_adapter_names_the_program(self):
+        r, v = self.run_it("named", {"FAKE_DIE_S": "1.5"}, app={"pid_files": ["{adapter_dir}/app.pid"]})
+        self.assertRegex(v["runs"][0]["reasons"][0], r"^the program ended before it was asked to: ", r.stdout + r.stderr)
+        self.assertIn("the adapter's app", self.bundle["followed"])
+
+    def test_a_rehearsal_says_it_first_and_is_not_ok(self):
+        r, _ = self.run_it("rehearse", {"FAKE_DIE_S": "1.5"}, how="rehearse")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        first = next(l for l in r.stdout.splitlines() if "launch" in l and "MISSING" in l)
+        self.assertIn("the program ended before it was asked to", first, r.stdout)
+        self.assertNotIn("still running when it was stopped", r.stdout)
+
+
 class OrdersAnswered(unittest.TestCase):
     """A run that is given a list of orders: one that was not answered makes the run nothing, and it ends there."""
 
