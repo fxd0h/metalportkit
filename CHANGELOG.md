@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runkit`: a job that needs many cores is no longer passed by later, narrower ones: the cores that come free are held for it, at once against
+  jobs of lower priority and after `[sched] cores_wait_s` (120 s) against the others. Jobs that surely end before it can start still pass.
 - `runkit cancel --from FOLDER | --name NAME`: your own job, started without an owner's name, can be withdrawn from any folder. A job that carries
   another owner's name stays protected.
 - `runkit-experiment`: adapter `orders.check`, a command that reads the list of orders before any launch; a list it refuses starts nothing, and its words are

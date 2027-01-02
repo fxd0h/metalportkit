@@ -483,6 +483,10 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
   timing job, however exclusive its old lock was.
 - **Order.** Arrival, within a priority. A job may pass an older one that waits for memory for 120 s (`pass_s`); after that only if it does not
   delay it.
+- **Cores for a wide job.** A job that lacks cores and nothing else gets the ones that come free: no job of lower priority may take them,
+  and after 120 s (`[sched] cores_wait_s`) none of the same priority either. Passing are only jobs that surely end before it can start (by their
+  known duration) and jobs on cores it will not need. While the end of a job it waits for is not known, none passes, and free cores
+  stay idle until that job ends. Nothing is held for a job that waits for memory, a timing job, or a program it yields to.
 - **The quiet window of a timing job.** Jobs that came before it run first. Of those that came after, only one whose expected time
   ends before the *promise* may start: the moment the last job it waits for is expected to end. Jobs that pass do not move the promise, so
   a steady stream of tests cannot starve it. An unknown duration never passes. If the job it waits for has no known duration, passing
@@ -499,7 +503,7 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 
 They also hold the heavy lock (`timing` exclusively, the others shared), so they and the slot classes below respect each other; slot jobs
 have no reservation and count as used memory. `[jobs] default_class = "heavy"` gives back the exclusive default. Settings: `[sched]`
-(`margin_pct` 10, `margin_mb` 128, `unknown_mb`, `large_pct` 12.5, `cpu_over_pct` 15, `pass_s` 120, `poll` 1, `history` 10); the
+(`margin_pct` 10, `margin_mb` 128, `unknown_mb`, `large_pct` 12.5, `cpu_over_pct` 15, `pass_s` 120, `cores_wait_s` 120, `poll` 1, `history` 10); the
 algorithm is in the header of `lib/runkit_sched.py`.
 
 ## Jobs: start, wait, status

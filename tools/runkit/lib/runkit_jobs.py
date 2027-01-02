@@ -543,6 +543,8 @@ class Admission(object):
         j = self.job
         why = self.measured_run()
         if why:
+            if j["asking"]:
+                j.set(asking=False)     # out of the plan: no cores are held for a job that a measured run holds back
             return why
         if not j["asking"]:
             j.set(asking=True)

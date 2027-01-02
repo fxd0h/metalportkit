@@ -28,11 +28,15 @@ Order: priority, then arrival. A job may pass an older one that cannot start yet
   - a timing job (runs alone, waits until the others end): only a job whose expected time ends before the PROMISE, the
     moment the last job the timing job waits for is expected to end. Jobs that passed do not move the promise. While a job
     of unknown duration runs, the promise is pass_s after the timing job was queued. An unknown duration never passes.
+Cores that come free are HELD for a job that lacks cores and nothing else, against every job of lower priority at once and
+against the others after cores_wait_s: one of them starts only when it surely ends before the held job could start, or takes
+cores that job will not need then. While the end of a job it waits for is not known, none passes. Nothing is held for a job
+that waits for memory, for a timing job, or for something outside this plan (a program it yields to, a measured run).
 Jobs older than a timing job go before it, so a stream of timing jobs cannot starve the others either.
 
 Settings: env MPK_RUNKIT_SCHED_<KEY> or [sched]: give_back_s 180, give_back_guess_s 45, unused_s 60 (memory not used for so long is given back; 0 = never), margin_pct 10, margin_mb 128, unknown_mb (0 = 25 % of RAM, at most 8192),
 large_pct 12.5 (a job above this share of RAM is large: it does not run beside a first run), cpu_over_pct 15,
-pass_s 120, poll 1.0, history 10,
+pass_s 120, cores_wait_s 120 (a job that waits for cores alone holds the ones that come free after this long), poll 1.0, history 10,
 red_min_s 60 (a red run shorter than this is no proof of what a kind needs), hold 1 (0: no job is ever held still, so all known peaks
 must fit side by side), hold_step_mb 1024 (what one job may grow between two looks), hold_idle_s 30, slow_pct 70 (a job may be this much slower
 than its recorded runs), core_share_pct 50 (no job books more of the cores than this), small_pct 6.25 and starve_s 600 (a job below this share of
@@ -52,6 +56,7 @@ def settings():
     g = lambda k, d: float(cfg.get("sched", k, d))
     return dict(margin_pct=g("margin_pct", 10), margin_mb=g("margin_mb", 128), unknown_mb=g("unknown_mb", 0),
                 large_pct=g("large_pct", 12.5), cpu_over_pct=g("cpu_over_pct", 15), pass_s=g("pass_s", 120),
+                cores_wait_s=g("cores_wait_s", 120),
                 poll=g("poll", 1.0), history=int(g("history", 10)),
                 red_min_s=g("red_min_s", 60), hold=g("hold", 1), hold_step_mb=g("hold_step_mb", 1024), hold_idle_s=g("hold_idle_s", 30),
                 slow=g("slow_pct", 70) / 100.0, core_share=g("core_share_pct", 50) / 100.0, small_pct=g("small_pct", 6.25),
@@ -629,8 +634,12 @@ def passed_by(r, q):
     return r["started"] > q["queued_at"] and order(r) > order(q)
 
 
+def prio(j):
+    return j.get("prio") or 0
+
+
 def order(j):
-    return (-(j.get("prio") or 0), j["queued_at"], j["id"])
+    return (-prio(j), j["queued_at"], j["id"])
 
 
 class Why(str):
@@ -691,11 +700,26 @@ def too_big(q, memsize, gpu_limit, st):
                    declared, "" if q["basis"].startswith("declared") else " with --force-need"))
 
 
+def held_for(o, q, busy, w, st, now):
+    """-> None when job q may start beside `busy` although the cores that come free are held for job o, else when o is
+    expected to start, as (time or None,)."""
+    if not (prio(o) > prio(q) or now - o["queued_at"] >= st["cores_wait_s"]):
+        return None
+    ids, t = frees_at(o, busy, w, st)
+    if t is not None:                   # not known: nobody can say what q would delay
+        if q.get("expect_s") is not None and now + q["expect_s"] <= t:
+            return None                 # it has ended by then
+        if not fits_beside(o, [r for r in busy if r["id"] not in ids] + [q], w, st):
+            return None                 # it takes cores that o will not need
+    return (t,)
+
+
 def plan(waiting, running, w, st, now):
     """-> {id: '' (starts now) or the reason it waits}. Every waiting job calls this with the same data and acts only on
     its own line. Jobs: id kind cls prio queued_at mem wired cores uses_gpu basis expect_s; running ones also started, real."""
     out, busy = {}, list(running)
     drain, older = None, []            # drain: the timing job that waits; older: aged jobs that must not be delayed
+    wide = []                          # jobs that wait for cores alone
     for q in sorted(waiting, key=order):
         q = shrink_guess(q, w, st)
         alone = fits_beside(q, [], w, st)
@@ -748,6 +772,14 @@ def plan(waiting, running, w, st, now):
                     why = Why("%s waits since %s and this job would delay it" % (who(o), at(o["queued_at"])), [o["id"]],
                               frees_at(o, busy, w, st)[1], UNKNOWN if q.get("expect_s") is None else "")
                     break
+            for o in wide if not why else []:
+                h = held_for(o, q, busy, w, st, now)
+                if h:
+                    why = Why("%s waits for %g cores since %s and the ones that come free are held for it" % (
+                        who(o), o["cores"], at(o["queued_at"])), [o["id"]], h[0], UNKNOWN if q.get("expect_s") is None else "")
+                    break
+            if why.startswith("cores:") and not drain:       # behind a timing job it cannot start anyway
+                wide.append(q)
         out[q["id"]] = why
         if not why:
             busy.append(dict(q, started=now, real=0, age=0))
