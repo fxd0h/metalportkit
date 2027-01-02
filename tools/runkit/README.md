@@ -489,7 +489,10 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 - **Other programs** count as used memory and are never touched. Their use and `iogpu.wired_limit_mb` are read at every decision.
 - **Safety net.** Every admitted job runs under the wired guard (exit 76). Under pressure one job stops at a time, the one furthest above
   its reservation first, else the last one started. A job above its reservation raises it, updates its profile and says so.
-- **Give back.** A declared or guessed reservation far above the use is given back after 180 s (`[sched] give_back_s`), see [guards](docs/guards.md).
+- **Give back.** A declared or guessed reservation far above the use is given back after 180 s (`[sched] give_back_s`), see [guards](docs/guards.md). Whatever it was booked by, what a job has not used for a minute
+  (`[sched] unused_s`, 0 = never) is given back too, one step (`hold_step_mb`) left above the use. It is a loan: a job that grows past it books its old
+  figure again, stands still before those who got the room, and is the first the guard stops. A job that may not stand still (`timing`, `measured`,
+  `--no-hold`, an experiment) gives nothing back.
 - **A dead job** frees its share: when its supervisor dies, the share stays only while the job's own process still runs.
 
 They also hold the heavy lock (`timing` exclusively, the others shared), so they and the slot classes below respect each other; slot jobs

@@ -15,6 +15,10 @@ order exists in which all jobs can end one after the other, each at its worst, w
           what was known of it
 The memory guard (runkit_mem.Danger) stays behind all this.
 
+What a job did not use for a while ([sched] unused_s) is given back, whatever the curves say of later: a build that held 17 GB and then runs a test of
+some MB keeps nobody out. It is a loan: when the job grows past what it gave back to, it books its old figure again at once (`regrown`), ranks behind
+everybody who got the room meanwhile, and stands still when there is none. A job that may not stand still gives nothing back.
+
 A curve is the footprint of one run: {"step": seconds, "mb": [highest in each step]}, at most POINTS steps."""
 
 MIB = 1 << 20
@@ -79,9 +83,24 @@ def worst_now(v, cs, use, peak, age, flat_s, st, wait_s=0, known=0):
     return small if first - small >= max(256 * MIB, first // 10) else first
 
 
+def unused(claim, recent, back, st):
+    """claim: what the job books now; recent: the most it held in the last unused_s; back: what it had given back to, or None. -> the smaller
+    figure to book, or None. One step of growth stays booked above the use: less would call every small rise a return."""
+    small = max(margin(recent, st), recent + int(st["hold_step_mb"]) * MIB)
+    if back:
+        small = min(small, back)
+    return small if claim - small >= max(256 * MIB, claim // 10) else None
+
+
+def claim_again(first, peak, st):
+    """What a job books that grew past what it had given back to."""
+    return max(first, margin(peak, st)) if peak > first else first
+
+
 # ------------------------------------------------------------------ who goes on
 # jobs: dict(id, started, real, worst: bytes; may_hold: may it stand still; quiet_s: for how long it has done no work;
-#            may_again: ended, it may start once more; may_end: may it be ended to make room, else as may_hold)
+#            may_again: ended, it may start once more; may_end: may it be ended to make room, else as may_hold;
+#            regrown: it gave memory back and wants it again: it stands still, and is ended, before those who got it)
 def worst(j):
     return j["worst"] if "worst" in j else j["mem"]
 
@@ -154,10 +173,14 @@ def may_start(q, jobs, free, st):
     return all(sum(x) <= room for x in zip(*[forecast(j, times, st) for j in every]))
 
 
+def claim_order(j):
+    return (bool(j.get("regrown")),) + age_order(j)
+
+
 def to_end(order):
     """Whom to end when nothing else helps, or None: one that may run again before one that may not, then the youngest. Never the only one."""
     can = [j for j in order if j.get("may_end", j.get("may_hold", True))]
-    return max(can, key=lambda j: (bool(j.get("may_again")),) + age_order(j))["id"] if len(order) > 1 and can else None
+    return max(can, key=lambda j: (bool(j.get("regrown")), bool(j.get("may_again"))) + age_order(j))["id"] if len(order) > 1 and can else None
 
 
 def decide(jobs, free, st):
@@ -170,7 +193,7 @@ def decide(jobs, free, st):
     if not order:
         return [], None
     # one that may not stand still takes its room first, then by age
-    rank = sorted(order, key=lambda j: (bool(j.get("may_hold", True)),) + age_order(j))
+    rank = sorted(order, key=lambda j: (bool(j.get("may_hold", True)),) + claim_order(j))
     must = [j["id"] for j in rank if not j.get("may_hold", True)]
     go = None
     for n in range(len(rank), max(len(must), 1) - 1, -1):
@@ -179,13 +202,13 @@ def decide(jobs, free, st):
             go = ids
             break
     if go is None and not must:
-        for j in order:                                 # not the oldest: whoever can still end
+        for j in sorted(order, key=claim_order):        # not the oldest: whoever can still end
             if more(j) <= free and free >= step:        # its worst can be wrong: never without room for a step
                 go = [j["id"]]
                 break
     if go is None:
         if free >= step * (len(must) + 1) and safe(order, free):
-            go = must or [order[0]["id"]]
+            go = must or [min(order, key=claim_order)["id"]]
         else:
             return [j["id"] for j in order if j.get("may_hold", True)], to_end(order)
     out = [j for j in order if j["id"] not in go]

@@ -15,6 +15,7 @@ runkit.yield	A job stands still while a program of the person at this machine ru
 runkit.lost	A job whose supervisor died is never silent	live	tools/runkit/test/selftest.sh::running job whose supervisor died is LOST and its orphan is named	
 runkit.cases	A test step that ran nothing is red	live	tools/runkit/test/test_cancel.py::test_zero_cases_is_red	
 runkit.after	A step does not start when the one before it failed	live	tools/runkit/test/test_cancel.py::test_after_ok_refuses_when_the_step_before_failed	
+runkit.unused	Memory lent because its job did not use it is not taken back where there is no room, and the room is never lent while it is used	live	tools/runkit/test/test_guards.py::test_what_is_not_used_is_lent_and_taken_back_only_when_there_is_room + tools/runkit/test/test_guards.py::test_one_that_may_not_stand_still_lends_nothing	made-up memory figures, real processes and SIGSTOP; seen at the next sample (1 s): a job that grows by many GB within it is left to the memory guard
 runkit.outside	A program of somebody else sees no repository and no name of ours	live	tools/runkit/test/test_reading.py::test_a_program_of_somebody_else_sees_nothing_of_ours	
 runkit.health	A run whose log shows a red line is ended or red	live	tools/runkit/test/test_guards.py::test_red_while_it_runs + tools/runkit/test/test_guards.py::test_missing_line	
 runkit-heavy	Two heavy jobs never run at once, and none beside a measured run	live	tools/runkit/test/selftest.sh::heavy waits behind a busy measured run, gives up with 75 + tools/runkit/test/selftest.sh::heavy timeout exit code	

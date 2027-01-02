@@ -782,11 +782,16 @@ def as_running(r, table):
         let_go(r)
     fk = mem._fake().get("use_" + re.sub(r"\W", "_", r["kind"]))
     real = sum(u["mem"] for u in (sched.usage(p) for p in tr) if u) if fk is None else fk * mem.MIB
-    return dict(v, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
+    # taken back: seen here from its use, before its own supervisor has written it
+    regrown = bool(v.get("regrown") or v.get("back") and real > v["back"])
+    if regrown:
+        claim = book.claim_again(v.get("first", v["mem"]), real, sched.settings())
+        v = dict(v, mem=claim, worst=claim, wired=v.get("first_wired", v["wired"]))
+    return dict(v, regrown=regrown, id=r["id"], kind=r["kind"], cls=r["class"], prio=r.get("priority") or 0, queued_at=r["queued_at"],
                 started=r.get("started_at") or r["admitted_at"], real=real, tree=tr,
                 worst=v.get("worst", v["mem"]), held=led and bool(r.get("held_mem")), may_hold=led and may_hold(r), may_end=led and may_end(r),
                 may_again=bool(r.get("may_again")) and not r.get("again"), quiet_s=max(0.0, t - u.get("busy_at", t)),
-                over=bool(r.get("over")), age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=curves_of(r["kind"]))
+                over=bool(r.get("over")), age=max(0.0, t - (r.get("started_at") or t) - (r.get("still_s") or 0)), curves=[] if regrown else curves_of(r["kind"]))
 
 
 def too_big(job):
@@ -1842,6 +1847,7 @@ class Watch(object):
         self.want_end, self.looked_at = 0, {}
         self.mach = sched.machine()
         self.flat, self.flat_at, self.settings = 0, time.time(), sched.settings()
+        self.recent, self.recent_from = [], None        # (time, bytes) of the last unused_s, and since when they are whole
         self.count, self.next_count, self.health = health.Counter(pid), 0.0, None
         h = job["health"]
         if h:
@@ -1918,15 +1924,48 @@ class Watch(object):
         wait_s = give_back_after(v, lambda: any(r.get("state") == "queued" for r in live_recs()))
         worst = book.worst_now(v, curves_of(self.job["kind"]), m.now_mem, m.peak, m.age(t), t - self.flat_at, st, wait_s,
                                booked_peak(sched.profile(self.job["kind"], self.mach)) * mem.MIB if wait_s else 0)
+        worst, back, regrown, recent = self.unused(v, worst, t)
         wired = min(v.get("first_wired", v["wired"]), worst) if worst <= first else max(v["wired"], worst if v["uses_gpu"] else 0)
-        new = dict(v, mem=worst, worst=worst, wired=wired)
-        if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"]:
+        new = dict(v, mem=worst, worst=worst, wired=wired, back=back, regrown=regrown)
+        if abs(worst - v["mem"]) >= 32 * mem.MIB or worst > v["mem"] or (back, regrown) != (v.get("back"), bool(v.get("regrown"))):
             self.job.set(reserve=new)
         if first - worst >= max(256 * mem.MIB, first // 10) and not self.job["gave_back"]:
             self.job.set(gave_back={"from": first, "wired": v.get("first_wired", v["wired"]), "to": worst, "at": now()})
-            say(self.pfx, "job %s reserved %d MB and used at most %d MB: %d MB given back" % (
-                self.job["id"], first // mem.MIB, m.peak // mem.MIB, (first - worst) // mem.MIB))
+            say(self.pfx, "job %s reserved %d MB and used at most %d MB%s: %d MB given back" % (
+                self.job["id"], first // mem.MIB, (recent or m.peak) // mem.MIB, " in the last %g s" % self.unused_s() if recent else "",
+                (first - worst) // mem.MIB))
         self.stand(snap, t)
+
+    @staticmethod
+    def unused_s():
+        return float(conf("sched", "unused_s", 60.0))
+
+    def unused(self, v, worst, t):
+        """[sched] unused_s: what was not used for so long is given back, and booked again when the job grows into it (runkit_book).
+        -> (worst, back, regrown, the recent use when it was given back now, else None)"""
+        m, st, span = self.meter, self.settings, self.unused_s()
+        first, back, regrown, gave = v["first"], v.get("back"), bool(v.get("regrown")), None
+        if back and not regrown and m.now_mem > back:
+            regrown, self.recent, self.recent_from = True, [], None
+            say(self.pfx, "job %s grows past the %d MB it had given back to: it books %d MB again, and stands still when there is no room" % (
+                self.job["id"], back // mem.MIB, book.claim_again(first, m.peak, st) // mem.MIB))
+        if regrown:
+            worst = book.claim_again(first, m.peak, st)
+        elif back:
+            worst = back
+        # who cannot be held later cannot lend now; a job that stands still does not use because it may not
+        if span <= 0 or not st["hold"] or not may_hold(self.job.d) or self.job["held_mem"]:
+            self.recent, self.recent_from = [], None
+            return worst, back, regrown, None
+        if self.recent_from is None:
+            self.recent_from = t
+        self.recent = [x for x in self.recent if x[0] >= t - span] + [(t, m.now_mem)]
+        if t - self.recent_from >= span:
+            use = max(x[1] for x in self.recent)
+            small = book.unused(worst, use, None if regrown else back, st)
+            if small:
+                worst, back, regrown, gave = small, small, False, use
+        return worst, back, regrown, gave
 
     def stand(self, snap, t):
         """Sets self.hold (why this job stands still, "" = it goes on) and self.end_me (why it ends to make room)."""
