@@ -389,7 +389,110 @@ def refused_at_once(M):
     return big is not None and big.never and "--need-mb" in big.fix and ok_ is None and guess is None, (big, ok_, guess)
 
 
+def job(name, cores, secs, at=0.0, prio=0, **k):
+    return J(name, 300, secs, cls="cpu", cores=cores, at=at, prio=prio, **k)
+
+
+def box(M, jobs):
+    return Sim(M, jobs, ram=128 * GB, cpus=18, base_used=20 * GB)
+
+
+def stream(cores=3, secs=100, n=120, every=5, start=2):
+    return [job("narrow%03d" % i, cores, secs, at=start + i * every) for i in range(n)]
+
+
+def full(secs=(100, 100, 100, 110, 110, 130)):
+    return [job("run%d_" % i, 3, s) for i, s in enumerate(secs)]
+
+
+def done(s, t=20000):
+    s.run(t, stop=lambda: all(j.ended is not None for j in s.jobs))
+    return all(j.ended is not None for j in s.jobs)
+
+
+def wide_priority(M):
+    """18 cores full of 3-core jobs, a job of higher priority needs 9, narrow ones of lower priority keep coming."""
+    big = job("wide1", 9, 100, at=1, prio=5)
+    s = box(M, full((40, 60, 80, 100, 120, 140)) + [big] + stream())
+    end = done(s)
+    # three of the six must end for it: the third ends at 80
+    return end and big.started <= 81, (big.started, big.why)
+
+
+def wide_age(M):
+    """The same at equal priority: after cores_wait_s the cores that come free are held for it."""
+    big = job("wide1", 9, 100, at=1)
+    s = box(M, full((400, 40, 50, 60, 70, 80)) + [big] + stream(secs=60, n=200))
+    return done(s) and big.started is not None and big.started <= 1 + 120 + 60 + 2, (big.started, big.why)
+
+
+def uneven(**k):
+    """3 + 9 cores run: 8.7 are free, and after the first has ended a 9-core job leaves 2.7."""
+    return [job("long1", 3, 200, **k), job("long2", 9, 900, **k)]
+
+
+def wide_backfill(M):
+    """One that ends before the held job can start passes, one on cores it will not need passes, the others wait."""
+    big = job("wide1", 9, 100, at=1, prio=5)
+    short = job("short1", 5, 30, at=2)
+    spare = job("spare1", 2, 900, at=40)
+    long = job("slow1", 5, 900, at=41)
+    s = box(M, uneven() + [big, short, spare, long]).run(5)
+    first = s.names()
+    s.run(45)
+    n = s.names()
+    return (first == ["long1", "long2", "short1"] and n == ["long1", "long2", "spare1"] and done(s) and big.started <= 201,
+            (first, n, big.started, long.why))
+
+
+def wide_spare(M):
+    """It waits for one 12-core job: the cores it leaves beside itself are used meanwhile."""
+    big = job("wide1", 9, 100, at=1, prio=5)
+    a, b = job("spare1", 3, 900, at=2), job("spare2", 6, 900, at=3)
+    c = job("more1", 3, 900, at=4)
+    s = box(M, [job("holder1", 9, 200), job("holder2", 3, 200), big, a, b, c]).run(10)
+    return s.names() == ["holder1", "holder2", "more1", "spare1"] and done(s) and big.started <= 201, (s.names(), b.why)
+
+
+def wide_unknown(M):
+    """The end of a job it waits for is not known: none passes, and it starts when that one has ended."""
+    big = job("wide1", 9, 100, at=1, prio=5)
+    short = job("short1", 5, 30, at=2)
+    run = uneven(known=False, need=300)
+    s = box(M, run + [big, short]).run(10)
+    n = s.names()
+    return n == ["long1", "long2"] and done(s) and big.started <= 201, (n, short.why)
+
+
+def wide_memory(M):
+    """It waits for memory, not for cores: nothing is held, the narrow ones run."""
+    big = J("wide1", 60 * GB, 100, cls="cpu", cores=9, at=1, prio=5)
+    small = job("small1", 3, 900, at=2)
+    s = box(M, [J("hog1", 60 * GB, 200, cls="cpu", cores=3), big, small]).run(10)
+    return s.names() == ["hog1", "small1"] and "memory" in big.why, (s.names(), big.why)
+
+
+def two_wide(M):
+    """Two wide jobs and a stream: both start as soon as the running ones leave room, and the stream goes on after."""
+    a, b = job("wide1", 9, 100, at=1, prio=5), job("wide2", 9, 100, at=1.5, prio=5)
+    s = box(M, full() + [a, b] + stream(n=40))
+    return done(s) and a.started <= 101 and b.started <= 131, (a.started, b.started, b.why)
+
+
+NO_HOLD = ("            for o in wide if not why else []:", "            for o in []:")
 PLAN = [
+    ("a wide job of higher priority starts when the running ones have ended", wide_priority, [NO_HOLD]),
+    ("a wide job that waited long holds the cores that come free", wide_age,
+     [('now - o["queued_at"] >= st["cores_wait_s"]', 'False')]),
+    ("beside a held wide job pass only those that cannot delay it", wide_backfill,
+     [('q.get("expect_s") is not None and now + q["expect_s"] <= t', 'False')]),
+    ("cores a wide job will not need are used while it waits", wide_spare,
+     [('if not fits_beside(o, [r for r in busy if r["id"] not in ids] + [q], w, st):', 'if False:')]),
+    ("while the end of a job is not known none passes the wide one", wide_unknown,
+     [("    return (t,)\n", "    return (t,) if t is not None else None\n")]),
+    ("no cores are held for a job that waits for memory", wide_memory,
+     [('if why.startswith("cores:") and not drain', 'if why and not drain'), ("    ids, t = frees_at(o, busy, w, st)\n", "    ids, t = [], None\n")]),
+    ("two wide jobs both start, and nothing is left waiting", two_wide, [NO_HOLD]),
     ("small jobs pass a large one that waits", many_small, [("if small(q, w, st) and", "if False and")]),
     ("small jobs pass a large one for a time, not for ever", starve_limit, [('now - o["queued_at"] < st["starve_s"]', "True")]),
     ("cores are booked by their mean, and never more than a share", mean_cores, [('p.get("cores_mean") or ', ""), ('cores_n * st["core_share"]', "cores_n")]),
@@ -807,6 +910,64 @@ def passes(box):
     return out == [("running", "queued", "running"), ("running", "queued", "queued")], out
 
 
+def wide_cores(prio, **env):
+    """7 + 6 of 15 cores run (17.25 may be booked). A job of 7 waits; one of 3 that comes later would fit now."""
+    def f(box):
+        b = box(**env)
+        job = lambda k, n, *a: b.start("--class", "cpu", "--kind", k, "--need-mb", "300", "--cores", str(n), *(list(a) + ["--"] + b.held(k)))
+        a, c = job("one", 7), job("two", 6)
+        b.until(lambda: b.state(a) == b.state(c) == "running")
+        w = job("wide", 7, "--priority", str(prio))
+        d = job("narrow", 3)
+        b.looked(w, d)
+        before = (b.state(w), b.state(d))
+        b.release("one")
+        got = b.until(lambda: b.state(w) == "running")
+        return before == ("queued", "queued") and got, (before, got)
+    return f
+
+
+def wide_away(box):
+    """The wide job yields to a program that a person has opened: it holds no cores meanwhile."""
+    b = box()
+    name = "app%d" % os.getpid()
+    app = os.path.join(b.dir, name)
+    os.symlink("/bin/sleep", app)
+    job = lambda k, n, *a: b.start("--class", "cpu", "--kind", k, "--need-mb", "300", "--cores", str(n), *(list(a) + ["--"] + b.held(k)))
+    a, c = job("one", 7), job("two", 6)
+    b.until(lambda: b.state(a) == b.state(c) == "running")
+    w = job("wide", 7, "--priority", "5", "--yield-to", name)
+    b.looked(w)                                     # it has asked for its cores
+    pid = int(subprocess.run(["sh", "-c", '"$0" 300 > /dev/null 2>&1 & echo $!', app], stdout=subprocess.PIPE, universal_newlines=True).stdout)
+    try:
+        b.until(lambda: "stands still" in (b.rec(w).get("waiting") or ""), 30)
+        d = job("narrow", 3)
+        ran = b.until(lambda: b.state(d) == "running", 20)
+        return ran and b.state(w) == "queued", (ran, b.state(w), b.rec(w).get("waiting"), b.rec(d).get("waiting"))
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def wide_measured(box):
+    """The wide job is held back by a measured run: it leaves the plan."""
+    b = box()
+    job = lambda k, n, *a: b.start("--class", "cpu", "--kind", k, "--need-mb", "300", "--cores", str(n), *(list(a) + ["--"] + b.held(k)))
+    a, c = job("one", 7), job("two", 6)
+    b.until(lambda: b.state(a) == b.state(c) == "running")
+    w = job("wide", 7, "--priority", "5")
+    b.looked(w)
+    asked = b.rec(w).get("asking")
+    other = subprocess.Popen(["sleep", "300"])
+    try:
+        with open(os.path.join(b.env["MPK_RUNKIT_HOME"], "batch-hold"), "w") as f:
+            f.write("%d\n" % other.pid)
+        left = b.until(lambda: not b.rec(w).get("asking"), 30)
+        return asked and left, (asked, left, b.rec(w).get("waiting"))
+    finally:
+        other.kill()
+        other.wait()
+
+
 def no_room_for_it(box):
     """Other programs hold the memory and no job of ours is in the way: the job ends with its own code and says so; what can never fit is refused at once."""
     b = box(MPK_RUNKIT_JOBS_NO_ROOM_S="1")
@@ -948,7 +1109,14 @@ LIVE = {
              ("a job inside a job does not wait for itself", nested, [(JB, "outer_job() if foreground", "None if foreground")])],
     "guard": [("a job above its reservation raises it and its profile", exceeds, [(JB, 'if m.peak > first:\n            self', 'if False:\n            self'), ("lib/runkit_book.py", "    if peak > first: ", "    if False: ")]),
               ("the wired guard stops one job, not all", guard, [(JB, "rank * 4.0", "0"), (JB, "< gap_s for r in all_recs()", "< 0 for r in all_recs()")])],
-    "peaks": [("a small job passes a large one that waits, for a time", passes, [("lib/runkit_sched.py", "if small(q, w, st) and", "if False and")]),
+    "peaks": [("no later job takes the cores of a waiting wide one of higher priority", wide_cores(5),
+               [(JB, 'prio=r.get("priority") or 0, queued_at=r["queued_at"])',
+                 'prio=0, queued_at=r["queued_at"])')]),
+              ("at equal priority the same after cores_wait_s", wide_cores(0, MPK_RUNKIT_SCHED_CORES_WAIT_S="0"),
+               [("lib/runkit_sched.py", 'cores_wait_s=g("cores_wait_s", 120),', 'cores_wait_s=120,')]),
+              ("a wide job that yields to a program holds no cores", wide_away, [(JB, "self.job.set(asking=False, gate=False)", "self.job.set(gate=False)")]),
+              ("nor one that a measured run holds back", wide_measured, [(JB, "                j.set(asking=False)     # out", "                pass     # out")]),
+              ("a small job passes a large one that waits, for a time", passes, [("lib/runkit_sched.py", "if small(q, w, st) and", "if False and")]),
               ("the younger stands still while the older reaches its peak", stands_still, [(JB, "yields.memory = watch.hold", "pass")]),
               ("ended to make room: the one that may run again, and it ends well", makes_room, [(JB, 'job["may_again"] and not job["again"]:', "False:")]),
               ("nobody said that it may run twice: it ends with 77", runs_once, [(JB, 'job["may_again"] and not job["again"]:', 'not job["again"]:')])],

@@ -49,7 +49,7 @@ macOS, and once on Linux x86_64 (12 Dec 2026). CI runs the suite on both; on Lin
 | `runkit-kernel` | Rewriting a GPU kernel from a goal, in seven stages with gates: price, recordings, goal pages, a plain kernel by another hand, writers in closed rooms, judge (Fast / Normal / High), live twin. A stage is refused without the proof of the one before. [Docs](../../docs/runkit/kernel-factory.md). |
 | `runkit-gpucap` | Metal GPU frame capture of a running program with no Xcode UI: waits for frame N in its log, captures the next presented frame (gpucapture), then lists every command buffer / encoder / draw / dispatch with pipeline names (passes.tsv, calls.tsv) and fetches depth, G-buffer and final targets to PNG (gpudebug). `profile TRACE --out DIR` writes the per-shader figures (cost %, instructions, registers, spilled bytes) to shaders.tsv, collecting a profile when the trace has none (that replays the capture on the GPU). Test: `test/test_gpucap.sh` (small Metal fixture). `profile`: executed instructions, time, limits and every hardware counter for each encoder, by replaying the capture with gpudebug, refused when the replay does not draw the program's picture (`--live`). `compare`: two profiles. |
 | `runkit orphans` | Waiting loops nothing will end: shells asleep in a loop on a file (`-c` text or script), older than `--older-than` minutes (30), whose file has not changed for that long or is not there: pid, age, file, the first words of the command. It names them and never ends one; a loop whose file cannot be told is listed `NOT CHECKED`. Exit 0 none, 1 some, 2 could not check. |
-| `runkit cancel` | Withdraw your own queued or running jobs: the supervisor ends the whole process tree, gives the reservation back and writes who and why into the record. A job is yours by its owner (`runkit start --owner`, `MPK_RUNKIT_OWNER`), else by the repository it was started from; another's is refused (78). `runkit jobs` says when jobs that run alone keep three or more others waiting for two minutes: whose, how long, and the choice. |
+| `runkit cancel` | Withdraw your own queued or running jobs: the supervisor ends the whole process tree, gives the reservation back and writes who and why into the record. A job is yours by its owner (`runkit start --owner`, `MPK_RUNKIT_OWNER`), else by the repository it was started from; from anywhere else, a job without an owner's name is yours when you name that folder (`--from`) or the name it was given (`--name`). Another's is refused (78). `runkit jobs` says when jobs that run alone keep three or more others waiting for two minutes: whose, how long, and the choice. |
 | `runkit outside` | Runs a program of somebody else in a new empty folder outside every repository; refuses arguments that are paths in a repository or hold a private word (`[outside] words`), and leaves secrets out of its environment. No sandbox. |
 | `runkit-hush` | Holds the busy processes of a session of your own while a run is measured, and lets them go on afterwards (`runkit-hush -h`). |
 | `runkit-gpubusy` | From an Instruments recording (Metal System Trace): what ran at once on the GPU, how long nothing ran and between what, the longest intervals with their names, and what ran alone (a chain in which each waits for the one before). |
@@ -252,7 +252,7 @@ seconds, or a clock time like `2026-01-31T12:00:05.25Z`; group 2 = `key=value` f
 (`when` conditions on them), `control` (argv with `{assign...}`, `ok_regex` on the reply), `stop`, `preflight` (per arm,
 for cache-affecting differences), `lock` (`path`, `wait_s`: the queue-ordered lock of `runkit-app`), `registry_source` (the hand-edited file the WARN lines point to when the registry is generated), `app` (`exe`
 process names, `pid_files`: the experiment refuses to start a run beside a running copy; `lock.busy_regex` is retired
-and refused), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
+and refused; the same names say which process is **the program**: it is followed by itself, and when it ends before it was asked to, by a signal or by its own end, that is the first reason of the run with signal and time, and the run is VOID. Without `app` the program is the process of the launch that holds the log open for writing, else the launcher), `quiet` (`window_s`, `gpu_max`, `cpu_max`, or
 `probe_argv` printing `gpu=N cpu=N`), `machine` (`every_s`, `own`, `frames`: the sample field that counts frames, see "Energy" under it; `runkit-machine` records beside each run into `machine.tsv` of the
 run's directory, and what else used the machine between world-ready and the stop goes into `run.json` and `verdict.json`; it never changes a verdict), `turns` (`files`: a glob, `mine`: a name; a file that matches under another name says that
 somebody else has the machine: no start, exit 75, and a series ends before its next run; `MPK_RUNKIT_TURN` names yours too), `disk` (`min_free_gb`, `max_total_gb`, `paths`), `decision` (`min_n`,
@@ -283,7 +283,9 @@ Verdict guards (off unless the adapter sets them):
 - **Before anything is launched** (`check`, and `run` the same): a setting given twice once `--env-file` and the arm are joined, a name that is
   not in the registry, the orders, and the disk. `"orders": {..., "order_s": 60, "waits": "^wait\\s+seconds\\s+([0-9.]+)$"}`: `waits` (that is
   the default, `ringctl walk`'s own wait) finds the seconds a line of the orders file waits, `order_s` is the time one order may take. A line over
-  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. The disk: with `disk.min_free_gb` or
+  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. `"check": [... "{file}" ...]` (optional,
+  `check_timeout_s` 60) is a command of the project's that reads the list before any launch, for what only the program knows, such as the names it takes:
+  not 0 refuses the arms that get the orders, with its last words. The disk: with `disk.min_free_gb` or
   `max_total_gb`, and what the adapter's last run wrote (its run folder and the program's), a row of N runs that will not fit starts nothing (78).
 - **A run that ended by a crash** is VOID and says so: the crash report that macOS wrote for the program in that time (by process id, or by
   the adapter's `app.exe` and the binary's name) with exception, thread and first frames, and the series ends there. When the program ended by
@@ -481,6 +483,10 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
   timing job, however exclusive its old lock was.
 - **Order.** Arrival, within a priority. A job may pass an older one that waits for memory for 120 s (`pass_s`); after that only if it does not
   delay it.
+- **Cores for a wide job.** A job that lacks cores and nothing else gets the ones that come free: no job of lower priority may take them,
+  and after 120 s (`[sched] cores_wait_s`) none of the same priority either. Passing are only jobs that surely end before it can start (by their
+  known duration) and jobs on cores it will not need. While the end of a job it waits for is not known, none passes, and free cores
+  stay idle until that job ends. Nothing is held for a job that waits for memory, a timing job, or a program it yields to.
 - **The quiet window of a timing job.** Jobs that came before it run first. Of those that came after, only one whose expected time
   ends before the *promise* may start: the moment the last job it waits for is expected to end. Jobs that pass do not move the promise, so
   a steady stream of tests cannot starve it. An unknown duration never passes. If the job it waits for has no known duration, passing
@@ -489,12 +495,15 @@ reach its peak. Five such jobs on 24 GB now start two at a time (three with a ra
 - **Other programs** count as used memory and are never touched. Their use and `iogpu.wired_limit_mb` are read at every decision.
 - **Safety net.** Every admitted job runs under the wired guard (exit 76). Under pressure one job stops at a time, the one furthest above
   its reservation first, else the last one started. A job above its reservation raises it, updates its profile and says so.
-- **Give back.** A declared or guessed reservation far above the use is given back after 180 s (`[sched] give_back_s`), see [guards](docs/guards.md).
+- **Give back.** A declared or guessed reservation far above the use is given back after 180 s (`[sched] give_back_s`), see [guards](docs/guards.md). Whatever it was booked by, what a job has not used for a minute
+  (`[sched] unused_s`, 0 = never) is given back too, one step (`hold_step_mb`) left above the use. It is a loan: a job that grows past it books its old
+  figure again, stands still before those who got the room, and is the first the guard stops. A job that may not stand still (`timing`, `measured`,
+  `--no-hold`, an experiment) gives nothing back.
 - **A dead job** frees its share: when its supervisor dies, the share stays only while the job's own process still runs.
 
 They also hold the heavy lock (`timing` exclusively, the others shared), so they and the slot classes below respect each other; slot jobs
 have no reservation and count as used memory. `[jobs] default_class = "heavy"` gives back the exclusive default. Settings: `[sched]`
-(`margin_pct` 10, `margin_mb` 128, `unknown_mb`, `large_pct` 12.5, `cpu_over_pct` 15, `pass_s` 120, `poll` 1, `history` 10); the
+(`margin_pct` 10, `margin_mb` 128, `unknown_mb`, `large_pct` 12.5, `cpu_over_pct` 15, `pass_s` 120, `cores_wait_s` 120, `poll` 1, `history` 10); the
 algorithm is in the header of `lib/runkit_sched.py`.
 
 ## Jobs: start, wait, status

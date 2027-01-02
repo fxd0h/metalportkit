@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `runkit`: a job that needs many cores is no longer passed by later, narrower ones: the cores that come free are held for it, at once against
+  jobs of lower priority and after `[sched] cores_wait_s` (120 s) against the others. Jobs that surely end before it can start still pass.
+- `runkit cancel --from FOLDER | --name NAME`: your own job, started without an owner's name, can be withdrawn from any folder. A job that carries
+  another owner's name stays protected.
+- `runkit-experiment`: adapter `orders.check`, a command that reads the list of orders before any launch; a list it refuses starts nothing, and its words are
+  in the refusal. Before, a wrong name was refused by the running program a minute after the start.
+- `runkit`: memory that a job has not used for a minute (`[sched] unused_s`) is given back, also of a measured kind: a build that then runs a small test no
+  longer holds every other job. A job that takes it back stands still when there is no room, and is the first to be stopped.
+- `runkit-experiment` and `rehearse` follow the program, not only the launcher: a program that ended before it was asked to (a signal, or by itself) is the first
+  reason of its run, with signal and time, and the run is VOID. Before, a shell that lived on was read in its place.
+
 ## 0.5.0 (1 January 2027)
 
 Everything since 0.4.0 (25 Dec 2026), by what you get. First what may break or behaves differently, then what is new, then what was mended.

@@ -580,6 +580,91 @@ class Reservation(unittest.TestCase):
         self.assertEqual(f(3400), 3400)
 
 
+class Lent(unittest.TestCase):
+    """A job of two phases: a build of 8 GB, then a test of some MB that kept every other job waiting to its end. Made-up memory, real processes."""
+
+    def setup_machine(self, name):
+        self.env = dict(home(name), MPK_RUNKIT_SCHED_UNUSED_S="3", MPK_RUNKIT_HEAVY_POLL="0.3", MPK_RUNKIT_LOOKS="1")
+        del self.env["MPK_RUNKIT_MEM_FAKE"]     # a file in its place, with the cores (ncpu) in it
+        self.env["MPK_RUNKIT_MEM_FAKE_FILE"] = self.fake = path(name + ".mem")
+        self.use = {}
+        self.machine()
+        self.ids = []
+
+    def machine(self, **use):
+        """use: MB each kind holds now; what is available falls with them."""
+        self.use.update(use)
+        with open(self.fake + ".new", "w") as f:
+            f.write("memsize_mb=24576,wired_mb=3072,avail_mb=%d,gpu_limit_mb=16384,gpu_inuse_mb=0,foreign_mb=5000,ncpu=15" % (12000 - sum(self.use.values()))
+                    + "".join(",use_%s=%d" % x for x in self.use.items()))
+        os.replace(self.fake + ".new", self.fake)
+
+    def start(self, kind, need, *more):
+        end = path("%s-%s.end" % (os.path.basename(self.fake), kind))
+        out = sh([PY, B("runkit"), "start", "--class", "cpu", "--name", kind, "--kind", kind, "--need-mb", str(need), "--cores", "1"] + list(more)
+                 + ["--", PY, "-c", "import os,sys,time\nwhile not os.path.exists(sys.argv[1]): time.sleep(0.1)", end], self.env)[1]
+        j = next(l.split()[1] for l in out.splitlines() if l.startswith("JOB "))
+        self.ids.append((j, end))
+        return j
+
+    def rec(self, j):
+        return json.loads(text(os.path.join(self.env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
+
+    def looked_on(self, j, n=8):
+        """Until its supervisor has looked at the job n times more: well past unused_s by its own clock, whatever the machine's load."""
+        for _ in range(n):
+            looks.looked(self.env["MPK_RUNKIT_HOME"], j)
+
+    def end(self, j):
+        write_to = dict(self.ids)[j]
+        with open(write_to, "w"):
+            pass
+        self.assertEqual(sh([PY, B("runkit"), "wait", "--job", j, "--timeout", "60"], self.env)[0], 0, self.rec(j))
+
+    def tearDown(self):
+        for j, _ in self.ids:
+            if self.rec(j)["state"] != "finished":
+                sh([PY, B("runkit"), "cancel", j, "--not-mine", "end of the test"], self.env)
+
+    def test_what_is_not_used_is_lent_and_taken_back_only_when_there_is_room(self):
+        self.setup_machine("lent")
+        a = self.start("big", 8000)
+        looks.until(lambda: self.rec(a)["state"] == "running", "the first job runs", 60)
+        self.machine(big=8000)
+        looks.until(lambda: (self.rec(a).get("use") or {}).get("mem") == 8000 << 20, "the first job holds its memory", 60)
+        b = self.start("other", 6000)
+        looks.until(lambda: self.rec(b).get("waiting"), "the second job says why it waits", 60)
+        self.looked_on(a)                                                       # two builds at once: never, however long it lasts
+        self.assertEqual(self.rec(b)["state"], "queued", "the first still uses what it booked")
+        self.machine(big=55)
+        looks.until(lambda: self.rec(b)["state"] == "running", "the second job starts on what the first does not use", 60)
+        self.assertLess(self.rec(a)["reserve"]["mem"], 2000 << 20)
+        self.assertTrue(self.rec(a).get("gave_back"))
+        self.machine(other=6000)
+        looks.until(lambda: (self.rec(b).get("use") or {}).get("mem") == 6000 << 20, "the second job holds its memory", 60)
+        self.machine(big=3000)                                                  # the first grows again: there is no room for its 8 GB now
+        looks.until(lambda: self.rec(a).get("held_mem"), "the one that took its memory back stands still", 60)
+        self.assertGreater(self.rec(a)["reserve"]["mem"], 8000 << 20)
+        self.assertEqual((self.rec(b)["state"], self.rec(b).get("held_mem")), ("running", ""), "who got the room keeps it")
+        self.end(b)
+        self.use.pop("other")
+        self.machine()
+        looks.until(lambda: not self.rec(a).get("held_mem"), "it goes on when there is room", 60)
+        self.end(a)
+        self.assertEqual(self.rec(a)["outcome"], "ok")
+
+    def test_one_that_may_not_stand_still_lends_nothing(self):
+        self.setup_machine("no-hold")
+        a = self.start("big", 8000, "--no-hold")
+        looks.until(lambda: self.rec(a)["state"] == "running", "the first job runs", 60)
+        self.machine(big=55)
+        b = self.start("other", 6000)
+        self.looked_on(a)
+        self.assertEqual(self.rec(b)["state"], "queued")
+        self.assertGreater(self.rec(a)["reserve"]["mem"], 8000 << 20)
+        self.end(a)
+
+
 class WatcherStoodStill(unittest.TestCase):
     """A watcher that got no time itself (full machine, sleep, SIGSTOP) must not take its own wait for a stall of the program.
     Every case has its control: the program that really stands still is still found."""

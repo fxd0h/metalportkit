@@ -6,7 +6,7 @@ that can be fast, slow or fork from fast to slow, switches with effect counters,
   fake-app.py ctl RUN_DIR VAR=VAL..  the control client: hands the assignment to the running program, prints its reply
 
 Environment: FAKE_SCENE fast|slow|fork, FAKE_FORK_S (fork: seconds after world), FAKE_WORLD_S, FAKE_DT, FAKE_RUN_S,
-FAKE_SEED, FAKE_NOISE (ms sd, 0). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
+FAKE_SEED, FAKE_NOISE (ms sd, 0), FAKE_DIE_S (seconds after the start: it kills itself with SIGSEGV). Switches: APP_FAST (x0.85 frame time), APP_SLOW (x1.15), APP_TURBO (counter turbo_hits;
 does nothing when APP_LEGACY=1), APP_INERT (counter inert_hits never moves), APP_LANES (log 'pool: lanes=N'),
 APP_ONCE (log
 'took: APP_ONCE=N' only as the change is made), APP_MORE (10 % more draws per frame: the arm does different work). FAKE_GPU_ERR=PATH: the first run that finds no file
@@ -52,6 +52,9 @@ def run():
         t = time.time() - t0
         if t > run_s:
             return 0
+        if "FAKE_DIE_S" in e and t >= float(e["FAKE_DIE_S"]):
+            signal.signal(signal.SIGSEGV, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGSEGV)
         if os.path.exists("ctl.in"):
             line = open("ctl.in").read().split()
             os.remove("ctl.in")

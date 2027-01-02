@@ -253,7 +253,25 @@ def mixes(n, first=0):
     return f
 
 
+def lent(B):
+    """What was not used is given back with a step left above the use; the figure given back to never creeps upward; nothing small is moved."""
+    g = lambda claim, use, back=None: B.unused(claim * MIB, use * MIB, back * MIB if back else None, ST)
+    got = (g(8928, 55) >> 20, g(8928, 55, 600), g(1079, 55, 1079), g(8928, 7900))
+    return got[0] == 55 + 1024 and got[1] >> 20 == 600 and got[2] is None and got[3] is None, got
+
+
+def back_in_line(B):
+    """Two builds at once: the one that gave memory back and wants it again stands still, and is the one ended, not who got the room."""
+    j = lambda i, started, real, most, **k: dict(id=i, started=started, real=real * MIB, worst=most * MIB, **k)
+    a, b = j("a", 1, 3000, 8928, regrown=True), j("b", 2, 6000, 6728)
+    held = B.decide([a, b], 952 * MIB, ST)
+    stuck = B.decide([a, b], 10 * MIB, ST)
+    return held == (["a"], None) and stuck == (["a", "b"], "a"), (held, stuck)
+
+
 RULES = [
+    ("what was not used for a while is given back", lent, [("small = min(small, back)", "pass")]),
+    ("who takes back what it lent stands still first and is ended first", back_in_line, [('return (bool(j.get("regrown")),) + age_order(j)', "return age_order(j)"), ('(bool(j.get("regrown")), bool', "(False, bool")]),
     ("a curve stays small and keeps its peaks", small_curve, [("max(self.mb[k:k + 2])", "self.mb[k]")]),
     ("after its peak a job gives back, whatever it was booked by", falls_with_age, [("min(first, max(margin(max(rest) * MIB, st), margin(use, st)))", "first")]),
     ("a slower machine does not make it give back too early", falls_with_age, [('age * st["slow"]) for c in cs) if x is not None]\n        return', 'age * 1.4) for c in cs) if x is not None]\n        return')]),
@@ -266,7 +284,7 @@ RULES = [
     ("two that grow by 1,000 MB a second stay above the floor", fast_growth, [('g = min(more(j), step) if j["id"] in going else 0', "g = 0")]),
     ("1.5 times the known peak: the floor holds", over_the_peak, [('        return margin(peak, st)\n    if cs:', '        return first\n    if cs:'), ("if more(j) <= free and free >= step:", "if more(j) <= free:")]),
     ("no way out: the youngest is ended", no_way_out, [('can, key=lambda', "can[:1], key=lambda")]),
-    ("one that may run again is ended before one that may not", whom_to_end, [('(bool(j.get("may_again")),) + age_order(j))["id"]', 'age_order(j))["id"]')]),
+    ("one that may run again is ended before one that may not", whom_to_end, [('(bool(j.get("regrown")), bool(j.get("may_again"))) + age_order(j))["id"]', 'age_order(j))["id"]')]),
     ("a lock held by one that stands still ends the stand", lock_held, [('>= st["hold_idle_s"]', ">= 1e9")]),
     ("one whose times count never stands still", timing_stays, [('must = [j["id"] for j in rank if not j.get("may_hold", True)]', "must = []"), ('(bool(j.get("may_hold", True)),) + ', "")]),
     ("random mixes: never under the floor, all end", mixes(40), [("    if not order:\n        return [], None", "    return [], None")]),
