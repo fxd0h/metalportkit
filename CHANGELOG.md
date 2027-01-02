@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runkit cancel --from FOLDER | --name NAME`: your own job, started without an owner's name, can be withdrawn from any folder. A job that carries
+  another owner's name stays protected.
 - `runkit-experiment`: adapter `orders.check`, a command that reads the list of orders before any launch; a list it refuses starts nothing, and its words are
   in the refusal. Before, a wrong name was refused by the running program a minute after the start.
 - `runkit`: memory that a job has not used for a minute (`[sched] unused_s`) is given back, also of a measured kind: a build that then runs a small test no

@@ -76,6 +76,20 @@ class Cancel(unittest.TestCase):
         self.assertEqual(self.cancel("nope"), (3, {"nope": "unknown"}))
         self.assertEqual(self.rk("cancel").returncode, 2)
 
+    def test_ones_own_from_another_folder_by_the_folder_or_the_name_of_its_start(self):
+        mine = os.path.join(self.d, "mine")
+        a, b = self.start("check", "sleep 60"), self.start("check", "sleep 60", "--name", "bake")
+        c = self.start("check", "sleep 60", "--name", "bake", MPK_RUNKIT_OWNER="ana")
+        self.assertEqual(self.cancel(a["id"], "--from", mine, where="other")[0], 0, "the folder it was started from")
+        self.assertEqual(self.cancel(b["id"], "--name", "bake", where="other")[0], 0, "the name of its start")
+        self.assertIn("--name bake", self.rec(b["id"])["reason"])
+        d = self.start("check", "sleep 60", "--name", "bake")
+        for wrong in (["--from", os.path.join(self.d, "other")], ["--name", "other"], ["--name", "bake", "--from", os.path.join(self.d, "other")]):
+            self.assertEqual(self.cancel(d["id"], *wrong, where="other")[0], 78, wrong)
+        self.assertEqual(self.cancel(c["id"], "--name", "bake", "--from", mine, where="other")[0], 78, "another owner's job")
+        self.assertEqual(self.cancel(c["id"], "--name", "bake", where="other", MPK_RUNKIT_OWNER="eva")[0], 78)
+        self.assertNotIn("finished", [self.rec(x["id"])["state"] for x in (c, d)], "both are still there")
+
     def test_a_job_whose_supervisor_is_gone(self):
         a = self.start("check", "sleep 60")
         r = self.rec(a["id"])
@@ -90,6 +104,7 @@ class Cancel(unittest.TestCase):
 class After(Cancel):
     """Steps chained by the id of the job before, not by a loop that looks for a name."""
     test_running_with_its_tree_and_queued_and_what_waited_goes_on = test_only_ones_own = test_a_job_whose_supervisor_is_gone = None
+    test_ones_own_from_another_folder_by_the_folder_or_the_name_of_its_start = None
 
     def test_it_waits_for_the_job_and_starts_after_it(self):
         log = os.path.join(self.d, "order")
