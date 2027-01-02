@@ -585,7 +585,7 @@ class Lent(unittest.TestCase):
 
     def setup_machine(self, name):
         self.env = dict(home(name), MPK_RUNKIT_SCHED_UNUSED_S="3", MPK_RUNKIT_HEAVY_POLL="0.3", MPK_RUNKIT_LOOKS="1")
-        self.env.pop("MPK_RUNKIT_MEM_FAKE")
+        del self.env["MPK_RUNKIT_MEM_FAKE"]     # a file in its place, with the cores (ncpu) in it
         self.env["MPK_RUNKIT_MEM_FAKE_FILE"] = self.fake = path(name + ".mem")
         self.use = {}
         self.machine()
@@ -610,6 +610,11 @@ class Lent(unittest.TestCase):
     def rec(self, j):
         return json.loads(text(os.path.join(self.env["MPK_RUNKIT_HOME"], "jobs", j + ".json")))
 
+    def looked_on(self, j, n=8):
+        """Until its supervisor has looked at the job n times more: well past unused_s by its own clock, whatever the machine's load."""
+        for _ in range(n):
+            looks.looked(self.env["MPK_RUNKIT_HOME"], j)
+
     def end(self, j):
         write_to = dict(self.ids)[j]
         with open(write_to, "w"):
@@ -629,7 +634,7 @@ class Lent(unittest.TestCase):
         looks.until(lambda: (self.rec(a).get("use") or {}).get("mem") == 8000 << 20, "the first job holds its memory", 60)
         b = self.start("other", 6000)
         looks.until(lambda: self.rec(b).get("waiting"), "the second job says why it waits", 60)
-        time.sleep(6)                                                           # two builds at once: never, however long it lasts
+        self.looked_on(a)                                                       # two builds at once: never, however long it lasts
         self.assertEqual(self.rec(b)["state"], "queued", "the first still uses what it booked")
         self.machine(big=55)
         looks.until(lambda: self.rec(b)["state"] == "running", "the second job starts on what the first does not use", 60)
@@ -654,7 +659,7 @@ class Lent(unittest.TestCase):
         looks.until(lambda: self.rec(a)["state"] == "running", "the first job runs", 60)
         self.machine(big=55)
         b = self.start("other", 6000)
-        time.sleep(8)
+        self.looked_on(a)
         self.assertEqual(self.rec(b)["state"], "queued")
         self.assertGreater(self.rec(a)["reserve"]["mem"], 8000 << 20)
         self.end(a)
