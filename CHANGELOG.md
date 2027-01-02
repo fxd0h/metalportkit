@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runkit-experiment`: adapter `orders.check`, a command that reads the list of orders before any launch; a list it refuses starts nothing, and its words are
+  in the refusal. Before, a wrong name was refused by the running program a minute after the start.
 - `runkit`: memory that a job has not used for a minute (`[sched] unused_s`) is given back, also of a measured kind: a build that then runs a small test no
   longer holds every other job. A job that takes it back stands still when there is no room, and is the first to be stopped.
 - `runkit-experiment` and `rehearse` follow the program, not only the launcher: a program that ended before it was asked to (a signal, or by itself) is the first

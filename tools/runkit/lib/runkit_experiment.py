@@ -83,7 +83,7 @@ DEFAULTS = {
     "decision": {"min_n": 3, "equiv_pct": 1.0, "ci": 0.95},
     "inrun": {"warm_s": 10.0, "block_s": 10.0, "settle_s": 3.0, "pairs": 3},
     "control": None,                    # {"argv": [... "{assign}" ...], "ok_regex": "..."}
-    "orders": None,                     # {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS] (all), "said": REGEX}: a list of orders given to the ready program; the first one not answered ends the run, VOID
+    "orders": None,                     # {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS] (all), "said": REGEX, "check": [... "{file}" ...], "check_timeout_s"}: a list of orders given to the ready program; the first one not answered ends the run, VOID. `check` reads the list before any launch: not 0 = the arm is VOID with its words
     "stop": None,                       # {"argv": [...]}; default SIGTERM to the launcher's process group
     "work": None,                       # {"field", "max_diff_pct" (5), "action": "void"|"warn"}: per-frame work counter of the arms
     "gpu_errors": None,                 # {"log": REGEX} and/or {"field": NAME > 0}: a run that shows one is dropped. The driver's own errors (GPU_ERROR) always drop it
@@ -238,10 +238,13 @@ def _check_guards(a, path):
     """The verdict guards, checked at load: a typo must not turn a guard off."""
     o = a.get("orders")
     if o is not None:
-        if not isinstance(o, dict) or set(o) - {"argv", "file", "arms", "said", "waits", "order_s"} or not o.get("argv") or not o.get("file") or not any("{file}" in x for x in o["argv"]):
+        if not isinstance(o, dict) or set(o) - {"argv", "file", "arms", "said", "waits", "order_s", "check", "check_timeout_s"} or not o.get("argv") or not o.get("file") or not any("{file}" in x for x in o["argv"]):
             raise EngineError('adapter %s: orders is {"argv": [... "{file}" ...], "file": PATH, "arms": [LABELS], "said": REGEX, "waits": REGEX with one group, the seconds, "order_s": N}' % path, 2)
         if o.get("order_s") is not None and (isinstance(o["order_s"], bool) or not isinstance(o["order_s"], (int, float)) or o["order_s"] <= 0):
             raise EngineError("adapter %s: orders.order_s is the seconds one order may take, a number > 0" % path, 2)
+        c = o.get("check")
+        if c is not None and (not isinstance(c, list) or not all(isinstance(x, str) for x in c) or not any("{file}" in x for x in c)):
+            raise EngineError('adapter %s: orders.check is an argv with "{file}": it reads the list and ends with 0 or not' % path, 2)
         try:
             if o.get("waits") and re.compile(o["waits"]).groups != 1:
                 raise EngineError("adapter %s: orders.waits needs one group, the seconds" % path, 2)
@@ -1138,6 +1141,19 @@ class Engine:
             return False, "preflight did not run: %s" % x
         return r.returncode == 0, (r.stdout + r.stderr).strip()[-300:]
 
+    def orders_check(self, arm):
+        """The adapter's orders.check for this arm, before any launch: a name that the program would refuse a minute into a run. -> faults."""
+        o = self.a["orders"]
+        env_file = self.write_env_file(os.path.join(self.out, "orders-%s.env" % arm["label"]), arm)
+        try:
+            r = subprocess.run(expand(o["check"], dict(self.arm_ctx(arm, env_file), file=o["file"])), capture_output=True, text=True,
+                               errors="replace", timeout=float(o.get("check_timeout_s", 60)), stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as x:
+            return ["the orders could not be checked (orders.check): %s" % x]
+        if r.returncode == 0:
+            return []
+        return ["the orders were refused by orders.check (exit %d): %s" % (r.returncode, " | ".join((r.stdout + r.stderr).strip().splitlines()[-6:])[:600] or "it said nothing")]
+
     def prebake_arm(self, arm):
         """The adapter's prebake hook for one arm (exact env file); True when it exited 0."""
         pb = self.a["prebake"]
@@ -1268,8 +1284,11 @@ class Engine:
             notes += said
             for x in arms:
                 if x["label"] in o.get("arms", [x["label"]]) or mode == "inrun":
-                    x["findings"] += [{"kind": "ORDERS", "switch": "-", "why": why} for why in faults]
-                    x["void"] = x["void"] or bool(faults)
+                    mine = list(faults)
+                    if not mine and o.get("check") and probe:
+                        mine = self.orders_check(next(a for a in self.arms if a["label"] == x["label"]))
+                    x["findings"] += [{"kind": "ORDERS", "switch": "-", "why": why} for why in mine]
+                    x["void"] = x["void"] or bool(mine)
         if self.a.get("preflight") and probe:
             for arm in self.preflight_targets(mode):
                 x = next(p for p in arms if p["label"] == arm["label"])

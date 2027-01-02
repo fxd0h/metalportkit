@@ -1364,6 +1364,40 @@ print('walk sent=%d answered=%d of=%d' % (n, n, n))
         arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
         return experiment(d, extra=["--mode", "abab", "--repeats", "1"])
 
+    CHECK = """import sys
+bad = [l.split()[0] for l in open(sys.argv[1]) if l.split('#')[0].strip() and l.split()[0] != 'size']
+if bad:
+    print('no order is named %s' % bad[0]); sys.exit(1)
+"""
+
+    def checked(self, name, line, how="run"):
+        d = os.path.join(TEST, "orders-checked-" + name)
+        sender = write(os.path.join(d, "sender.py"), self.SENDER)
+        check = write(os.path.join(d, "check.py"), self.CHECK)
+        write(os.path.join(d, "orders.txt"), "size 1\n" * 2 + line)
+        adapter(d, decision={"min_n": 1}, orders={"argv": [sys.executable, sender, "{file}", "3", "0", "0.05"], "file": "orders.txt",
+                                                  "check": [sys.executable, check, "{file}"]})
+        arms(d, [("base", "-"), ("cand", "APP_FAST=1")])
+        if how == "run":
+            return experiment(d, extra=["--mode", "abab", "--repeats", "1"])
+        return subprocess.run([sys.executable, BIN, "rehearse", "--adapter", os.path.join(d, "adapter.json"), "--arms", os.path.join(d, "arms.tsv"),
+                               "--out", os.path.join(d, "out"), "--binary", FAKE], capture_output=True, text=True, timeout=200), None
+
+    def test_a_list_the_check_passes_is_given(self):
+        r, v = self.checked("good", "size 2\n")
+        self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)
+
+    def test_a_list_the_check_refuses_starts_nothing(self):
+        r, v = self.checked("bad", "siez 2\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("base ORDERS -: the orders were refused by orders.check (exit 1): no order is named siez", r.stdout)
+        self.assertNotIn("launched pid", r.stdout)
+
+    def test_a_rehearsal_of_a_refused_list_says_why(self):
+        r, _ = self.checked("rehearse", "siez 2\n", how="rehearse")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no order is named siez", r.stdout)
+
     def test_all_answered_and_the_window_waits_for_the_last(self):
         r, v = self.given("good", 20, 0, dt=0.15)            # 3 s of orders, a window of 1.1 s
         self.assertEqual([x["verdict"] for x in v["runs"]], ["PASS", "PASS"], r.stdout + r.stderr)

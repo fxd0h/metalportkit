@@ -283,7 +283,9 @@ Verdict guards (off unless the adapter sets them):
 - **Before anything is launched** (`check`, and `run` the same): a setting given twice once `--env-file` and the arm are joined, a name that is
   not in the registry, the orders, and the disk. `"orders": {..., "order_s": 60, "waits": "^wait\\s+seconds\\s+([0-9.]+)$"}`: `waits` (that is
   the default, `ringctl walk`'s own wait) finds the seconds a line of the orders file waits, `order_s` is the time one order may take. A line over
-  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. The disk: with `disk.min_free_gb` or
+  `order_s`, or waits that add up to more than the window or `max_run_s`, refuse the arms that get the orders. `"check": [... "{file}" ...]` (optional,
+  `check_timeout_s` 60) is a command of the project's that reads the list before any launch, for what only the program knows, such as the names it takes:
+  not 0 refuses the arms that get the orders, with its last words. The disk: with `disk.min_free_gb` or
   `max_total_gb`, and what the adapter's last run wrote (its run folder and the program's), a row of N runs that will not fit starts nothing (78).
 - **A run that ended by a crash** is VOID and says so: the crash report that macOS wrote for the program in that time (by process id, or by
   the adapter's `app.exe` and the binary's name) with exception, thread and first frames, and the series ends there. When the program ended by
