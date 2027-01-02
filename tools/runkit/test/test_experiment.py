@@ -1270,7 +1270,9 @@ time.sleep(60)
     def test_a_crash_is_named_and_ends_the_series(self):
         r, v = self.case("bad", 1)
         self.assertEqual(len(v["runs"]), 1, r.stdout + r.stderr)
-        self.assertRegex(v["runs"][0]["reasons"][0], r"^the program crashed: made-up-app, EXC_BAD_ACCESS \(SIGBUS\) in thread 1 render 2: draw_list <- made-up-app\+0x1000; report .*made-up-app-1.ips$")
+        why = v["runs"][0]["reasons"]
+        self.assertRegex(why[0], r"^the program ended before it was asked to: ")    # the end itself first, then what the system says of it
+        self.assertRegex(why[1], r"^the program crashed: made-up-app, EXC_BAD_ACCESS \(SIGBUS\) in thread 1 render 2: draw_list <- made-up-app\+0x1000; report .*made-up-app-1.ips$")
         self.assertIn("SERIES ENDED after run 1 of 4: the program crashed", r.stdout)
 
     def test_a_run_without_a_report_says_nothing_of_a_crash(self):
